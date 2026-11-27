@@ -2022,13 +2022,14 @@ static void rec_fill(KeyRec *r, const VkPipeState *s) {
     memcpy(r->vs, gfx_shader_input_id(s->vs), 32);
     if (s->fs) memcpy(r->fs, gfx_shader_input_id(s->fs), 32), r->has_fs = 1;
     r->s = *s;
-    r->s.vs = r->s.fs = NULL;
+    r->s.vs = r->s.fs = r->s.gs = NULL;   // pointers into this process: never written
     r->s.prim_restart = 0;   // dynamic state: the same pipeline either way
 }
 
-// A pipeline was built for a draw: queue its record for the file. Caller holds P.lock.
+// A pipeline was built for a draw: queue its record for the file. The record names vertex and fragment shaders only,
+// so pipelines with a geometry stage are not recorded. Caller holds P.lock.
 static void keys_note(const VkPipeState *s) {
-    if (!A.on || !K.path[0]) return;
+    if (!A.on || !K.path[0] || s->gs) return;
     static const uint8_t none[32];
     if (s->fs && !memcmp(gfx_shader_input_id(s->fs), none, 32)) return;   // the runtime's own shader (gfx_shader_own)
     KeyRec r;
@@ -2088,6 +2089,18 @@ static void keys_open(void) {
         size_t n = ((size_t)len - sizeof h) / sizeof(KeyRec);
         if (n && (K.file = malloc(n * sizeof(KeyRec))) && fread(K.file, sizeof(KeyRec), n, f) == n) K.file_n = n;
         else free(K.file), K.file = NULL;
+        // Records written before rec_fill cleared gs (pipe_worker recorded geometry-stage pipelines) hold a geometry
+        // shader pointer from the run that wrote them; building one dereferences it. They are dropped and the file is
+        // rewritten without them.
+        KeyRec *rec = (KeyRec *)K.file;
+        size_t kept = 0;
+        for (size_t i = 0; i < K.file_n; i++)
+            if (!rec[i].s.vs && !rec[i].s.fs && !rec[i].s.gs) rec[kept++] = rec[i];
+        if (kept != K.file_n) {
+            rt_log("vk_pipeline: %s: %zu records with shader pointers dropped", K.path, K.file_n - kept);
+            K.file_n = kept, K.header_ok = 0;
+            if (!kept) free(K.file), K.file = NULL;
+        }
         for (size_t i = 0; i < K.file_n; i++) seen_add(rec_hash((const KeyRec *)K.file + i));
         if (len != (long)(sizeof h + n * sizeof(KeyRec)))   // a torn append: rewrite the file from what was read
             K.header_ok = 0;
@@ -2301,7 +2314,7 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
         rt_log("vk_pipeline: graphics pipeline not built: %s", why);
     } else if (!j) {
         P.stats.graphics++;
-        if (mode != 2 && !s->gs) keys_note(s);   // the key file names vertex and fragment shaders only
+        if (mode != 2) keys_note(s);
     }
     Pipe *p = pipe_add(k, sizeof *k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
     if (p && s->gs) p->fast_tried = 1;   // no graphics pipeline library path for a geometry stage: the full build only
@@ -2514,7 +2527,7 @@ static void warm_builder(void *arg) {
             rt_log("vk_pipeline: graphics pipeline not built: pipeline creation failed");
         }
         K.promoted += j->demanded;
-        K.left--;
+        if (!--K.left && !K.loading) prebuild_report();   // as in pipe_worker: whichever thread ends the last job
         if (!--A.inflight) plat_cond_broadcast(&A.idle);
         plat_cond_broadcast(&done_cv);
         free(j);
