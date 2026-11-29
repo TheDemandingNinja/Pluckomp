@@ -38,6 +38,14 @@
 static SDL_Gamepad *pad;
 static SDL_JoystickID pad_id;
 static volatile uint64_t pad_buttons;
+// Buttons that went down since the last input_poll (gamepad and keyboard): a tap that begins and ends between two of
+// the game's polls (a key event pair can be milliseconds apart) still shows, for the next LATCH_POLLS polls; Pikmin 4
+// reads the controller twice a frame.
+#define LATCH_POLLS 2
+static volatile uint64_t pressed;
+static PlatMutex latch_lock = PLAT_MUTEX_INIT;
+static uint64_t latch;      // latch_lock
+static int latch_left;      // latch_lock: polls the latch still shows in
 static volatile int32_t pad_axis[SDL_GAMEPAD_AXIS_COUNT];
 
 static uint64_t pad_bit(int b) {
@@ -166,7 +174,10 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
         if (pad && e->gbutton.which == pad_id) {
             uint64_t bit = pad_bit(e->gbutton.button);
-            if (e->gbutton.down) __atomic_or_fetch(&pad_buttons, bit, __ATOMIC_RELAXED);
+            if (e->gbutton.down) {
+                __atomic_or_fetch(&pad_buttons, bit, __ATOMIC_RELAXED);
+                __atomic_or_fetch(&pressed, bit, __ATOMIC_RELAXED);
+            }
             else __atomic_and_fetch(&pad_buttons, ~bit, __ATOMIC_RELAXED);
         }
         break;
@@ -178,6 +189,7 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_UP:
         if (e->key.repeat || e->key.scancode <= 0 || e->key.scancode >= SDL_SCANCODE_COUNT) break;
         key_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
+        if (e->type == SDL_EVENT_KEY_DOWN) __atomic_or_fetch(&pressed, key_bit(e->key.scancode), __ATOMIC_RELAXED);
         keys_publish();
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:   // the key-ups and button releases go elsewhere
@@ -301,6 +313,12 @@ static void pad_stick(int ax, int ay, int32_t *x, int32_t *y) {
 
 void input_poll(InputState *out) {
     uint64_t b = __atomic_load_n(&pad_buttons, __ATOMIC_RELAXED) | __atomic_load_n(&key_buttons, __ATOMIC_RELAXED);
+    plat_mutex_lock(&latch_lock);
+    uint64_t p = __atomic_exchange_n(&pressed, 0, __ATOMIC_RELAXED);
+    if (p) latch |= p, latch_left = LATCH_POLLS;
+    b |= latch;
+    if (latch_left && !--latch_left) latch = 0;
+    plat_mutex_unlock(&latch_lock);
     if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN) b |= NPAD_ZL;
     if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN) b |= NPAD_ZR;
     int32_t s[2][2];

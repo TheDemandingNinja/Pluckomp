@@ -99,7 +99,8 @@ An input script (`--input-script FILE`) holds buttons on given presents. One ent
 ```
 
 NAMEs: `A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP DOWN LEFT RIGHT`, and `LS=x,y` / `RS=x,y`. Each entry is logged
-when its first present comes, and the first 64 button changes the game reads are logged as `hid: buttons`.
+when its first present comes, and the first 64 button changes the game reads are logged as `hid: buttons`. A button
+pressed and released between two of the game's polls still shows in the next two.
 `tests/input/title_a.txt` leaves the title screen (see the roadmap, Milestone 5).
 
 ## Checks

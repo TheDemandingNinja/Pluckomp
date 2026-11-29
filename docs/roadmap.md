@@ -77,9 +77,9 @@ Input into the connected controller, audio output, saves; first tester build thr
   cutscene and the first level run; 20 000 presents without a stop
 - [ ] First blocker: the picture in 3D scenes, hard colour steps and blown-out highlights (the banding of Milestone 4,
   much stronger in the level than on the title)
-- [ ] The title takes input only from some point between presents 350 and 600, which varies between runs; find what
-  it waits for (a console-side check of timing is the first step)
-- [ ] A black screen between the autosave notice's OK and the next A press: a dialog that is not drawn, or a pause
-  the game waits out
-- [ ] Gamepad and keyboard on real devices in a windowed run (the SDL paths are tested with virtual devices only)
+- [x] Keyboard in a windowed run, typed into the window: the title, its menu (d-pad, B to close), the setup dialogs and
+  on to `Finish`. A tap shorter than the game's poll interval counts for the next two polls (`input.c`, the latch)
+- [ ] A physical gamepad in a windowed run (its SDL path is tested with SDL's virtual gamepad only)
+- [ ] The title ignores presses until some point between presents 350 and 600, which varies between runs; find what
+  it waits for
 - [ ] Audio output, saves across runs, tester build

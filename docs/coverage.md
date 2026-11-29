@@ -153,7 +153,7 @@ is reached only through indirect calls, so its dispatch slot is pointed at a hos
 |---|---|
 | 52 | `OnMenuTitle`, `MenuTitle`: the title screen, "Press Any Button" |
 | about 350-600 | the title starts taking input (earlier presses are ignored, how early it accepts one varies between runs) |
-| next A | the "Game progress is saved automatically" notice; its OK, then a black screen until the next A |
+| next A presses | the title menu (Story), the "Game progress is saved automatically" notice, Number of Players, Creature Activity Level, a loading screen |
 | 647 | `OnLoadSaveData`, `LoadSaveData`, `Finish`: the title is left, the save is created (4 files) |
 | 700-3850 | the intro movie (a VP9 movie of 3141 frames, on the host decoder) |
 | 6000 | the opening cutscene in 3D, with Olimar's dialog waiting for A |
