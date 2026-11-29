@@ -104,6 +104,20 @@ typedef uint8_t __attribute__((may_alias)) u8a;
 #define ST32(a, v) (*(u32u *)(uintptr_t)(a) = (uint32_t)(v))
 #define ST64(a, v) (*(u64u *)(uintptr_t)(a) = (uint64_t)(v))
 
+// ---- polling loops
+// A guest loop that only reads memory, such as `NOP; LDR w10, [x9]; CBNZ w10, loop` waiting for another thread to clear a
+// lock word, is plain loads in C. With nothing in the loop that may change memory, clang loaded the word once and spun
+// on the register forever when it was nonzero: Pikmin 4's allocator lock in main+0x4719d0, released by another thread
+// while the intro movie was being skipped, froze the game. recomp/gen.py Emitter.function puts rt_poll_barrier on the
+// back edge of every loop without stores, calls or atomics, so each pass reads memory again as the hardware does.
+static inline void rt_poll_barrier(void) { __asm__ __volatile__("" ::: "memory"); }
+
+// YIELD, WFE and WFI (recomp/lifter.py system): a pause for the host core, and a barrier as above.
+static inline void rt_spin_hint(void) {
+    __builtin_ia32_pause();
+    rt_poll_barrier();
+}
+
 // ---- exclusive monitor (emulated with compare-and-swap)
 #define EXCL(N, T)                                                                         \
     static inline uint64_t ldx##N(Cpu *c, uint64_t a) {                                    \

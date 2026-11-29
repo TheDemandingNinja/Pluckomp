@@ -165,8 +165,10 @@ render targets read back (scene colour, tonemapped and post-processed targets, t
 the shots were byte-identical to them. The shots were 8 MB PNGs of uncompressed deflate blocks, and image viewers that
 re-encode files that large showed them with steps; `rt_write_png` (`boot.c`) now deflates them with zlib (about
 2-4 MB). Eye adaptation is consistent: the exposure of the 1x1 adaptation target is 0.18 over the average luminance it
-measured (1.29, 1.73 and 1.81 in the kitchen, the cutscene and the level). Two of six Vulkan runs to 6000 presents with
-this input script stopped presenting near present 5500 (the process kept running, busy); the cause is not known yet.
+measured (1.29, 1.73 and 1.81 in the kitchen, the cutscene and the level). Some runs froze after the intro movie, more often
+when it was skipped: a guest spinlock waited on a word that clang had loaded into a register once (roadmap, Milestone
+5); the generator now makes every load-only loop read memory on each pass. `tests/input/level_skip.txt` skips the
+intro movie and the opening cutscenes with + and reaches the level by present 4000.
 What it needed
 on the way: `IHardwareOpusDecoder` command 8 (the cutscene voices), RomFS reads into frozen guest memory
 (`romfs.c` now thaws the buffer as `fs_host.c` does; with the Vulkan back end the first pak read after the title was

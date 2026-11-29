@@ -399,6 +399,8 @@ class Emitter:
             code = fx(i, code)
             return f'{spill}{code}{reload}' if regs.ESCAPE.search(code) else code
 
+        poll = polling_loops(insns, entry)
+        self.stats['polling_loops'] += len(poll)
         body = []   # (instruction index or None for a label, line); a line belongs to the instruction it lifts
 
         def emit(i, line):
@@ -415,6 +417,8 @@ class Emitter:
             elif k == 'trap':
                 emit(i, f'    {spill}{fx(i, ins.code)}')
             elif k in ('b', 'bcond'):
+                if i in poll:
+                    emit(i, '    rt_poll_barrier();')
                 j = jump(ins.target, i)
                 emit(i, '    ' + j if k == 'b' else f'    if ({fx(i, ins.cond)}) {{ {j} }}')
             elif k == 'bl':
@@ -462,6 +466,36 @@ class Emitter:
         self.stats['functions'] += 1
         self.stats['instructions'] += len(insns)
         return out, refs
+
+
+MEM_STORE = re.compile(r'\bST(?:8|16|32|64|128)\(|\bst[xl]\w*\(|__atomic|\bmem(?:set|cpy|move)\b|\brt_')
+MEM_LOAD = re.compile(r'\bLD(?:8|16|32|64|128)\(')
+
+
+def polling_loops(insns, entry):
+    """Indices of backward branches whose loop (target to branch) reads memory with plain loads and has no store, call,
+    atomic or host call: C lets clang keep such a load in a register across passes, and a loop waiting for another
+    thread to change the word then never ends (runtime/cpu.h rt_poll_barrier)."""
+    out = set()
+    for i, ins in enumerate(insns):
+        if ins.kind not in ('b', 'bcond'):
+            continue
+        t = (ins.target - entry) // 4
+        if not 0 <= t <= i or (ins.target - entry) % 4:
+            continue
+        loads = False
+        for j in range(t, i + 1):
+            x = insns[j]
+            if x.kind in ('bl', 'blr', 'br', 'ret', 'trap', 'asm'):
+                break
+            text = x.code if x.kind == 'op' else (x.cond if x.kind == 'bcond' else '')
+            if MEM_STORE.search(text or ''):
+                break
+            loads = loads or bool(MEM_LOAD.search(text or ''))
+        else:
+            if loads:
+                out.add(i)
+    return out
 
 
 def chunk_text(name, number, emitter, fns):

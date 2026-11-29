@@ -323,6 +323,8 @@ class Lifter:
                                        bits(w, 8, 4), bits(w, 5, 3), bits(w, 0, 5))
         if op0 == 0 and not L:
             if crn == 2 and op1 == 3 and rt == 31:  # hints
+                if crm == 0 and op2 in (1, 2, 3):  # YIELD, WFE, WFI: spin waits, memory may change (cpu.h rt_spin_hint)
+                    return Insn('op', 'rt_spin_hint();')
                 return Insn('op', '/* hint */')
             if crn == 3 and op1 == 3 and rt == 31:  # barriers
                 if op2 == 2:

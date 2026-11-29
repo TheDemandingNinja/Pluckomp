@@ -81,7 +81,13 @@ Input into the connected controller, audio output, saves; first tester build thr
   as on the title (docs/coverage.md, Past the title); render targets of the kitchen, the cutscene and the first level
   read back smooth, and eye adaptation sets the exposure UE4's way (0.18 over the measured average luminance). The
   white glow on the characters at present 6000 comes from the bloom of that scene; not compared with the console yet
-- [ ] Two of six Vulkan runs to 6000 presents with A every 90 stopped presenting near present 5500, the process busy
+- [x] The game froze now and then after the intro movie (about one run in four to 6000 presents; three in five when
+  the movie was skipped with +): a guest spin loop (`NOP; LDR; CBNZ`, an allocator lock in main+0x4719d0) was lifted to
+  plain loads, and clang kept the lock word in a register and spun on it after another thread had released it.
+  `recomp/gen.py` puts a compiler barrier on the back edge of every loop without stores, calls or atomics
+  (`rt_poll_barrier`, `runtime/cpu.h`), and YIELD / WFE / WFI pause the host core (`rt_spin_hint`)
+- [x] `tests/input/level_skip.txt`: + skips the intro movie and, with A, the opening cutscenes; the first level is in
+  control by present 4000 instead of 12000
 - [x] Keyboard in a windowed run, typed into the window: the title, its menu (d-pad, B to close), the setup dialogs and
   on to `Finish`. A tap shorter than the game's poll interval counts for the next two polls (`input.c`, the latch)
 - [x] A physical gamepad in a windowed run: a DualSense on the title and its menus (face buttons by position, d-pad,
