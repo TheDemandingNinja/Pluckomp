@@ -70,7 +70,7 @@ Input into the connected controller, audio output, saves; first tester build thr
   input script, into the Pro Controller the game reads with `GetNpadState` twice a frame; the window thread stores
   the state in atomics, the game's threads read them
 - [x] `--input-script FILE` (presses on given presents) and a boot sequence log (`runtime/game_state.c`, `game: boot
-  sequence <State>`): `--frames 900 --input-script tests/input/title_a.txt` leaves the title (`Finish` at present 647)
+  sequence <State>`): `--frames 640 --input-script tests/input/title_a.txt` leaves the title (`Finish` at present 617)
   in every run, headless and on Vulkan; the gamepad and keyboard paths were driven through SDL's own events (a virtual
   gamepad and pushed key events) to the same result
 - [x] Past the title (docs/coverage.md, Past the title): a function-discovery fix in `recomp/gen.py` (ADRP+ADD across
@@ -92,8 +92,10 @@ Input into the connected controller, audio output, saves; first tester build thr
   on to `Finish`. A tap shorter than the game's poll interval counts for the next two polls (`input.c`, the latch)
 - [x] A physical gamepad in a windowed run: a DualSense on the title and its menus (face buttons by position, d-pad,
   shoulders, triggers, +)
-- [ ] The title ignores presses until some point between presents 350 and 600, which varies between runs; find what
-  it waits for
+- [x] The title ignores presses until present 300, in every run, headless and on Vulkan: its logo intro runs 246 game
+  frames (8.2 s at 30 fps) after `MenuTitle` and the game reads but ignores presses until it ends. The wait counts
+  frames, not time (a slowed process waits as many presents), so a console waits as long; not ours to fix
+  (docs/coverage.md, Past the title). `title_a.txt` presses from present 310 and reaches `Finish` at present 617
 - [ ] Audio output, saves across runs
 - [ ] Launcher (docs/architecture.md, Launcher): installs into its own folder, starts the game, and updates it from
   GitHub Releases, rebuilding from the remembered game files and keeping saves; a stylized background

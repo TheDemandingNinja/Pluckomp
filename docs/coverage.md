@@ -147,17 +147,30 @@ With input (Milestone 5) the run goes on. `runtime/game_state.c` logs the boot s
 +0xd4, an index into the game's own state names (main's rodata, "OnStart, OnFirstBoot, ..., MenuTitle, Finish"), and
 is reached only through indirect calls, so its dispatch slot is pointed at a host wrapper.
 
-`tests/input/title_a.txt` (A every 60 presents) gives, the same in every run, null and Vulkan back ends:
+`tests/input/title_a.txt` (A every 60 presents from present 310) gives, the same in every run, null and Vulkan back
+ends:
 
 | Present | What happens |
 |---|---|
-| 52 | `OnMenuTitle`, `MenuTitle`: the title screen, "Press Any Button" |
-| about 350-600 | the title starts taking input (earlier presses are ignored, how early it accepts one varies between runs) |
+| 54 | `OnMenuTitle`, `MenuTitle`: the title screen, its logo intro over the title movie |
+| 300 | the title takes the first press; "Press Any Button" fades in soon after (on screen by 360) |
 | next A presses | the title menu (Story), the "Game progress is saved automatically" notice, Number of Players, Creature Activity Level, a loading screen |
-| 647 | `OnLoadSaveData`, `LoadSaveData`, `Finish`: the title is left, the save is created (4 files) |
+| 617 | `OnLoadSaveData`, `LoadSaveData`, `Finish`: the title is left, the save is created (4 files) |
 | 700-3850 | the intro movie (a VP9 movie of 3141 frames, on the host decoder) |
 | 6000 | the opening cutscene in 3D, with Olimar's dialog waiting for A |
 | 12000 | gameplay: the first level ("Find the Ship Parts"), the player in control (A every 90 presents) |
+
+The title takes input only once its logo intro is over, and that is the game's own wait. A single A press (held four
+presents) at present P opens the title menu for P = 300 and later and does nothing for P = 298 and earlier (on Vulkan
+a shot 45 presents later shows the menu or not; headless, `Finish` comes one A press sooner or not): 300 was taken in all 6 runs (2 headless, 4 Vulkan), 298 in none of 4, 299 in one of 2 Vulkan
+runs and neither headless run. The press does reach the game: `GetNpadState` (the full-key overload, the only one it
+reads) returns it and `hid: buttons 0x1` is logged, the title just ignores it; `nn::hid`'s keyboard, mouse and touch
+calls are not polled for it. The wait counts game frames, not time: with the process held to two host cores (12-22
+fps for the first 120 presents) a press at 290 is still ignored, and on one core (6-13 fps) a press at 200, 14 s
+after the title appeared, is too; a clock-based wait would have ended by then. From `MenuTitle` at present 54 that is
+246 frames, 8.2 s at the 30 fps the game runs at here and on a console, so a console waits as long. The earlier note
+of a start somewhere between presents 350 and 600 that varied between runs came from `title_a.txt`'s 60-present
+spacing (its presses at 280 and 340 straddle 300) and did not reproduce with the current build.
 
 Through 20 000 presents (`--null-gfx`, A every 90) the game neither stops nor asks for a missing service. Audio is
 still silent. The colour steps the `--shot` images of these scenes seemed to show were not in the picture: the

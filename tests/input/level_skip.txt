@@ -1,7 +1,7 @@
 # Reaches the first level of Pikmin 4 v2.0.0 quickly: --frames 4000 --input-script tests/input/level_skip.txt shows
-# "Find the Ship Parts" with the player in control (about 12000 presents with A presses alone). The presses of
-# title_a.txt leave the title; + twice skips the intro movie (1000, 1030); then + and A, alternating every 30
-# presents, get through the opening cutscenes and dialogs.
+# "Find the Ship Parts" with the player in control (about 12000 presents with A presses alone). A every 60 presents
+# from 100 leaves the title (it takes presses from 300); + twice skips the intro movie (1000, 1030); then + and A,
+# alternating every 30 presents, get through the opening cutscenes and dialogs.
 100-105 A
 160-165 A
 220-225 A

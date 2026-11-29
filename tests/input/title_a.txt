@@ -1,17 +1,11 @@
-# Leaves the title screen of Pikmin 4 v2.0.0 headlessly: --frames 900 --input-script tests/input/title_a.txt.
-# A every 60 presents: "Press Any Button" (title from present ~55, taking input from ~350 to ~600), Story, the autosave
-# notice, One Player, Relaxed; then the boot sequence goes OnLoadSaveData -> LoadSaveData -> Finish and the intro
-# movie starts.
-100-105 A
-160-165 A
-220-225 A
-280-285 A
-340-345 A
-400-405 A
-460-465 A
-520-525 A
-580-585 A
-640-645 A
-700-705 A
-760-765 A
-820-825 A
+# Leaves the title screen of Pikmin 4 v2.0.0 headlessly: --frames 640 --input-script tests/input/title_a.txt.
+# The title (OnMenuTitle at present 54) plays its logo intro for 246 frames and takes the first press from present
+# 300 (docs/coverage.md, Past the title). Then A every 60 presents through the menu and the setup dialogs (Story, the
+# autosave notice, One Player, Relaxed); after the sixth press the boot sequence goes OnLoadSaveData -> LoadSaveData ->
+# Finish at present 617 and the intro movie starts.
+310-315 A
+370-375 A
+430-435 A
+490-495 A
+550-555 A
+610-615 A
