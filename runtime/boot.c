@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 #include "fs.h"
 #include "gfx.h"
@@ -112,8 +113,10 @@ void rt_boot_event(const char *what, Cpu *c, const char *detail) {
 }
 
 // ---- --shot: the presented texture as a PNG
-// A PNG with stored (uncompressed) deflate blocks: no compression library, and the shot is only read by tools.
-// From TotK Recomp runtime/boot.c rt_write_png.
+// Deflated with zlib, each row filtered with PNG's Up filter. The stored (uncompressed) blocks this writer used before
+// made 8 MB files of a 1920x1080 shot, and image viewers that re-encode large files showed them with false colour steps
+// (the "banding" of Milestones 4 and 5: the texels read back were smooth). crc32_update and png_chunk are from TotK
+// Recomp runtime/boot.c rt_write_png.
 static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n) {
     static uint32_t table[256];
     if (!table[1])
@@ -141,25 +144,15 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
     uint8_t *raw = malloc(raw_n);
     if (!raw) rt_fatal("boot: out of memory for the shot");
     for (uint32_t y = 0; y < h; y++) {
-        raw[y * row] = 0;   // filter: none
-        memcpy(raw + y * row + 1, rgba + 4ull * w * y, 4ull * w);
+        const uint8_t *cur = rgba + 4ull * w * y, *up = y ? cur - 4ull * w : NULL;
+        uint8_t *o = raw + y * row;
+        o[0] = 2;   // filter: Up, each byte less the byte above it
+        for (uint64_t i = 0; i < 4ull * w; i++) o[1 + i] = (uint8_t)(cur[i] - (up ? up[i] : 0));
     }
-    uint64_t blocks = (raw_n + 65534) / 65535;
-    uint8_t *z = malloc(2 + raw_n + 5 * blocks + 4);
+    uLongf zn = compressBound((uLong)raw_n);
+    uint8_t *z = malloc(zn);
     if (!z) rt_fatal("boot: out of memory for the shot");
-    uint64_t zn = 0;
-    z[zn++] = 0x78, z[zn++] = 0x01;
-    uint32_t a = 1, b = 0;
-    for (uint64_t off = 0; off < raw_n; off += 65535) {
-        uint32_t k = raw_n - off > 65535 ? 65535 : (uint32_t)(raw_n - off);
-        z[zn++] = off + k >= raw_n;
-        z[zn++] = (uint8_t)k, z[zn++] = (uint8_t)(k >> 8), z[zn++] = (uint8_t)~k, z[zn++] = (uint8_t)(~k >> 8);
-        memcpy(z + zn, raw + off, k);
-        zn += k;
-        for (uint32_t i = 0; i < k; i++) a = (a + raw[off + i]) % 65521, b = (b + a) % 65521;
-    }
-    uint32_t ad = b << 16 | a;
-    z[zn++] = (uint8_t)(ad >> 24), z[zn++] = (uint8_t)(ad >> 16), z[zn++] = (uint8_t)(ad >> 8), z[zn++] = (uint8_t)ad;
+    if (compress2(z, &zn, raw, (uLong)raw_n, 6) != Z_OK) rt_fatal("boot: cannot compress the shot");
     FILE *f = fopen(path, "wb");
     if (!f) rt_fatal("boot: cannot write %s", path);
     static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};

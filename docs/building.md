@@ -6,7 +6,8 @@
 - MSYS2 UCRT64 Clang and Ninja (`C:\msys64\ucrt64\bin`); generated C uses GNU extensions, so MSVC `cl.exe` is out
 - MSYS2 CLANG64 packages for the Vulkan back end: `mingw-w64-clang-x86_64-vulkan-devel` (headers, loader import
   library), `-sdl3`, `-vulkan-memory-allocator`, `-shaderc` (`glslc`) and `-spirv-tools` (`spirv-val`); and `-libvpx`
-  for the movies (VP9, linked statically from `libvpx.a`).
+  for the movies (VP9, linked statically from `libvpx.a`), and `-zlib` for the `--shot` PNGs (linked statically from
+  `libz.a`).
   `tools/build_game.py` reads their headers and libraries from `C:\msys64\clang64` (after the compiler's own headers)
   and copies `SDL3.dll` and `libiconv-2.dll` next to the executable. A Vulkan 1.3 driver is needed to run.
 - .NET 10 SDK and the Visual Studio Build Tools (C++), for the NativeAOT shader translator

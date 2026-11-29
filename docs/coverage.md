@@ -159,9 +159,15 @@ is reached only through indirect calls, so its dispatch slot is pointed at a hos
 | 6000 | the opening cutscene in 3D, with Olimar's dialog waiting for A |
 | 12000 | gameplay: the first level ("Find the Ship Parts"), the player in control (A every 90 presents) |
 
-Through 20 000 presents (`--null-gfx`, A every 90) the game neither stops nor asks for a missing service. The first
-blocker is the picture: 3D scenes show hard colour steps (posterised shading) and blown-out highlights, the title's
-banding (Milestone 4) at its worst; audio is still silent. What it needed
+Through 20 000 presents (`--null-gfx`, A every 90) the game neither stops nor asks for a missing service. Audio is
+still silent. The colour steps the `--shot` images of these scenes seemed to show were not in the picture: the
+render targets read back (scene colour, tonemapped and post-processed targets, the window texture) are smooth, and
+the shots were byte-identical to them. The shots were 8 MB PNGs of uncompressed deflate blocks, and image viewers that
+re-encode files that large showed them with steps; `rt_write_png` (`boot.c`) now deflates them with zlib (about
+2-4 MB). Eye adaptation is consistent: the exposure of the 1x1 adaptation target is 0.18 over the average luminance it
+measured (1.29, 1.73 and 1.81 in the kitchen, the cutscene and the level). Two of six Vulkan runs to 6000 presents with
+this input script stopped presenting near present 5500 (the process kept running, busy); the cause is not known yet.
+What it needed
 on the way: `IHardwareOpusDecoder` command 8 (the cutscene voices), RomFS reads into frozen guest memory
 (`romfs.c` now thaws the buffer as `fs_host.c` does; with the Vulkan back end the first pak read after the title was
 fatal), and a function-discovery fix in `recomp/gen.py` (an ADRP+ADD pair across an overwrite of the register made a

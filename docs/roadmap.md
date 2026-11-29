@@ -56,7 +56,9 @@ patches, frame-ahead sync).
   (`runtime/ov_movie.c`); textures whose handle the translator packs from a separate texture and a separate sampler,
   which bound the zero texture before (every UE4 draw: the picture was black from the startup logo on); buffer textures
   through texel buffer views (UE4's vertex data); and a geometry stage for UE4's volume colour-grading LUT
-- [ ] Colour banding in the title's smooth gradients (sky, fog): steps where the console shows none, cause not found
+- [x] Colour banding in the title's smooth gradients (sky, fog): not in the picture. The `--shot` PNGs were stored
+  uncompressed (8 MB) and image viewers that re-encode large files showed steps; the texels are smooth. Shots are
+  deflated with zlib now (`boot.c` rt_write_png)
 - [ ] Vulkan validation layer runs; the recorder thread (`vk_rec.c`)
 
 ## Milestone 5 - Playable
@@ -75,8 +77,11 @@ Input into the connected controller, audio output, saves; first tester build thr
   an overwrite of the register split a function of main and left a jump-table target unreachable),
   `IHardwareOpusDecoder` command 8, and RomFS reads that thaw frozen guest memory first. The intro movie, the opening
   cutscene and the first level run; 20 000 presents without a stop
-- [ ] First blocker: the picture in 3D scenes, hard colour steps and blown-out highlights (the banding of Milestone 4,
-  much stronger in the level than on the title)
+- [x] The picture in 3D scenes (hard colour steps and blown-out highlights in the shots): the steps were the viewer's,
+  as on the title (docs/coverage.md, Past the title); render targets of the kitchen, the cutscene and the first level
+  read back smooth, and eye adaptation sets the exposure UE4's way (0.18 over the measured average luminance). The
+  white glow on the characters at present 6000 comes from the bloom of that scene; not compared with the console yet
+- [ ] Two of six Vulkan runs to 6000 presents with A every 90 stopped presenting near present 5500, the process busy
 - [x] Keyboard in a windowed run, typed into the window: the title, its menu (d-pad, B to close), the setup dialogs and
   on to `Finish`. A tap shorter than the game's poll interval counts for the next two polls (`input.c`, the latch)
 - [x] A physical gamepad in a windowed run: a DualSense on the title and its menus (face buttons by position, d-pad,
