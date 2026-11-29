@@ -79,7 +79,8 @@ Input into the connected controller, audio output, saves; first tester build thr
   much stronger in the level than on the title)
 - [x] Keyboard in a windowed run, typed into the window: the title, its menu (d-pad, B to close), the setup dialogs and
   on to `Finish`. A tap shorter than the game's poll interval counts for the next two polls (`input.c`, the latch)
-- [ ] A physical gamepad in a windowed run (its SDL path is tested with SDL's virtual gamepad only)
+- [x] A physical gamepad in a windowed run: a DualSense on the title and its menus (face buttons by position, d-pad,
+  shoulders, triggers, +)
 - [ ] The title ignores presses until some point between presents 350 and 600, which varies between runs; find what
   it waits for
 - [ ] Audio output, saves across runs, tester build
