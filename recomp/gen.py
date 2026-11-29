@@ -157,13 +157,22 @@ def discover(mod):
     is_adrp = (w & 0x9F000000) == 0x90000000
     add = idx((w & 0xFFC00000) == 0x91000000)
     rn = ((w[add] >> 5) & 31).astype(np.int64)
+    # The ADRP must still hold the page at the ADD: an instruction in between whose Rt/Rd (bits 0-4), or a load/store
+    # pair's Rt2, names the register ends the search (stores and branches too, which only costs a rare seed). Without
+    # this `adrp x9, P; add x9, x9, #a; ...; add x19, x9, #b` paired the second ADD with the page and made P + b a
+    # start, which split a function of main in v2.0.0 into 40 pieces and left one of its jump-table targets in a
+    # piece of its own (rt_dispatch: not a function start).
     found = np.full(len(add), -1, dtype=np.int64)
+    blocked = np.zeros(len(add), dtype=bool)
     for k in range(1, 9):
         p = add - k
-        cand = (found < 0) & (p >= 0)
+        cand = (found < 0) & ~blocked & (p >= 0)
         pc = np.where(cand, p, 0)
-        cand &= is_adrp[pc] & ((w[pc] & 31).astype(np.int64) == rn)
-        found[cand] = p[cand]
+        x = w[pc]
+        match = cand & is_adrp[pc] & ((x & 31).astype(np.int64) == rn)
+        found[match] = p[match]
+        pair = (x & 0x3A000000) == 0x28000000
+        blocked |= cand & ~match & (((x & 31).astype(np.int64) == rn) | (pair & (((x >> 10) & 31).astype(np.int64) == rn)))
     hit = found >= 0
     p = found[hit]
     page = ((pc0 + p * 4) & ~np.int64(0xFFF)) + (imm21(p) << 12)
