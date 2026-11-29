@@ -33,8 +33,10 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Installing
 
-There is no release yet. When there is: download the setup from [Releases](../../releases/latest), point it at your
-own game files, and it builds the game once on your machine.
+There is no release yet. When there is, download the launcher from [Releases](../../releases/latest) and put it in the
+folder you want the game in. Point it at your own game files and it builds the game there, on your machine. The
+launcher also starts the game. When a new version is out, it updates itself and rebuilds the game from the same files.
+Your saves are kept.
 
 ## Building from source
 

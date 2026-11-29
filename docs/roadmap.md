@@ -63,7 +63,7 @@ patches, frame-ahead sync).
 
 ## Milestone 5 - Playable
 
-Input into the connected controller, audio output, saves; first tester build through the installer.
+Input into the connected controller, audio output, saves; first tester build through the launcher.
 
 - [x] Controller input (`runtime/input.c`, `runtime/ov_hid.c`): the first SDL3 gamepad (face buttons by position, as
   on a Switch controller), both sticks, the triggers, and a keyboard map (docs/building.md, Input), merged with an
@@ -94,4 +94,7 @@ Input into the connected controller, audio output, saves; first tester build thr
   shoulders, triggers, +)
 - [ ] The title ignores presses until some point between presents 350 and 600, which varies between runs; find what
   it waits for
-- [ ] Audio output, saves across runs, tester build
+- [ ] Audio output, saves across runs
+- [ ] Launcher (docs/architecture.md, Launcher): installs into its own folder, starts the game, and updates it from
+  GitHub Releases, rebuilding from the remembered game files and keeping saves; a stylized background
+- [ ] Tester build through the launcher

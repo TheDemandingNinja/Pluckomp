@@ -92,7 +92,18 @@ over in design. The game-specific half (patches, version tables, renderer quirks
   writes SPIR-V for Vulkan and a `res.json` with the bindings. `pluckomp_xlate.id` hashes its inputs to key a shader
   cache.
 
-### 5. Installer (`installer/`)
+### 5. Launcher (`installer/`)
 
-- Takes the user's files, runs extraction, generation and the C build on their machine, and writes the game into the
-  install folder. Nothing game-derived ever ships in a release.
+One program the player keeps. It installs, starts and updates the game, all in the folder the launcher sits in.
+
+- Install: the player points it at their own game files and keys. It runs extraction, generation and the C build on
+  their machine and writes the game next to itself. It remembers those paths in a settings file in the same folder.
+  Nothing game-derived ever ships in a release.
+- Play: starts the game executable from that folder.
+- Update: checks the repository's GitHub Releases for a newer version. A release carries only our code (launcher,
+  runtime, generator, tools). The launcher downloads it, checks its hash and replaces its own files. On Windows a
+  running executable cannot be overwritten, so it renames itself out of the way first. Then it rebuilds the game from
+  the remembered paths. Saves (`<profile>/save/`) are kept. `shader-cache/` is kept too, because a new translator
+  changes `pluckomp_xlate.id` and that already sets the stale entries aside.
+- Look: a stylized background image behind the launcher's window, supplied by the project. It has to be original art.
+  Nothing taken from the game or its packaging goes in the repository.
