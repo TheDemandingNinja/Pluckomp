@@ -9,6 +9,9 @@ x86-64 application for Windows and Linux, with a Vulkan renderer ([docs/architec
 > **No game files are included.** You need your own legally obtained copy of *Pikmin 4*, dumped from your own
 > console. Instructions for obtaining those files will not be provided.
 >
+> Pluckomp targets *Pikmin 4* version **2.0.0** (title ID `0100B7C00933A800`): the base game plus the v2.0.0
+> update. Other versions are not supported.
+>
 > The game is built from your files on your machine, so the result contains the game. It is for your own use. Do not
 > share it.
 
@@ -40,10 +43,8 @@ own game files, and it builds the game once on your machine.
 
 ## Credits
 
-The project layout and content-guard approach follow [TotK Recomp](https://github.com/valentderah/totk-pc-recomp)
-(MIT). What was taken from each project, with its license, is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+What was taken from each project, with its license, is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-- [TotK Recomp](https://github.com/valentderah/totk-pc-recomp)
 - [LAS Recomp](https://github.com/peiikai/LASRecomp)
 - [Ryujinx](https://github.com/Ryujinx/Ryujinx)
 - [hactool](https://github.com/SciresM/hactool)
