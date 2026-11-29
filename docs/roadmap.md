@@ -61,5 +61,25 @@ patches, frame-ahead sync).
 
 ## Milestone 5 - Playable
 
-- Input into the connected controller, audio output, saves; first tester
-  build through the installer
+Input into the connected controller, audio output, saves; first tester build through the installer.
+
+- [x] Controller input (`runtime/input.c`, `runtime/ov_hid.c`): the first SDL3 gamepad (face buttons by position, as
+  on a Switch controller), both sticks, the triggers, and a keyboard map (docs/building.md, Input), merged with an
+  input script, into the Pro Controller the game reads with `GetNpadState` twice a frame; the window thread stores
+  the state in atomics, the game's threads read them
+- [x] `--input-script FILE` (presses on given presents) and a boot sequence log (`runtime/game_state.c`, `game: boot
+  sequence <State>`): `--frames 900 --input-script tests/input/title_a.txt` leaves the title (`Finish` at present 647)
+  in every run, headless and on Vulkan; the gamepad and keyboard paths were driven through SDL's own events (a virtual
+  gamepad and pushed key events) to the same result
+- [x] Past the title (docs/coverage.md, Past the title): a function-discovery fix in `recomp/gen.py` (ADRP+ADD across
+  an overwrite of the register split a function of main and left a jump-table target unreachable),
+  `IHardwareOpusDecoder` command 8, and RomFS reads that thaw frozen guest memory first. The intro movie, the opening
+  cutscene and the first level run; 20 000 presents without a stop
+- [ ] First blocker: the picture in 3D scenes, hard colour steps and blown-out highlights (the banding of Milestone 4,
+  much stronger in the level than on the title)
+- [ ] The title takes input only from some point between presents 350 and 600, which varies between runs; find what
+  it waits for (a console-side check of timing is the first step)
+- [ ] A black screen between the autosave notice's OK and the next A press: a dialog that is not drawn, or a pause
+  the game waits out
+- [ ] Gamepad and keyboard on real devices in a windowed run (the SDL paths are tested with virtual devices only)
+- [ ] Audio output, saves across runs, tester build

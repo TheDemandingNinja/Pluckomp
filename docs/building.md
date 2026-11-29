@@ -58,11 +58,49 @@ the executable.
   `pipeline-cache.bin` and `pipeline-keys.bin`
 - `--null-gfx` - the null graphics back end: no GPU and no window, presents are logged
 - `--shot PATH` - with `--frames N`, save the Nth presented picture as a PNG
+- `--input-script FILE` - press controller buttons on given presents, for headless runs (see Input)
 - `PLUCKOMP_VK_VALIDATION=1` - the Khronos validation layer, when installed; `PLUCKOMP_TRACE=gfx` adds a line per frame
   with its submits, passes, draws recorded of those seen, clears, copies and dispatches; `PLUCKOMP_TRACE=perf` the
   frame timing every 60 presents
 - `PLUCKOMP_TRACE=svc,host,ipc,fs,gfx` - log every SVC, host-function call, IPC request, file open, or the first call
   of each NVN proc
+
+## Input
+
+The game sees one connected Pro Controller (handheld with `PLUCKOMP_OPERATION_MODE=handheld`). Its buttons and sticks
+are the first gamepad SDL finds, the keyboard while the window has the focus, and the input script, all at once.
+
+Gamepad buttons go by position, as on a Switch controller: the right face button is A, the bottom one B, the top one
+X, the left one Y, whatever is printed on them (an Xbox pad's B is the Switch's A). The shoulders are L and R, the
+triggers ZL and ZR, Start and Back are + and -.
+
+| Switch | Keys |
+|---|---|
+| Left stick | W A S D |
+| Right stick | I J K L |
+| D-pad | arrow keys |
+| A | Enter, Space |
+| B | Backspace, Esc |
+| X / Y | X / Y |
+| L / R | Q / E |
+| ZL / ZR | 1 / 3 |
+| Left / right stick click | C / V |
+| + / - | `=` / `-` (and the keypad's + / -) |
+
+Keys go by their place on a US layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 toggles fullscreen.
+
+An input script (`--input-script FILE`) holds buttons on given presents. One entry per line, `#` starts a comment:
+
+```
+# FIRST[-LAST] NAME...: hold the NAMEs from present FIRST through LAST (FIRST alone: that present only)
+320-325 A
+380-385 A
+400-460 LS=0,1        # left stick up; x and y in -1..1
+```
+
+NAMEs: `A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP DOWN LEFT RIGHT`, and `LS=x,y` / `RS=x,y`. Each entry is logged
+when its first present comes, and the first 64 button changes the game reads are logged as `hid: buttons`.
+`tests/input/title_a.txt` leaves the title screen (see the roadmap, Milestone 5).
 
 ## Checks
 

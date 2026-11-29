@@ -1,7 +1,7 @@
-// nn::hid with one connected controller and no input yet: player 1's Pro Controller (handheld with
-// PLUCKOMP_OPERATION_MODE=handheld), every button up and the sticks centred, and no keyboard, mouse or touch input.
-// The game waits in the controller applet until a controller is connected, so it needs one to reach its title screen;
-// Milestone 5 feeds real input into the same states. The connected-controller logic (style set, supported ids and
+// nn::hid with one connected controller: player 1's Pro Controller (handheld with PLUCKOMP_OPERATION_MODE=handheld),
+// whose buttons and sticks are the host's gamepad, keyboard and input script merged by input.c; no keyboard, mouse or
+// touch input of nn::hid's own. The game waits in the controller applet until a controller is connected, so it needs
+// one to reach its title screen. The connected-controller logic (style set, supported ids and
 // styles, the applet's answer) is TotK Recomp runtime/ov_input.c @ afae80c (MIT, Copyright (c) 2026 Valiantsin
 // Dzerakh) without its input polling; the state layouts as it checks them. The data imports (NpadId::No1 ...,
 // VibrationNode::DefaultVibrationSampleInterval) and the SDK's pure library classes (VibrationNode, VibrationMixer,
@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "host.h"
+#include "input.h"
 #include "ov.h"
 #include "platform/platform.h"
 
@@ -59,7 +60,7 @@ static void ov_initialize_npad(Cpu *c) {
     plat_mutex_lock(&lock);
     enabled = 1;
     plat_mutex_unlock(&lock);
-    rt_log("hid: controllers initialized (one connected %s controller, no input yet)",
+    rt_log("hid: controllers initialized (one connected %s controller)",
            ov_handheld() ? "handheld" : "full-key");
 }
 
@@ -91,8 +92,10 @@ static void ov_style_set(Cpu *c) {
     ret_x(c, v);
 }
 
-// void GetNpadState(<State> *out, const NpadIdType &id): the newest state; connected, nothing pressed, for the
-// controller's own style. want: the style of the overload, 0 for the Joy-Con overloads (never connected).
+// void GetNpadState(<State> *out, const NpadIdType &id): the newest state, for the controller's own style: input.c's
+// buttons and sticks, and a sampling number one past the last poll's, as hid's ring of samples advances between
+// reads. want: the style of the overload, 0 for the Joy-Con overloads (never connected). The first button changes the
+// game sees are logged.
 static void npad_state(Cpu *c, uint32_t want) {
     NpadState *out = arg_p(c, 0);
     uint32_t id = *need_id(c, 1, "GetNpadState");
@@ -101,7 +104,18 @@ static void npad_state(Cpu *c, uint32_t want) {
     NpadState s = {.sampling = ++sample};
     int live = want && enabled && allowed && id == pad_id() && want == pad_style() && (styles & want);
     plat_mutex_unlock(&lock);
-    if (live) s.attributes = ATTR_CONNECTED;
+    if (live) {
+        InputState in;
+        input_poll(&in);
+        s.attributes = ATTR_CONNECTED;
+        s.buttons = in.buttons;
+        s.lx = in.lx, s.ly = in.ly, s.rx = in.rx, s.ry = in.ry;
+        static uint64_t seen;
+        static uint32_t logged;
+        if (in.buttons != __atomic_exchange_n(&seen, in.buttons, __ATOMIC_RELAXED) &&
+            __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64)
+            rt_log("hid: buttons %#llx", (unsigned long long)in.buttons);
+    }
     *out = s;
 }
 static void ov_state_full_key(Cpu *c) { npad_state(c, STYLE_FULL_KEY); }

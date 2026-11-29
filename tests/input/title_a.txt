@@ -1,0 +1,16 @@
+# Leaves the title screen of Pikmin 4 v2.0.0 headlessly: --frames 900 --input-script tests/input/title_a.txt.
+# A every 60 presents: "Press Any Button" (title from present ~55, taking input from ~350 to ~600), the autosave
+# notice (OK), then the boot sequence goes OnLoadSaveData -> LoadSaveData -> Finish and the intro movie starts.
+100-105 A
+160-165 A
+220-225 A
+280-285 A
+340-345 A
+400-405 A
+460-465 A
+520-525 A
+580-585 A
+640-645 A
+700-705 A
+760-765 A
+820-825 A

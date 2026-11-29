@@ -67,7 +67,7 @@ than this list (the rest of TotK Recomp's set); an SVC it does not know stops wi
 |---|---|---|---|
 | `audren:u` | `nn::audio` (Wwise `CAkLEngine::InitPlatformContext`, `CAkSink`) | `audren.c` (TotK Recomp), silent mixer `audio_null.c` | manager 0, 1, 4; `IAudioRenderer` 4 (RequestUpdate, 540), 5, 7; `IAudioDevice` 5, 10, 12 |
 | `audout:u` | `nn::audio::OpenDefaultAudioOut` (Wwise `CAkSink::Init`) | `audout.c`: buffers given back in real time, no output | manager 1; `IAudioOut` 0, 1, 2, 7 (append, 938), 8 (released, 4993) |
-| `hwopus` | `nn::codec::HardwareOpusDecoder` (Wwise `CAkOpusDecodingMgr::Init`) | `hwopus.c`: decodes to silence of the packet's length; the SDK client converts the session to a CMIF domain (`ipc.c`) | manager 1 (GetWorkBufferSize, 10); no decoder opened yet |
+| `hwopus` | `nn::codec::HardwareOpusDecoder` (Wwise `CAkOpusDecodingMgr::Init`) | `hwopus.c`: decodes to silence of the packet's length; the SDK client converts the session to a CMIF domain (`ipc.c`) | manager 1 (GetWorkBufferSize, 10); no decoder opened yet. Past the title: manager 0, `IHardwareOpusDecoder` 8 (DecodeInterleaved, auto-select buffers) |
 
 Every other service the game would open (fsp-srv, bsd:u, hid, nvdrv, time, appletOE, acc:u0, aoc:u, nifm:u, ...) is
 answered by an override before the SDK gets to it.
@@ -111,7 +111,7 @@ once the game calls them.
 | `nn::time` | 16 (`ov_system.c`) | host clock and zone | none |
 | `nn::account` | 11 (`ov_system.c`, `ov_services.c`) | one local user; no network service account | none |
 | `nn::aoc` | 4 (`ov_system.c`, `ov_services.c`) | no add-on content | none |
-| `nn::hid` | 30 (`ov_hid.c`) | one connected Pro Controller (player 1) with every button up; no keyboard, mouse or touch input (input: Milestone 5); `ShowControllerSupport` returns at once | `VibrationTarget` |
+| `nn::hid` | 30 (`ov_hid.c`) | one connected Pro Controller (player 1) driven by the host's gamepad, keyboard and input script (`input.c`); the game reads it through `GetNpadState` (full key, id No1) twice a frame. No nn::hid keyboard, mouse or touch input; `ShowControllerSupport` returns at once | `VibrationTarget` |
 | `nn::socket` | 25 (`ov_services.c`) | no network: `Socket` fails with ENETDOWN | none |
 | `nn::nifm`, `nn::bcat`, `nn::ldn` | 14 (`ov_services.c`) | no network: a submitted request stays on hold for 100 ms, then resolves unavailable; no delivery cache, no local wireless | `nn::nsd::ResolveEx`, `nn::ssl` |
 | `nn::vi`, `nv` | 8 (`ov_services.c`) | display and layer identities, 60 Hz vsync event, graphics allocators recorded | none |
@@ -139,3 +139,31 @@ after `FRunnableThread::Create` returns, while the thread's `Run` (main+0x206a83
 resolved at once let `Run` finish first in most runs; status 1 then overwrote the 6 and the boot sequence waited in its
 `WaitPreSyncBCAT` state forever. On a console the request is an IPC round trip and stays on hold while nifm evaluates
 it, so the creator always stores first.
+
+## Past the title, v2.0.0
+
+With input (Milestone 5) the run goes on. `runtime/game_state.c` logs the boot sequence's state as the game changes it
+(`game: boot sequence <State> at present N`): the sequence object's update (main+0x1f585e0) keeps the state as a u32 at
++0xd4, an index into the game's own state names (main's rodata, "OnStart, OnFirstBoot, ..., MenuTitle, Finish"), and
+is reached only through indirect calls, so its dispatch slot is pointed at a host wrapper.
+
+`tests/input/title_a.txt` (A every 60 presents) gives, the same in every run, null and Vulkan back ends:
+
+| Present | What happens |
+|---|---|
+| 52 | `OnMenuTitle`, `MenuTitle`: the title screen, "Press Any Button" |
+| about 350-600 | the title starts taking input (earlier presses are ignored, how early it accepts one varies between runs) |
+| next A | the "Game progress is saved automatically" notice; its OK, then a black screen until the next A |
+| 647 | `OnLoadSaveData`, `LoadSaveData`, `Finish`: the title is left, the save is created (4 files) |
+| 700-3850 | the intro movie (a VP9 movie of 3141 frames, on the host decoder) |
+| 6000 | the opening cutscene in 3D, with Olimar's dialog waiting for A |
+| 12000 | gameplay: the first level ("Find the Ship Parts"), the player in control (A every 90 presents) |
+
+Through 20 000 presents (`--null-gfx`, A every 90) the game neither stops nor asks for a missing service. The first
+blocker is the picture: 3D scenes show hard colour steps (posterised shading) and blown-out highlights, the title's
+banding (Milestone 4) at its worst; audio is still silent. What it needed
+on the way: `IHardwareOpusDecoder` command 8 (the cutscene voices), RomFS reads into frozen guest memory
+(`romfs.c` now thaws the buffer as `fs_host.c` does; with the Vulkan back end the first pak read after the title was
+fatal), and a function-discovery fix in `recomp/gen.py` (an ADRP+ADD pair across an overwrite of the register made a
+start inside a function of main, and one of its jump-table targets was unreachable: `rt_dispatch: no function at guest
+pc main+0x585fc10` on leaving the title).

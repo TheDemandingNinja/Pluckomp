@@ -97,6 +97,10 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
     uint64_t done = 0;
     while (done < size) {
         uint64_t chunk = size - done > 0x40000000u ? 0x40000000u : size - done;
+        // The kernel's write fails on a frozen (read-only) guest page instead of faulting: thaw first, as fs_host.c
+        // host_read_at does. The Vulkan back end freezes idle regions, so without this the first RomFS read into one
+        // after the title (a pak read into a buffer that had not been written for a while) was fatal.
+        mem_thaw((uintptr_t)buffer + done, chunk);
         int64_t got = plat_file_pread(handles[j], (uint8_t *)buffer + done, (uint32_t)chunk, (uint64_t)offset + done);
         if (got <= 0) rt_fatal("RomFS: read of handle %#llx at %#llx failed", (unsigned long long)h,
                                (unsigned long long)(offset + done));

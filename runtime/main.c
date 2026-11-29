@@ -21,6 +21,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "input.h"
 #include "layout.h"
 #include "platform/platform.h"
 #include "sha256.h"
@@ -547,7 +548,7 @@ static int selftest(void) {
 
 static int usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] "
-                    "[--null-gfx] [--shot PATH] [--selftest | --probe-loader | --boot | --frames N]\n", argv0);
+                    "[--null-gfx] [--shot PATH] [--input-script FILE] [--selftest | --probe-loader | --boot | --frames N]\n", argv0);
     return 2;
 }
 
@@ -564,7 +565,7 @@ int main(int argc, char **argv) {
     if (cfg_bool("PLUCKOMP_TIMER_1MS")) plat_timer_1ms();
     cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs,
                      .profile = cfg_get("PLUCKOMP_PROFILE_DIR") ? cfg_get("PLUCKOMP_PROFILE_DIR") : "build/profile"};
-    const char *mode = NULL;
+    const char *mode = NULL, *script = NULL;
     for (int i = 1; i < argc; i++) {
         const char **path = !strcmp(argv[i], "--exefs") ? &cfg.exefs : !strcmp(argv[i], "--romfs") ? &cfg.romfs
                           : !strcmp(argv[i], "--profile") ? &cfg.profile : NULL;
@@ -576,6 +577,9 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--shot")) {
             if (++i == argc) return usage(argv[0]);
             cfg.shot = argv[i];
+        } else if (!strcmp(argv[i], "--input-script")) {
+            if (++i == argc) return usage(argv[0]);
+            script = argv[i];
         } else if (!mode && !strcmp(argv[i], "--frames")) {
             char *end;
             if (++i == argc) return usage(argv[0]);
@@ -590,6 +594,7 @@ int main(int argc, char **argv) {
         }
     }
     log_open(!mode || !strcmp(mode, "--boot") || !strcmp(mode, "--frames"));
+    if (script) input_script_load(script);
     if (!mode) {
         rt_boot();
         return 0;

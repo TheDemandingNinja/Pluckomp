@@ -2,7 +2,7 @@
 // The SDL3 back end of the window (gfx_wsys.h), for hosts without Win32: the window on a thread of its own that also
 // runs SDL's event loop, F11 fullscreen (borderless, the desktop's mode), the settings PLUCKOMP_WINDOW_SIZE and
 // PLUCKOMP_FULLSCREEN, the display's refresh rate, focus, the Vulkan surface. The swapchain and the present are
-// gfx_present.c's. Input is not wired up yet (Milestone 5).
+// gfx_present.c's. Every event goes to input.c first (gamepad and keyboard).
 //
 // SDL wants its video calls on the thread that initialised video, so this thread does them all: the others hand it
 // work through run_on_window (a user event and a wait) or post a user event. Video is initialised before the window
@@ -21,6 +21,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
+#include "input.h"
 #include "vk.h"
 #include "platform/platform.h"
 
@@ -114,6 +115,7 @@ static void handle(const SDL_Event *e) {
         return;
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
+    input_sdl_event(e);
     if (!g_win) return;
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
@@ -161,6 +163,7 @@ static void window_main(void *arg) {
         g_ev_base = SDL_RegisterEvents(EV_COUNT);
         rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());
+        input_sdl_init();
     }
     plat_event_set(&g_video_ready);
     if (!g_video_ok) return;

@@ -41,8 +41,7 @@ static uint32_t packet_samples_48k(const uint8_t *p, uint32_t n) {
 typedef struct { OpusParam param; uint64_t decodes; } Decoder;
 
 // Decode one framed packet from in into silence in out. Returns the bytes consumed and the samples per channel.
-static uint32_t decode(Decoder *d, const IpcRequest *rq, uint32_t *samples) {
-    IpcBuffer in = rq->na ? rq->a[0] : (IpcBuffer){0}, out = rq->nb ? rq->b[0] : (IpcBuffer){0};
+static uint32_t decode(Decoder *d, IpcBuffer in, IpcBuffer out, uint32_t *samples) {
     *samples = 0;
     if (in.size < HWOPUS_PACKET_HEADER) return 0;
     const uint8_t *p = ipc_guest(in.addr, in.size);
@@ -66,9 +65,20 @@ static uint32_t decode(Decoder *d, const IpcRequest *rq, uint32_t *samples) {
 static void decoder_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     Decoder *d = s->state;
     switch (rq->cmd) {
-    case 0: case 4: case 6: {   // DecodeInterleavedOld, DecodeInterleavedWithPerfOld, DecodeInterleaved(reset)
-        uint32_t samples, consumed = decode(d, rq, &samples);
+    case 0: case 4: case 6: case 8: {
+        // DecodeInterleavedOld, DecodeInterleavedWithPerfOld, DecodeInterleavedWithPerfAndResetOld (A in, B out),
+        // DecodeInterleaved (8, firmware 12.0.0 on: bool reset; auto-select buffers, A or X in, B or C out). The reply
+        // is the same for all: bytes consumed, samples per channel, and from 4 on the processing time.
+        IpcBuffer in = rq->na ? rq->a[0] : (IpcBuffer){0}, out = rq->nb ? rq->b[0] : (IpcBuffer){0};
+        int pointer = 0;
+        if (rq->cmd == 8) {
+            if (!in.size && rq->nx) in = rq->x[0];
+            pointer = !out.size && rq->nc && rq->c[0].size;
+            if (pointer) out = rq->c[0];
+        }
+        uint32_t samples, consumed = decode(d, in, out, &samples);
         if (!consumed) { rs->result = HWOPUS_R_INVALID_ARGUMENT; return; }
+        if (pointer) rs->xout[rs->nxout++] = (IpcBuffer){out.addr, out.size, out.index};
         IPC_OUT(rs, consumed);
         IPC_OUT(rs, samples);
         if (rq->cmd != 0) {
