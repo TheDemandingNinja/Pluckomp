@@ -11,8 +11,8 @@
 // submission takes the recursive queue lock (vk_queue_lock). The swapchain is rebuilt lazily: a resize only marks it
 // dirty (gfx_window_mark_dirty), the next present (or gfx_window_resize) rebuilds it.
 //
-// The window's size and fullscreen state are the settings PLUCKOMP_WINDOW_SIZE and PLUCKOMP_FULLSCREEN, read when the
-// window opens.
+// The window's size and mode are the settings PLUCKOMP_WINDOW_SIZE and PLUCKOMP_WINDOW_MODE, read when the window opens;
+// the F1 menu's Display tab changes both while the game runs (wsys_apply_display).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,9 +96,26 @@ void gfx_window_request_restart(void) {
     gfx_window_request_close();
 }
 
-// PLUCKOMP_FULLSCREEN=1: borderless window over the monitor. PLUCKOMP_WINDOW_SIZE=<w>x<h>: client area of the window (the
-// swapchain follows the window; the game image is scaled to it).
-int gfx_cfg_fullscreen(void) { return cfg_bool("PLUCKOMP_FULLSCREEN"); }
+// PLUCKOMP_WINDOW_MODE: windowed, borderless (a window over the whole monitor at the desktop's mode) or fullscreen
+// (exclusive: the display is given to the window, in the display mode closest to PLUCKOMP_WINDOW_SIZE at the
+// desktop's refresh rate). Unset or not one of
+// these, PLUCKOMP_FULLSCREEN=1 (the setting before it) means borderless. PLUCKOMP_WINDOW_SIZE=<w>x<h>: client area of
+// the window, or the fullscreen resolution (the swapchain follows the window; the game image is scaled to it).
+static const char *const window_mode_names[] = {"windowed", "borderless", "fullscreen"};
+
+const char *gfx_window_mode_name(int mode) {
+    return mode >= 0 && mode < 3 ? window_mode_names[mode] : window_mode_names[0];
+}
+
+int gfx_cfg_window_mode(void) {
+    const char *v = cfg_get("PLUCKOMP_WINDOW_MODE");
+    for (int i = 0; v && i < 3; i++)
+        if (!strcasecmp(v, window_mode_names[i])) return i;
+    static volatile int32_t warned;   // the menu asks on every paint: one line is enough
+    if (v && *v && !plat_xchg32(&warned, 1))
+        rt_log("gfx: PLUCKOMP_WINDOW_MODE=%s is not windowed, borderless or fullscreen", v);
+    return cfg_bool("PLUCKOMP_FULLSCREEN") ? WINDOW_MODE_BORDERLESS : WINDOW_MODE_WINDOWED;
+}
 
 void gfx_cfg_window_size(int *w, int *h) {
     int x = 0, y = 0;

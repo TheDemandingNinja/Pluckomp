@@ -101,7 +101,8 @@ triggers ZL and ZR, Start and Back are + and -.
 | Left / right stick click | C / V |
 | + / - | `=` / `-` (and the keypad's + / -) |
 
-Keys go by their place on a US layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 toggles fullscreen.
+Keys go by their place on a US layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 switches between a window
+and fullscreen (the fullscreen kind last used, borderless at first) and saves the choice as the window mode.
 
 F1 opens and closes the menu (Resume, Settings, Quit game) over the game picture. While it is open the game gets no
 input and keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or A picks, Escape,
@@ -110,16 +111,25 @@ game ends the game as closing the window does.
 
 Settings is a screen of tabs (Q / E, Page Up / Page Down or L / R switch them; a click on a tab opens it). On a row,
 Left / Right (A / D, the d-pad, the left stick, the mouse wheel) change the value, Enter, Space, A or a click step it
-forward, a click on `<` or a right click steps back. The choices go to `settings.ini` in the profile (`name = value`
-lines, the `PLUCKOMP_` prefix optional), which is read at start; an environment variable of the same name wins over it,
-and the menu shows such a value in yellow. The Game tab:
+forward, a click on `<` or a right click steps back. A changed value shows in blue and does nothing yet: Apply (under
+the rows, beside Back) saves every changed value, on any tab, and puts it in effect; Back or closing the menu drops
+them. The choices go to `settings.ini` in the profile (`name = value` lines, the `PLUCKOMP_` prefix optional), which is
+read at start; an environment variable of the same name wins over it, and the menu shows such a value in yellow. The
+"Applies" column says when an applied value takes effect. The Game tab:
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
-| Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | at once |
 | Console mode | `PLUCKOMP_OPERATION_MODE` | `docked`, `handheld` | next start |
 | Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1`, `0` | next focus change |
-| FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | at once |
+
+The Display tab:
+
+| Row | Setting | Values | Applies |
+| --- | --- | --- | --- |
+| Window mode | `PLUCKOMP_WINDOW_MODE` | `windowed` (default; a window of fixed size), `borderless` (a window over the whole monitor), `fullscreen` (exclusive, in the display mode closest to the resolution at the desktop's refresh rate); unset, `PLUCKOMP_FULLSCREEN=1` means borderless | on Apply |
+| Resolution | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own | on Apply |
+| Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
+| FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
 
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the

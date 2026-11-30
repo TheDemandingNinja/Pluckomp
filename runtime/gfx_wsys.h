@@ -9,13 +9,16 @@ VkSurfaceKHR wsys_surface(VkInstance inst);   // a new Vulkan surface of the win
 void wsys_client_size(int *w, int *h);     // the drawable area in pixels
 int wsys_minimized(void);                  // nothing to present into
 void wsys_resize(int w, int h);            // gfx_window_resize: the drawable area becomes w x h
+void wsys_apply_display(void);             // the F1 menu: applies PLUCKOMP_WINDOW_MODE and PLUCKOMP_WINDOW_SIZE
 
 // ---- what gfx_present.c provides the back end
 void gfx_window_mark_dirty(void);          // the window changed size: the next present rebuilds the swapchain
 void gfx_window_focus_changed(int in);     // the window gained (1) or lost (0) the focus
 void gfx_window_closed(void);              // the player closed the window: saves, then ends the process
 void gfx_window_set_refresh(double hz);    // the refresh rate of the window's monitor, 0 unknown
-int gfx_cfg_fullscreen(void);              // PLUCKOMP_FULLSCREEN
+enum { WINDOW_MODE_WINDOWED, WINDOW_MODE_BORDERLESS, WINDOW_MODE_FULLSCREEN };
+int gfx_cfg_window_mode(void);             // PLUCKOMP_WINDOW_MODE (or the older PLUCKOMP_FULLSCREEN): a WINDOW_MODE_*
+const char *gfx_window_mode_name(int mode);   // the PLUCKOMP_WINDOW_MODE value of a WINDOW_MODE_*
 void gfx_cfg_window_size(int *w, int *h);  // PLUCKOMP_WINDOW_SIZE, the default when unparsable or out of range
 void gfx_window_request_close(void);       // gfx_window_sdl.c: the window thread closes the window (gfx_window_closed)
 unsigned gfx_window_dpi(void);             // gfx_window_sdl.c: the display scale as a DPI, 96 at 100%

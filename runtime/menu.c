@@ -1,6 +1,8 @@
 // The F1 menu: a panel in the middle of the window, drawn over the game picture. Its main screen has Resume, Settings
-// and Quit game; Settings is a screen of tabs (Game for now) whose rows change settings in <profile>/settings.ini
-// through cfg_set (cfg.c). Each row says whether it applies at once or at the next start.
+// and Quit game; Settings is a screen of tabs (Game, Display) whose rows change settings in <profile>/settings.ini
+// through cfg_set (cfg.c). A changed value is only shown (in blue) until Apply saves every changed value and puts it in
+// effect; Back, or closing the menu, drops values not applied. Each row says whether Apply puts it in effect at once
+// or it is used at the next start.
 //
 // F1 opens and closes it. While it is open the game gets no keyboard or gamepad input: opening it lets go of every
 // key and button the game saw held (input_release), and closing it reads the gamepad again. The game keeps running
@@ -13,7 +15,7 @@
 // Mouse: hovering an item selects it; a left click picks it, or on a row steps its value (on "<" back, elsewhere
 // forward); a right click on a row steps back; a click on a tab opens it.
 //
-// The FPS overlay (PLUCKOMP_FPS_OVERLAY, a row of the Game tab) is drawn by the same code: a small panel in the window's
+// The FPS overlay (PLUCKOMP_FPS_OVERLAY, a row of the Display tab) is drawn by the same code: a small panel in the window's
 // top left corner with the game's presents per second and the mean frame time, open menu or not.
 //
 // Threads: the window thread owns the state (menu_sdl_event); the present reads it from atomics and paints the panel
@@ -46,6 +48,7 @@ typedef struct {
     int n;
     const char *desc;         // wrapped to the panel
     int restart;              // read once: applies at the next start
+    void (*apply)(void);      // window thread, after Apply saved the value: puts it in effect; NULL when read where used
 } Row;
 
 static const Choice fps_choices[] = {
@@ -55,36 +58,72 @@ static const Choice fps_choices[] = {
 static const Choice mode_choices[] = {{"docked", "DOCKED"}, {"handheld", "HANDHELD"}};
 static const Choice focus_choices[] = {{"1", "ON"}, {"0", "OFF"}};
 static const Choice overlay_choices[] = {{"0", "OFF"}, {"1", "ON"}};
+static const Choice resolution_choices[] = {
+    {"1280x720", "1280 X 720"}, {"1366x768", "1366 X 768"}, {"1600x900", "1600 X 900"},
+    {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
+    {"3840x2160", "3840 X 2160"},
+};
+static const Choice window_mode_choices[] = {
+    {"windowed", "WINDOWED"}, {"borderless", "BORDERLESS"}, {"fullscreen", "FULLSCREEN"},
+};
 #define N(a) (int)(sizeof a / sizeof *a)
 
 static const Row game_rows[] = {
-    {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
-     "30 is the game's own fixed rate; above it the game's clock follows real time. Display: the monitor's rate. "
-     "Unlimited: no cap. Applies at once.", 0},
     {"PLUCKOMP_OPERATION_MODE", "CONSOLE MODE", mode_choices, N(mode_choices),
      "Whether the game runs as on a docked or a handheld console. Applies at the next start.", 1},
     {"PLUCKOMP_ASSUME_FOCUS", "RUN IN BACKGROUND", focus_choices, N(focus_choices),
      "On: the game keeps running when the window is in the background. Off pauses it, and a load paused that way "
      "may never finish. Applies at the next focus change.", 0},
+};
+
+static const Row display_rows[] = {
+    {"PLUCKOMP_WINDOW_MODE", "WINDOW MODE", window_mode_choices, N(window_mode_choices),
+     "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the resolution "
+     "below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
+    {"PLUCKOMP_WINDOW_SIZE", "RESOLUTION", resolution_choices, N(resolution_choices),
+     "The window's size, or the monitor's mode in fullscreen (the closest it has). Borderless always uses the "
+     "monitor's own resolution. Takes effect on Apply.", 0, wsys_apply_display},
+    {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
+     "30 is the game's own fixed rate; above it the game's clock follows real time. Display: the monitor's rate. "
+     "Unlimited: no cap. Takes effect on Apply.", 0},
     {"PLUCKOMP_FPS_OVERLAY", "FPS OVERLAY", overlay_choices, N(overlay_choices),
-     "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Applies at "
-     "once.", 0},
+     "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Takes "
+     "effect on Apply.", 0},
 };
 
 typedef struct { const char *name; const Row *rows; int n; } Tab;
-static const Tab tabs[] = {{"GAME", game_rows, N(game_rows)}};
+static const Tab tabs[] = {{"GAME", game_rows, N(game_rows)}, {"DISPLAY", display_rows, N(display_rows)}};
 #define TAB_COUNT N(tabs)
+#define ROWS_MAX 8                      // the most rows a tab has; the panel's height is fixed for every tab
 
 // ---- state, written on the window thread
 enum { SCREEN_MAIN, SCREEN_SETTINGS };
-static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row;   // g_row == the tab's row count: Back
+// g_row: a row of the tab, then the tab's row count for Apply and one more for Back.
+static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row;
+// The values changed and not applied: the choice's index plus one, 0 for none.
+static volatile int32_t g_pending[TAB_COUNT][ROWS_MAX];
 static int stick_dir, stick_x;   // window thread: the left stick's last step on each axis (-1, 0, 1), one per push
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
 static void st(volatile int32_t *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
 
+static void discard(void) {
+    int n = 0;
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int r = 0; r < tabs[t].n; r++) n += __atomic_exchange_n(&g_pending[t][r], 0, __ATOMIC_RELAXED) != 0;
+    if (n) rt_log("menu: %d changed setting%s not applied, dropped", n, n == 1 ? "" : "s");
+}
+
+static int any_pending(void) {
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int r = 0; r < tabs[t].n; r++)
+            if (ld(&g_pending[t][r])) return 1;
+    return 0;
+}
+
 static void set_open(int on) {
     if (on == ld(&g_open)) return;
+    discard();
     st(&g_sel, ITEM_RESUME);
     st(&g_screen, SCREEN_MAIN);
     st(&g_open, on);
@@ -94,7 +133,12 @@ static void set_open(int on) {
 }
 
 // ---- the values
-static const char *row_value(const Row *r) { return cfg_value(r->key); }   // "" for an unset key without a default
+// "" for an unset key without a default. The window mode shows the mode in use when unset (gfx_cfg_window_mode reads
+// the older PLUCKOMP_FULLSCREEN then).
+static const char *row_value(const Row *r) {
+    if (r->choices == window_mode_choices) return gfx_window_mode_name(gfx_cfg_window_mode());
+    return cfg_value(r->key);
+}
 
 static int row_index(const Row *r) {
     const char *v = row_value(r);
@@ -103,9 +147,14 @@ static int row_index(const Row *r) {
     return -1;   // a value set by hand that the row does not list
 }
 
-// The text a row shows for its value.
-static const char *row_text(const Row *r, char *buf, size_t cap) {
-    int i = row_index(r);
+// The choice a row shows: the value changed and not applied, else the one in use.
+static int shown_index(int tab, int row) {
+    int p = ld(&g_pending[tab][row]);
+    return p ? p - 1 : row_index(&tabs[tab].rows[row]);
+}
+
+// The text a row shows for choice i (-1: the value in use, which the row does not list).
+static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     if (i < 0) {
         snprintf(buf, cap, "%s", row_value(r));
         for (char *p = buf; *p; p++)
@@ -122,14 +171,35 @@ static const char *row_text(const Row *r, char *buf, size_t cap) {
     return r->choices[i].name;
 }
 
-// Steps the row's value by d, stopping at the ends; wrap: Enter and A go round to the first value after the last.
-static void step(const Row *r, int d, int wrap) {
-    int i = row_index(r), j = i < 0 ? 0 : i + d;
+// Steps the row's shown value by d, stopping at the ends; wrap: Enter and A go round to the first value after the
+// last. The new value waits for Apply; stepping back to the value in use leaves nothing to apply.
+static void step(int tab, int row, int d, int wrap) {
+    const Row *r = &tabs[tab].rows[row];
+    int i = shown_index(tab, row), j = i < 0 ? 0 : i + d;
     if (wrap) j = (j + r->n) % r->n;
     else if (j < 0 || j >= r->n) return;
     if (j == i) return;
-    if (cfg_from_env(r->key)) rt_log("menu: %s is set in the environment, which wins over the menu", r->key);
-    cfg_set(r->key, r->choices[j].value);
+    st(&g_pending[tab][row], j == row_index(r) ? 0 : j + 1);
+}
+
+// Saves every changed value, then runs each distinct apply hook once (the window mode and the resolution share one).
+static void apply_all(void) {
+    void (*hooks[TAB_COUNT * ROWS_MAX])(void);
+    int nh = 0, n = 0;
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int k = 0; k < tabs[t].n; k++) {
+            int p = __atomic_exchange_n(&g_pending[t][k], 0, __ATOMIC_RELAXED);
+            if (!p) continue;
+            const Row *r = &tabs[t].rows[k];
+            if (cfg_from_env(r->key)) rt_log("menu: %s is set in the environment, which wins over the menu", r->key);
+            cfg_set(r->key, r->choices[p - 1].value);
+            n++;
+            int seen = 0;
+            for (int h = 0; h < nh; h++) seen |= hooks[h] == r->apply;
+            if (r->apply && !seen) hooks[nh++] = r->apply;
+        }
+    if (n) rt_log("menu: applied %d setting%s", n, n == 1 ? "" : "s");
+    for (int h = 0; h < nh; h++) hooks[h]();
 }
 
 // ---- moving
@@ -137,7 +207,7 @@ static void move(int d) {
     if (ld(&g_screen) == SCREEN_MAIN) {
         st(&g_sel, (ld(&g_sel) + d + ITEM_COUNT) % ITEM_COUNT);
     } else {
-        int n = tabs[ld(&g_tab)].n + 1;   // the rows and Back
+        int n = tabs[ld(&g_tab)].n + 2;   // the rows, Apply and Back
         st(&g_row, (ld(&g_row) + d + n) % n);
     }
 }
@@ -150,6 +220,7 @@ static void switch_tab(int d) {
 
 static void back(void) {
     if (ld(&g_screen) == SCREEN_SETTINGS) {
+        discard();
         st(&g_screen, SCREEN_MAIN);
         st(&g_sel, ITEM_SETTINGS);
     } else {
@@ -157,17 +228,19 @@ static void back(void) {
     }
 }
 
-// Left / right on the settings screen: d -1 or 1.
+// Left / right on the settings screen: d -1 or 1. On Apply and Back, which sit side by side, it moves between them.
 static void change(int d, int wrap) {
     if (ld(&g_screen) != SCREEN_SETTINGS) return;
-    const Tab *t = &tabs[ld(&g_tab)];
-    int r = ld(&g_row);
-    if (r < t->n) step(&t->rows[r], d, wrap);
+    int tab = ld(&g_tab), r = ld(&g_row), n = tabs[tab].n;
+    if (r < n) step(tab, r, d, wrap);
+    else if (!wrap) st(&g_row, d < 0 ? n : n + 1);
 }
 
 static void pick(void) {
     if (ld(&g_screen) == SCREEN_SETTINGS) {
-        if (ld(&g_row) >= tabs[ld(&g_tab)].n) back();
+        int r = ld(&g_row), n = tabs[ld(&g_tab)].n;
+        if (r == n) apply_all();
+        else if (r > n) back();
         else change(1, 1);
         return;
     }
@@ -305,12 +378,13 @@ static const uint8_t *glyph(char c) {
 #define TAB_W 60
 #define ROWS_Y (TABS_Y + TAB_H + 6)
 #define ROW_H 14
-#define ROWS_MAX 8                      // the most rows a tab has; the panel's height is fixed for every tab
 #define DESC_Y (ROWS_Y + ROWS_MAX * ROW_H + 4)
 #define DESC_LINES 4
 #define DESC_LH 10
 #define BACK_Y (DESC_Y + DESC_LINES * DESC_LH + 4)
 #define BACK_W 60
+#define APPLY_X (SET_W / 2 - BACK_W - 4)      // Apply and Back side by side under the description
+#define BACK_X (SET_W / 2 + 4)
 #define SET_H (BACK_Y + ITEM_H + 6)
 #define MARGIN 8
 #define VALUE_W 126                     // the value column: "<", the text centred, ">"
@@ -320,7 +394,8 @@ static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN
 
 typedef struct { uint8_t r, g, b; } Rgb;
 static const Rgb C_BG = {18, 22, 26}, C_BORDER = {116, 190, 86}, C_TITLE = {150, 220, 110}, C_TEXT = {235, 238, 240},
-                 C_DIM = {130, 138, 146}, C_SEL = {58, 104, 46}, C_TAB = {34, 44, 40}, C_WARN = {236, 196, 96};
+                 C_DIM = {130, 138, 146}, C_SEL = {58, 104, 46}, C_TAB = {34, 44, 40}, C_WARN = {236, 196, 96},
+                 C_PEND = {120, 196, 255};   // a value changed and not applied
 
 typedef struct { uint8_t *px; int w, h, scale, bgra, pw; } Canvas;
 
@@ -375,7 +450,7 @@ static int panel_scale(int screen, int sw, int sh) {
 }
 
 // ---- the mouse
-typedef enum { HIT_NONE, HIT_ITEM, HIT_TAB, HIT_ROW, HIT_BACK } HitKind;
+typedef enum { HIT_NONE, HIT_ITEM, HIT_TAB, HIT_ROW, HIT_APPLY, HIT_BACK } HitKind;
 typedef struct { HitKind kind; int index, minus; } Hit;   // minus: on a row's "<"
 
 // What is under the mouse at window position (x, y) in window units. The panel sits in the middle of the window's
@@ -408,8 +483,10 @@ static Hit hit_at(SDL_Window *win, float x, float y) {
         float top = ROWS_Y + i * ROW_H;
         if (v >= top && v < top + ROW_H - 2) return (Hit){HIT_ROW, i, u >= W - MARGIN - VALUE_W && u < W - MARGIN - VALUE_W + 12};
     }
-    float bx = (W - BACK_W) / 2.0f;
-    if (v >= BACK_Y && v < BACK_Y + ITEM_H - 2 && u >= bx && u < bx + BACK_W) return (Hit){HIT_BACK, 0, 0};
+    if (v >= BACK_Y && v < BACK_Y + ITEM_H - 2) {
+        if (u >= APPLY_X && u < APPLY_X + BACK_W) return (Hit){HIT_APPLY, 0, 0};
+        if (u >= BACK_X && u < BACK_X + BACK_W) return (Hit){HIT_BACK, 0, 0};
+    }
     return h;
 }
 
@@ -438,8 +515,12 @@ static void mouse(const SDL_Event *e) {
         if (click) change(right || h.minus ? -1 : 1, !right && !h.minus);
         if (wheel && e->wheel.y != 0) change(e->wheel.y > 0 ? 1 : -1, 0);
         break;
-    case HIT_BACK:
+    case HIT_APPLY:
         st(&g_row, tabs[ld(&g_tab)].n);
+        if (click && !right) apply_all();
+        break;
+    case HIT_BACK:
+        st(&g_row, tabs[ld(&g_tab)].n + 1);
         if (click && !right) back();
         break;
     default: break;
@@ -581,9 +662,9 @@ static void paint_settings(const Canvas *cv) {
         if (i == sel) fill(cv, MARGIN, y, SET_W - 2 * MARGIN, ROW_H - 2, C_SEL);
         text_at(cv, MARGIN + 4, y + 3, r->label, C_TEXT);
         char buf[48];
-        const char *v = row_text(r, buf, sizeof buf);
-        int idx = row_index(r);
-        Rgb vc = cfg_from_env(r->key) ? C_WARN : C_TITLE;
+        int idx = shown_index(tab, i);
+        const char *v = row_text(r, idx, buf, sizeof buf);
+        Rgb vc = ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) ? C_WARN : C_TITLE;
         text_at(cv, vx + (VALUE_W - text_w(v)) / 2, y + 3, v, vc);
         if (i == sel) {
             text_at(cv, vx + 2, y + 3, "<", idx > 0 || idx < 0 ? C_TEXT : C_DIM);
@@ -600,13 +681,19 @@ static void paint_settings(const Canvas *cv) {
         } else {
             text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, r->desc, C_DIM);
         }
+    } else if (sel == t->n) {
+        text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
+                  "Saves the changed values (in blue) to settings.ini in the profile folder and puts them in effect.",
+                  C_DIM);
     } else {
         text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
-                  "Settings are saved in settings.ini in the profile folder.", C_DIM);
+                  "Back to the main screen. Changed values not applied are dropped.", C_DIM);
     }
-    int bx = (SET_W - BACK_W) / 2;
-    if (sel >= t->n) fill(cv, bx, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
-    text(cv, BACK_Y + 3, "BACK", C_TEXT);
+    int pending = any_pending();
+    if (sel == t->n) fill(cv, APPLY_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
+    if (sel > t->n) fill(cv, BACK_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
+    text_at(cv, APPLY_X + (BACK_W - text_w("APPLY")) / 2, BACK_Y + 3, "APPLY", pending ? C_PEND : C_DIM);
+    text_at(cv, BACK_X + (BACK_W - text_w("BACK")) / 2, BACK_Y + 3, "BACK", C_TEXT);
 }
 
 void menu_paint(uint8_t *dst, int w, int h, int bgra) {

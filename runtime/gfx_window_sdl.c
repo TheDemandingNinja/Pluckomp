@@ -1,7 +1,7 @@
 // Adapted from TotK Recomp runtime/gfx_window_sdl.c @ afae80c (MIT, Copyright (c) 2026 Valiantsin Dzerakh).
 // The SDL3 back end of the window (gfx_wsys.h), for hosts without Win32: the window on a thread of its own that also
-// runs SDL's event loop, F11 fullscreen (borderless, the desktop's mode), the settings PLUCKOMP_WINDOW_SIZE and
-// PLUCKOMP_FULLSCREEN, the display's refresh rate, focus, the Vulkan surface. The swapchain and the present are
+// runs SDL's event loop, a window of fixed size, the window modes (windowed, borderless, exclusive fullscreen; F11 and the F1 menu's Display
+// tab), the settings PLUCKOMP_WINDOW_SIZE and PLUCKOMP_WINDOW_MODE, the display's refresh rate, focus, the Vulkan surface. The swapchain and the present are
 // gfx_present.c's. Every event goes to the F1 menu (menu.c) and then input.c (gamepad and keyboard) first.
 //
 // SDL wants its video calls on the thread that initialised video, so this thread does them all: the others hand it
@@ -75,9 +75,46 @@ static void set_pixel_size(int w, int h) {
     SDL_SetWindowSize(g_win, (int)(w / scale + 0.5f), (int)(h / scale + 0.5f));
 }
 
-static void set_fullscreen(int on) {
-    SDL_SetWindowFullscreen(g_win, on);   // the desktop's mode: borderless over the display
+static int g_fs_mode = WINDOW_MODE_BORDERLESS;   // window thread: the fullscreen kind F11 goes to from a window
+
+// Window thread: the window mode, with PLUCKOMP_WINDOW_SIZE as the resolution.
+// Windowed: the window's drawable area is the resolution, centred on its display (the window has a fixed size: the
+// player picks it in the menu). Borderless: no display mode, SDL covers the display with the window at the desktop's
+// mode; the resolution is not used. Fullscreen: the display mode closest to the resolution at the desktop's refresh
+// rate given as the window's own, which makes SDL take the display exclusively.
+static void set_mode(int mode) {
+    int w, h;
+    gfx_cfg_window_size(&w, &h);
+    SDL_DisplayID display = SDL_GetDisplayForWindow(g_win);
+    if (mode == WINDOW_MODE_WINDOWED) {
+        SDL_SetWindowFullscreen(g_win, false);
+        SDL_SyncWindow(g_win);
+        set_pixel_size(w, h);
+        SDL_SetWindowPosition(g_win, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    } else {
+        SDL_DisplayMode closest;
+        const SDL_DisplayMode *d = NULL;
+        if (mode == WINDOW_MODE_FULLSCREEN) {
+            if (SDL_GetClosestFullscreenDisplayMode(display, w, h, 0.0f, true, &closest)) d = &closest;
+            else d = SDL_GetDesktopDisplayMode(display);
+            if (!d) rt_log("gfx: no display mode for %dx%d (%s); fullscreen is borderless", w, h, SDL_GetError());
+            else rt_log("gfx: fullscreen display mode %dx%d at %.2f Hz", d->w, d->h, d->refresh_rate);
+        }
+        if (!SDL_SetWindowFullscreenMode(g_win, d)) rt_log("gfx: SDL_SetWindowFullscreenMode failed (%s)", SDL_GetError());
+        SDL_SetWindowFullscreen(g_win, true);
+        g_fs_mode = mode;
+    }
     SDL_SyncWindow(g_win);
+    rt_log("gfx: window mode %s, %dx%d", gfx_window_mode_name(mode), w, h);
+}
+
+static void apply_cfg_display(void *arg) {
+    (void)arg;
+    if (g_win) set_mode(gfx_cfg_window_mode());
+}
+
+void wsys_apply_display(void) {
+    if (g_win) run_on_window(apply_cfg_display, NULL);
 }
 
 void gfx_window_request_close(void) {
@@ -121,7 +158,11 @@ static void handle(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F11 && !e->key.repeat) {
-            set_fullscreen(!is_fullscreen());
+            // Back to a window, or to the fullscreen kind used last (the setting's, else borderless). Saved as the
+            // setting, so the menu's Display tab and the next start agree with it.
+            int mode = is_fullscreen() ? WINDOW_MODE_WINDOWED : g_fs_mode;
+            set_mode(mode);
+            cfg_set("PLUCKOMP_WINDOW_MODE", gfx_window_mode_name(mode));
         }
         break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -210,7 +251,7 @@ static void open_window(void *arg) {
     (void)arg;
     int w, h;
     gfx_cfg_window_size(&w, &h);
-    g_win = SDL_CreateWindow("Pluckomp", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    g_win = SDL_CreateWindow("Pluckomp", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;
@@ -218,7 +259,8 @@ static void open_window(void *arg) {
     set_pixel_size(w, h);   // w x h were window units; the setting is in pixels
     density_update();
     refresh_rate_update();
-    if (gfx_cfg_fullscreen()) SDL_SetWindowFullscreen(g_win, true);
+    int mode = gfx_cfg_window_mode();
+    if (mode != WINDOW_MODE_WINDOWED) set_mode(mode);
     SDL_SyncWindow(g_win);
     open_ok = 1;
 }

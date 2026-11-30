@@ -25,6 +25,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_ASSUME_FOCUS", "1"},      // ov_system.c: report focus while the window has none
     {"PLUCKOMP_AUDIO", "1"},             // audio_sdl.c: 0 plays no sound in a windowed run (no device opened)
     // Window and present (gfx_present.c, gfx_window_sdl.c)
+    // PLUCKOMP_WINDOW_MODE has no default here: unset, gfx_cfg_window_mode falls back to the older PLUCKOMP_FULLSCREEN.
     {"PLUCKOMP_FULLSCREEN", "0"}, {"PLUCKOMP_WINDOW_SIZE", "1920x1080"}, {"PLUCKOMP_VK_PRESENT", "mailbox"},
     {"PLUCKOMP_ASPECT", "fit"},
     {"PLUCKOMP_FPS_LIMIT", "30"},        // frame_rate.c: 30 is the game's own fixed 30 fps
