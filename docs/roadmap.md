@@ -101,7 +101,9 @@ Input into the connected controller, audio output, saves; first tester build thr
   with libopus (the cutscene voices). Headless runs stay silent and paced by the host clock; `PLUCKOMP_AUDIO=0` turns
   output off, `PLUCKOMP_AUDIO_DUMP` writes a WAV of it. A stuck or vanished device neither blocks the game nor speeds
   it up
-- [ ] Saves across runs
+- [x] Saves across runs (docs/coverage.md, Saves): a story saved in one run continues in the next, headless and
+  windowed; `load_save.txt` continues the save `level_skip.txt` makes and is in the prologue level by present 3600. A
+  process killed in the middle of a save commit loses at most that commit (`PLUCKOMP_SAVE_KILL`, every step checked)
 - [ ] Launcher (docs/architecture.md, Launcher): installs into its own folder, starts the game, and updates it from
   GitHub Releases, rebuilding from the remembered game files and keeping saves; a stylized background
 - [ ] Tester build through the launcher

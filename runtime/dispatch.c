@@ -12,6 +12,7 @@
 // locks or per-thread caches. Host (HLE) functions at addresses outside the modules live in a small hash table that
 // is also fixed at init; they are looked up only after the flat table misses.
 #include "dispatch.h"
+#include "fs.h"
 #include "host.h"
 #include "platform/platform.h"
 
@@ -54,6 +55,7 @@ void rt_fatal(const char *fmt, ...) {
     plat_commit_info(&proc, &used, &limit);
     rt_log("fatal: memory commit: this process %.0f MB, the system %.0f of %.0f MB", proc, used, limit);
     kern_free_cores_note();
+    fs_save_flush_ms(2000);   // a save Commit running in the background finishes first (fs_host.c)
     fflush(stdout);
     fflush(stderr);
     _Exit(70);

@@ -117,6 +117,32 @@ when its first present comes, and the first 64 button changes the game reads are
 pressed and released between two of the game's polls still shows in the next two.
 `tests/input/title_a.txt` leaves the title screen (see the roadmap, Milestone 5); `tests/input/level_skip.txt` also
 skips the intro movie and the opening cutscenes and has the first level in control by present 4000.
+`tests/input/load_save.txt` continues the story a `level_skip.txt` run saved (see Saves). All three expect what they
+were written for: `title_a.txt` and `level_skip.txt` an empty profile, `load_save.txt` one with that save, so give
+each check its own `--profile`.
+
+## Saves
+
+Saves live in the profile (`build/profile`, `--profile DIR`): the committed save under `save/<user>/`, the working
+copy and the commit in progress under `save-tx/`, the three saves before the current one under `save-backup/`
+(docs/coverage.md, Saves). The game saves slot A when the prologue level loads (present 1040 of `level_skip.txt`) and
+`config.sav` on the title. Two runs check that a save loads:
+
+```
+pluckomp.exe --null-gfx --frames 1300 --profile ..\saves --input-script ..\..\tests\input\level_skip.txt
+pluckomp.exe --null-gfx --frames 3600 --profile ..\saves --input-script ..\..\tests\input\load_save.txt
+```
+
+The second reaches `Finish` at present 570-571 instead of 617, reads `A/single.sav`, `quest.sav` and `prepo.sav`,
+plays no intro movie, and has the player in control in the prologue level at present 3600 (without `--null-gfx`,
+`--shot` shows it). Either run may also be windowed and ended by closing the window once the save is logged.
+
+- `PLUCKOMP_TRACE=fs` - every save file opened, and each commit (`fs commit save N: ...`)
+- `PLUCKOMP_SAVE_KILL=N:S` - debug: end the process at once, as a kill would, at step S of the Nth save commit of the
+  run. Steps: one per file of the commit, then the end of the copy, the commit point (the staging copy renamed), the
+  committed save moved away, the new one moved in. Unset in normal runs. The next start drops the commit (S up to the
+  end of the copy) or finishes it (the commit point and later); `host save recovery:` in the log says which. The slot
+  A save of `level_skip.txt` on an empty profile is commit 6, of four files: `PLUCKOMP_SAVE_KILL=6:1` to `6:8`
 
 ## Checks
 

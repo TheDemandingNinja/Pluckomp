@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "fs.h"
 #include "host.h"
 #include "platform/platform.h"
@@ -214,11 +215,24 @@ static unsigned ready_seq;      // the highest ready-<n> this run made or found
 static PlatMutex tx_lock = PLAT_MUTEX_INIT;   // taken before lock, never inside it
 static int save_mounts;                  // M_SAVE mounts: the working copy exists while this is above 0
 
-// Probe hook: Commit stops at its tx_crash_at-th step (from 1) and leaves the disk as a process killed there would.
-static int tx_crash_at, tx_step, tx_dead;
+// PLUCKOMP_SAVE_KILL=N:S, a debug knob for the crash check (docs/building.md, Saves): the process ends at once, as a
+// killed one would, at step S (from 1) of the Nth Commit that reaches the commit thread this run. The steps: one per
+// file of (1) copied or linked, then the end of (1), (2) the commit point, (3), (4). Off unless set.
+static unsigned kill_commit, kill_step, commit_seq, tx_step;
+static void kill_knob_init(void) {
+    const char *v = cfg_get("PLUCKOMP_SAVE_KILL");
+    if (v && (sscanf(v, "%u:%u", &kill_commit, &kill_step) != 2 || !kill_commit || !kill_step))
+        rt_fatal("PLUCKOMP_SAVE_KILL=%s: expected COMMIT:STEP, both from 1", v);
+    if (kill_commit) rt_log("fs: PLUCKOMP_SAVE_KILL: the process dies at step %u of save commit %u", kill_step,
+                            kill_commit);
+}
 static int crashed(void) {
-    if (tx_crash_at && ++tx_step == tx_crash_at) tx_dead = 1;
-    return tx_dead;
+    if (kill_commit == commit_seq && ++tx_step == kill_step) {
+        rt_log("fs: PLUCKOMP_SAVE_KILL: killed at step %u of save commit %u", kill_step, kill_commit);
+        fflush(NULL);
+        _Exit(75);
+    }
+    return 0;
 }
 
 static int exists(const char *p) { return plat_fs_kind(p) != PLAT_FS_MISSING; }
@@ -315,7 +329,7 @@ static int copy_tree(const char *src, const char *dst, const char *base, int dur
             if (b && same_file(s, b) && !plat_fs_link(b, d)) bad = 0, ++*nlinked;
             else bad = copy_file(s, d, durable, bytes), note_changed(d);
             *nfiles += !bad;
-            if (!bad && durable && crashed()) bad = -1;
+            if (!bad && durable) crashed();
         }
         free(s);
         free(d);
@@ -432,14 +446,14 @@ static int swap_in(void) {
                "Commit or start retries", *why ? why : "a file in it is in use", ready_root);
         return -1;
     }
-    if (crashed()) return -1;
+    crashed();
     if (move_dir(ready_root, save_root, MOVE_TRIES)) {
         rt_log("fs: save commit: cannot move the finished commit to the committed save; it waits in %s", ready_root);
         move_dir(old_root, save_root, MOVE_TRIES);   // else save/<uid> stays absent and the next start rolls forward
         return -1;
     }
     *ready_root = 0;
-    if (crashed()) return -1;
+    crashed();
     rotate_backup();
     return 0;
 }
@@ -520,22 +534,21 @@ static void work_discard(void) {
 static uint32_t save_commit_locked(void) {
     uint64_t t0 = plat_now_ns(), bytes = 0;
     int nfiles = 0, linked = 0;
-    tx_step = tx_dead = 0;
+    tx_step = 0;
+    unsigned seq = ++commit_seq;
     const char *base = exists(newest_save()) ? newest_save() : NULL;
     changed_slot[0] = 0;
     if (remove_tree(new_root) || copy_tree(work_root, new_root, base, 1, &nfiles, &linked, &bytes)) {
-        if (tx_dead) return FS_R_INVALID_ARGUMENT;
         rt_log("fs: save commit: copying the working copy failed; the newest save is unchanged");
         remove_tree(new_root);
         return FS_R_INVALID_ARGUMENT;
     }
-    if (crashed()) return FS_R_INVALID_ARGUMENT;
+    crashed();
     if (base && linked == nfiles && same_tree(new_root, base)) {   // the game rewrote equal bytes: no save, no backup
         remove_tree(new_root);
         plat_xchg32(&save_dirty, 0);
         int waits = swap_in();
-        if (tx_dead) return FS_R_INVALID_ARGUMENT;
-        rt_log("fs commit save: %d files, none changed, in %.0f ms%s", nfiles, (plat_now_ns() - t0) / 1e6,
+        rt_log("fs commit save %u: %d files, none changed, in %.0f ms%s", seq, nfiles, (plat_now_ns() - t0) / 1e6,
                waits ? "; the newest save waits in save-tx" : "");
         return 0;
     }
@@ -552,10 +565,9 @@ static uint32_t save_commit_locked(void) {
     commits++;
     memcpy(last_slot, changed_slot, sizeof last_slot);
     plat_xchg32(&save_dirty, 0);
-    if (crashed()) return FS_R_INVALID_ARGUMENT;
+    crashed();
     int waits = swap_in();
-    if (tx_dead) return FS_R_INVALID_ARGUMENT;
-    rt_log("fs commit save: %d files, %d changed (%.1f MiB written), %d unchanged linked, in %.0f ms%s", nfiles,
+    rt_log("fs commit save %u: %d files, %d changed (%.1f MiB written), %d unchanged linked, in %.0f ms%s", seq, nfiles,
            nfiles - linked, bytes / 1048576.0, linked, (plat_now_ns() - t0) / 1e6, waits ? "; waits in save-tx" : "");
     return 0;
 }
@@ -573,6 +585,22 @@ static void save_wait_commit(void) {
 }
 
 void fs_save_flush(void) { save_wait_commit(); }
+
+// The fatal and crash paths: wait up to ms for a Commit still running, so a crash elsewhere in the game does not cost
+// the save it just made. Not on the commit thread itself (a fatal inside the commit: the journal keeps the previous
+// save), and bounded, as the crash may have left a lock taken. 1 when no Commit runs any more.
+static volatile uint32_t commit_tid;
+int fs_save_flush_ms(uint32_t ms) {
+    if (!plat_cas32(&commit_pending, 0, 0)) return 1;
+    if (plat_thread_id() == commit_tid) return 0;
+    rt_log("fs: waiting up to %u ms for the save commit running in the background", ms);
+    uint64_t end = plat_now_ns() + (uint64_t)ms * 1000000u;
+    plat_mutex_lock(&pend_lock);
+    while (commit_pending && plat_now_ns() < end) plat_cond_wait_ns(&pend_cv, &pend_lock, end - plat_now_ns());
+    int done = !commit_pending;
+    plat_mutex_unlock(&pend_lock);
+    return done;
+}
 
 // ---- quick save (quicksave.c): the save folder the last commit wrote, copied out of the newest save
 uint32_t fs_save_commits(char *slot, size_t cap) {
@@ -616,6 +644,7 @@ static uint32_t commit_run(void) {
 
 static void commit_main(void *arg) {
     (void)arg;
+    commit_tid = plat_thread_id();
     commit_run();
     return;
 }
@@ -656,6 +685,7 @@ static void storage_init(void *param) {
     make_dirs(backup_root);
     snprintf(new_root, sizeof new_root, "%s/new", tx_root);
     snprintf(old_root, sizeof old_root, "%s/old", tx_root);
+    kill_knob_init();
     save_recover();   // before save_root is created: an absent save_root means a commit to complete
     make_dirs(save_root);
     snprintf(p, sizeof p, "%s/temp", profile);

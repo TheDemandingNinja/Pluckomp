@@ -212,3 +212,36 @@ Checked with `PLUCKOMP_AUDIO_DUMP` on Windows (WASAPI, 48 kHz stereo device, 480
 level), 421 s of the device's own output, has no underrun, no stall, no run of silence inside sound and no
 sample-to-sample jump that stands out from its surroundings; the samples played kept pace with the host clock
 (480 256 every 10 s) and the device stayed 55-85 ms behind from start to end. Listened to: not yet.
+
+## Saves, v2.0.0
+
+`nn::fs` saves are host directories in the profile (`fs_host.c`). The save mount is a working copy
+(`save-tx/work/`), made from the newest save at the first mount and dropped at the last unmount. The game's `Commit`
+copies it to `save-tx/new/` with every file and directory flushed (a file equal to the committed one becomes a hard
+link to it), renames that to `save-tx/ready-<n>/` (the commit point), then swaps it in for `save/<user>/` and moves
+the replaced save to `save-backup/` (three kept). `Commit` returns at once and a thread does the copy; the next change
+to the save, `Unmount`, every exit path (`--frames`, closing the window, the guest's `ExitProcess`) wait for it, and a
+fatal error or crash waits up to 2 s unless it happened on that thread. At start `save_recover` drops an unfinished
+copy and finishes a commit past its commit point.
+
+What the game writes (`PLUCKOMP_TRACE=fs`): `config.sav` on the title and at `Finish`; slot A (`A/single.sav`,
+`quest.sav`, `prepo.sav` and `config.sav` again) when the prologue level loads, present 1040 of `level_skip.txt` on
+an empty profile, and not again while the first day runs (to present 9000). All are UE4 `SaveGame` archives
+(`CarrotSaveGame_Story` and others, zlib blocks); slot A's holds `SavedNum` 1, `LevelName` `Area011_P` and the
+prologue quest `Prologue_Announce_SearchTreasure` active.
+
+Checked, each on a fresh `--profile`:
+
+| Run | Result |
+|---|---|
+| `level_skip.txt` to 9000, headless | slot A committed at present 1040 (commit 6), `save-tx/` empty at exit |
+| `level_skip.txt` windowed, window closed after the slot A commit | the same save on disk, `save-tx/` empty |
+| `load_save.txt` on either profile, headless and windowed (4 runs) | the title takes 5 presses instead of 6 (Story continues slot A, no new-game dialogs), `Finish` at 570-571, `A/single.sav`, `quest.sav`, `prepo.sav` read at `LoadSaveData`, no intro movie; at 3600 the player is in control in the prologue level, the same view as a fresh run's at 4000 |
+| `PLUCKOMP_SAVE_KILL=6:1` to `6:5` (killed while copying, or after the copy before the commit point), then `title_a.txt` | `rolled back an unfinished commit`: the previous save (`config.sav` only) loads, the title asks the new-game dialogs and reaches `Finish` at 617, slot A is not read |
+| `6:6` to `6:8` (killed at the commit point, after the committed save was moved away, after the new one was moved in), then `load_save.txt` | `completed a finished commit` (6, 7) or `moved the save an interrupted commit replaced to save-backup` (8); slot A loads, `Finish` at 571 |
+
+After every restart `save-tx/` is empty: a killed commit loses at most that commit. Nothing needed fixing for the
+save to load; the change was the kill knob, commit numbers in the log, and the bounded wait in the fatal and crash
+paths. Not checked: a save at the end of a day (the input scripts do not play a day), the 2 s wait of a fatal error during a
+commit (no run hit one), and a kill inside a file write
+(the knob stops between files; a torn file is in `save-tx/new/`, which the rollback deletes whole).

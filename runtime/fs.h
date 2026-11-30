@@ -45,6 +45,8 @@ int fs_save_busy(void);                                    // a save is being wr
                                                            // or save data changed in the last 3 s and not committed
 void fs_save_flush(void);                                  // wait for a save Commit still running in the background;
                                                            // every exit path calls it before the process ends
+int fs_save_flush_ms(uint32_t ms);                         // the same for the fatal and crash paths: at most ms, never
+                                                           // on the commit thread; 1 when no Commit runs any more
 uint32_t fs_save_commits(char *slot, size_t cap);          // commits that changed save files; slot: the save folder
                                                            // (slot_00 ...) the last one wrote first
 int fs_save_copy_slot(const char *slot, const char *dst);  // a folder of the newest save copied to dst (replaced)

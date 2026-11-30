@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "fs.h"
 #include "host.h"
 #include "input.h"
 #include "layout.h"
@@ -352,6 +353,7 @@ static void crash_handler(const PlatCrash *x) {
     }
     crash_memory(x, c);
     kern_free_cores_note();
+    fs_save_flush_ms(2000);   // a save Commit running in the background finishes first (fs_host.c)
     fflush(stderr);
     plat_exit(71);
 }
