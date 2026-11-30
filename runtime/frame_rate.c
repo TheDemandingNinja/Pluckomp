@@ -17,6 +17,19 @@
 // bUseFixedFrameRate in bit 6, FixedFrameRate is the float at +0x7a8. For another build, or a byte and float that do
 // not read 1 and 30 the first time, nothing is touched and the limit only paces presents.
 //
+// Cutscenes follow the clock too. They are level sequences, and the game sets its sequence players to step by
+// FApp::FixedDeltaTime instead of the frame's delta: UMovieSceneSequencePlayer::Update (main+0x49a7600 in v2.0.0)
+// takes FixedDeltaTime, the double at main+0x8e27fd8 (1/30), whenever the player's byte at +0x680 is set, which a
+// virtual setter (main+0x49f5dd0) does, and the sequence actor's tick (main+0x501d9b0) does the same with its own
+// flag. Measured at 144 fps before: the player's position went up one sequence frame (1/30 s) per game frame, so
+// cutscenes ran 4.8 times too fast. The engine reads FixedDeltaTime only when FApp's benchmarking or fixed time step
+// flag is set (the bytes at main+0x987efe8 and main+0x987efea; UEngine::UpdateTimeAndHandleMaxTickRate then takes
+// the frame's delta from it), and neither is in this game. So above 30 each present copies FApp::DeltaTime, the
+// double at main+0x8e27fe0 that the engine sets from the clock each frame, into FixedDeltaTime, and the cutscenes
+// advance by real time. The value lags one frame behind the game's, which only shifts when a frame's time shows up.
+// At 30 FixedDeltaTime goes back to the value it had. If it does not read 1/30 the first time, or either flag is set,
+// it is left alone.
+//
 // Threads: frame_rate_present runs on the presenting thread; the engine reads the flag on the game thread at the
 // start of its next frame. The limit is read from cfg each present, so a change in the menu applies at once.
 #include <math.h>
@@ -33,11 +46,36 @@
 #define ENGINE_FLAGS 0x7a4u
 #define ENGINE_FIXED_BIT 0x40u
 #define ENGINE_FIXED_RATE 0x7a8u
+#define APP_FIXED_DT 0x8e27fd8u    // main offset of FApp::FixedDeltaTime (double)
+#define APP_DT 0x8e27fe0u          // main offset of FApp::DeltaTime (double)
+#define APP_BENCHMARKING 0x987efe8u // main offset of FApp::bIsBenchmarking
+#define APP_FIXED_STEP 0x987efeau  // main offset of FApp::bUseFixedTimeStep
 #define LIMIT_MIN_HZ 20
 #define LIMIT_MAX_HZ 240
 
 static uint64_t engine_slot;   // address of GEngine; 0 for another build
 static int engine_state;       // 0 not looked at yet, 1 the fields matched, -1 left alone
+static uint64_t app_base;      // main's base for FApp's fields; 0 for another build
+static int app_state;          // 0 not looked at yet, 1 FixedDeltaTime read 1/30, -1 left alone
+static double app_fixed_dt;    // FixedDeltaTime as the game set it
+
+// Above 30, FApp::FixedDeltaTime follows FApp::DeltaTime, so sequence players that step by it keep real time. At 30,
+// the game's value.
+static void app_fixed_dt_follow(int fixed) {
+    volatile double *fdt = (volatile double *)(uintptr_t)(app_base + APP_FIXED_DT);
+    if (!app_state) {
+        app_fixed_dt = *fdt;
+        app_state = app_fixed_dt == 1.0 / 30 ? 1 : -1;
+        if (app_state < 0)
+            rt_log("frame rate: FApp::FixedDeltaTime reads %g, not 1/30; cutscenes left at it", app_fixed_dt);
+    }
+    if (app_state < 0) return;
+    if (*(const volatile uint8_t *)(uintptr_t)(app_base + APP_BENCHMARKING) ||
+        *(const volatile uint8_t *)(uintptr_t)(app_base + APP_FIXED_STEP))
+        return;
+    double dt = *(const volatile double *)(uintptr_t)(app_base + APP_DT);
+    *fdt = fixed || !(dt > 0) ? app_fixed_dt : dt;
+}
 
 void frame_rate_install(void) {
     const RtLoaded *m = ldr_module(0);
@@ -46,6 +84,7 @@ void frame_rate_install(void) {
         return;
     }
     engine_slot = m->base + ENGINE_PTR;
+    app_base = m->base;
 }
 
 double frame_limit_hz(void) {
@@ -79,6 +118,7 @@ void frame_rate_present(void) {
         engine_state = 1;
     }
     int want_fixed = frame_limit_hz() == 0;
+    app_fixed_dt_follow(want_fixed);
     if (!!(*flags & ENGINE_FIXED_BIT) == want_fixed) return;
     *flags = (uint8_t)(want_fixed ? *flags | ENGINE_FIXED_BIT : *flags & ~ENGINE_FIXED_BIT);
     rt_log("frame rate: %s at present %llu", want_fixed ? "the game's fixed 30 fps" : "game time from the clock",

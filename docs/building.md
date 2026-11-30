@@ -124,7 +124,8 @@ and the menu shows such a value in yellow. The Game tab:
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the
 game counts in frames rather than time runs faster then (the title's logo wait ends sooner); input scripts count
-presents and expect the default 30.
+presents and expect the default 30. Cutscenes keep their speed: the game's sequence players step by
+`FApp::FixedDeltaTime`, which follows the frame's real delta above 30.
 
 `PLUCKOMP_MENU_TEST=N` opens the menu at present N and saves each page as `menu-test-<page>.png` (in
 `PLUCKOMP_MENU_TEST_DIR`, default the working directory), 10 presents apart, and closes it 30 presents later.
