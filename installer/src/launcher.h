@@ -139,3 +139,8 @@ void task_wait(void);
 void ui_log(const char *fmt, ...);  // a line in the window's log, logs/launcher.log and the task log
 void launcher_log(const char *fmt, ...);
 int relaunch(void);                 // start Pluckomp.exe from g_dir
+
+// ---- art.c: the background built into the launcher
+
+extern const unsigned char art_background_png[];
+extern const size_t art_background_png_size;

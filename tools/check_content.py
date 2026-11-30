@@ -16,13 +16,16 @@ from pathlib import Path
 
 MAX_BYTES = 1024 * 1024
 
-# Images under docs/ (README banner, screenshots) may be larger. No blocked game format uses these suffixes.
+# Images under docs/ (README banner, screenshots) and installer/art/ (the launcher's original art) may be larger. No
+# blocked game format uses these suffixes.
 DOCS_IMAGE_SUFFIXES = {".gif", ".png", ".jpg", ".jpeg", ".webp", ".svg"}
 DOCS_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+IMAGE_FOLDERS = (("docs",), ("installer", "art"))
 
 
 def size_limit(path: Path) -> int:
-    if path.parts[:1] == ("docs",) and path.suffix.lower() in DOCS_IMAGE_SUFFIXES:
+    in_folder = any(path.parts[:len(f)] == f for f in IMAGE_FOLDERS)
+    if in_folder and path.suffix.lower() in DOCS_IMAGE_SUFFIXES:
         return DOCS_IMAGE_MAX_BYTES
     return MAX_BYTES
 

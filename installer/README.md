@@ -68,6 +68,7 @@ To uninstall, delete the folder (copy `profile/` first if you want to keep your 
 
 ## Background
 
-The window's background is a placeholder pattern the launcher draws itself; there is no art yet. A
-`background.bmp` (1100 x 680) next to `Pluckomp.exe` replaces it. Any art for it has to be original: nothing taken
-from the game or its packaging goes in the repository.
+The window's background is `installer/art/background.png` (2000 x 1236), built into `Pluckomp.exe`. A
+`background.png` next to `Pluckomp.exe` replaces it; it is stretched over the window, so give it the window's shape
+(1100 x 680, or larger at the same ratio for high-DPI screens). Any art for it has to be original: nothing taken from
+the game or its packaging goes in the repository.

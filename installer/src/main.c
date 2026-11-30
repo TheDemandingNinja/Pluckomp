@@ -19,13 +19,15 @@
 static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
 static SDL_Texture *g_bg;
-static int g_bg_is_art;
+static const char *g_bg_note;   // a line at the foot of the window when the built-in art is not the one shown
 static float g_mx, g_my;
 static int g_click;
 static const char *g_shot;
 static Uint64 g_shot_at;
 
-// ---- background: a placeholder pattern drawn here (no art yet; background.bmp next to the launcher replaces it)
+// ---- background: background.png next to the launcher, else the art built in (art.c), else a pattern drawn here.
+// The image is stretched over the 1100 x 680 window, so it should have that shape; a larger one (the built-in art is
+// 2000 x 1236) stays sharp on a high-DPI screen, where the fixed-size window has more pixels.
 
 static uint32_t rng_state = 0x9E3779B9u;
 static float rnd(void) {
@@ -70,14 +72,23 @@ static void disc(float x, float y, float r, SDL_FColor c) {
 
 static void make_background(void) {
     char art[PATH_CAP];
-    path_join(art, sizeof art, g_dir, "background.bmp");
-    SDL_Surface *s = file_exists(art) ? SDL_LoadBMP(art) : NULL;
-    if (s) {
+    path_join(art, sizeof art, g_dir, "background.png");
+    for (int from_file = file_exists(art); from_file >= 0; from_file--) {
+        SDL_Surface *s = from_file ? SDL_LoadPNG(art)
+                                   : SDL_LoadPNG_IO(SDL_IOFromConstMem(art_background_png, art_background_png_size), true);
+        if (!s) {
+            launcher_log("background: %s: %s", from_file ? art : "built-in art", SDL_GetError());
+            continue;
+        }
         g_bg = SDL_CreateTextureFromSurface(g_ren, s);
         SDL_DestroySurface(s);
-        g_bg_is_art = g_bg != NULL;
-        if (g_bg) return;
+        if (g_bg) {
+            SDL_SetTextureScaleMode(g_bg, SDL_SCALEMODE_LINEAR);
+            g_bg_note = from_file ? "Background: background.png" : NULL;
+            return;
+        }
     }
+    g_bg_note = "Background: a pattern drawn by the launcher (the built-in art did not load)";
     g_bg = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, W, H);
     SDL_SetRenderTarget(g_ren, g_bg);
     SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
@@ -113,6 +124,14 @@ static void text(float x, float y, float scale, SDL_Color c, const char *s) {
     SDL_SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
     SDL_RenderDebugText(g_ren, x / scale, y / scale, s);
     SDL_SetRenderScale(g_ren, 1, 1);
+}
+
+// Text straight on the background art (the title): a dark copy beneath, offset down-right, keeps it readable on the
+// bright sky.
+static void text_shadow(float x, float y, float scale, SDL_Color c, const char *s) {
+    float d = scale > 3 ? 4 : 2;
+    text(x + d, y + d, scale, (SDL_Color){15, 35, 25, 190}, s);
+    text(x, y, scale, c, s);
 }
 
 static void text_fit(float x, float y, float scale, SDL_Color c, const char *s, int max_chars) {
@@ -212,10 +231,10 @@ static void frame(void) {
     int busy = st.running != TASK_NONE, installed = tasks_installed();
     const SDL_Color white = {240, 248, 240, 255}, dim = {175, 200, 180, 255}, gold = {250, 210, 90, 255};
 
-    text(40, 34, 6, gold, "PLUCKOMP");
+    text_shadow(40, 34, 6, gold, "PLUCKOMP");
     char sub[160];
     snprintf(sub, sizeof sub, "Pikmin 4 on PC, built from your own game files.   v%s", g_version);
-    text(42, 92, 2, white, sub);
+    text_shadow(42, 92, 2, white, sub);
 
     rect(30, 128, W - 60, 190, (SDL_Color){8, 22, 16, 185});
     const char *labels[3] = {"Base game", "Update", "Keys file"};
@@ -277,8 +296,7 @@ static void frame(void) {
         text_fit(46, y, 1.5f, dim, st.lines[(st.line_head + i) % LOG_LINES], 85);
         y += 12;
     }
-    text(30, H - 22, 1, (SDL_Color){200, 215, 200, 160},
-         g_bg_is_art ? "Background: background.bmp" : "Background: a placeholder pattern drawn by the launcher (no art yet)");
+    if (g_bg_note) text(30, H - 22, 1, (SDL_Color){200, 215, 200, 160}, g_bg_note);
     if (g_shot && SDL_GetTicks() >= g_shot_at) {
         SDL_Surface *shot = SDL_RenderReadPixels(g_ren, NULL);
         if (!shot || !SDL_SaveBMP(shot, g_shot)) launcher_log("--shot %s: %s", g_shot, SDL_GetError());
@@ -339,7 +357,7 @@ int main(int argc, char **argv) {
         launcher_log("SDL_Init: %s", SDL_GetError());
         return 1;
     }
-    if (!SDL_CreateWindowAndRenderer("Pluckomp", W, H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &g_win,
+    if (!SDL_CreateWindowAndRenderer("Pluckomp", W, H, SDL_WINDOW_HIGH_PIXEL_DENSITY, &g_win,
                                      &g_ren)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Pluckomp", SDL_GetError(), NULL);
         return 1;
