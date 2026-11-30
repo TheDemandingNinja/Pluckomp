@@ -596,25 +596,14 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
     ui_log("$ %s", cmd.s);
     buf_free(&cmd);
 
-    SDL_Environment *env = SDL_CreateEnvironment(true);
-    char path[PATH_CAP * 2], bin[PATH_CAP];
+    char path[PATH_CAP * 2 + 8], bin[PATH_CAP], tcvar[PATH_CAP + 32], err[128];
     path_join(bin, sizeof bin, tc, "bin");
     const char *sysroot = SDL_getenv("SystemRoot") ? SDL_getenv("SystemRoot") : "C:\\Windows";
-    snprintf(path, sizeof path, "%s;%s\\System32;%s", bin, sysroot, sysroot);
-    SDL_SetEnvironmentVariable(env, "PATH", path, true);
-    SDL_SetEnvironmentVariable(env, "PLUCKOMP_TOOLCHAIN", tc, true);
-    SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)argv);
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
-    SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, P("work/src"));
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-    SDL_Process *proc = SDL_CreateProcessWithProperties(props);
-    SDL_DestroyProperties(props);
-    SDL_DestroyEnvironment(env);
-    if (!proc) return fail("cannot start %s: %s", python, SDL_GetError());
-    SDL_IOStream *out = SDL_GetProcessOutput(proc);
+    snprintf(path, sizeof path, "PATH=%s;%s\\System32;%s", bin, sysroot, sysroot);
+    snprintf(tcvar, sizeof tcvar, "PLUCKOMP_TOOLCHAIN=%s", tc);
+    const char *env[] = {path, tcvar, NULL};
+    PlatProc *proc = plat_run_piped(argv, P("work/src"), env, err, sizeof err);
+    if (!proc) return fail("cannot start %s: %s", python, err);
     char chunk[4096], line[4096];
     size_t ln = 0;
     Uint64 polled = 0;
@@ -624,16 +613,13 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
             uint64_t got = dir_size(watch);
             if (got) set_frac((float)((double)got / romfs_bytes));
         }
-        size_t got = SDL_ReadIO(out, chunk, sizeof chunk);
+        long got = plat_proc_read(proc, chunk, sizeof chunk);
+        if (got < 0) break;
         if (!got) {
-            SDL_IOStatus st = SDL_GetIOStatus(out);
-            if (st == SDL_IO_STATUS_NOT_READY) {
-                SDL_Delay(10);
-                continue;
-            }
-            break;
+            SDL_Delay(10);
+            continue;
         }
-        for (size_t i = 0; i < got; i++) {
+        for (long i = 0; i < got; i++) {
             char c = chunk[i];
             if (c == '\n' || c == '\r') {
                 if (ln) {
@@ -651,10 +637,8 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
         ui_log("%s", line);
         tail_add(t, line);
     }
-    int code = 0;
-    SDL_WaitProcess(proc, true, &code);
-    SDL_DestroyProcess(proc);
-    if (code) return explain(what, (long long)(unsigned)code, t);
+    long long code = plat_proc_wait(proc);
+    if (code) return explain(what, code, t);
     return 0;
 }
 

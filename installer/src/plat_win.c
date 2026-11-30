@@ -2,9 +2,11 @@
 // (the system's TLS), a job object so the build tools end with the launcher, and starting the game outside that job.
 #include "launcher.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
@@ -20,7 +22,7 @@ static wchar_t *wide(const char *s) {
 
 static HANDLE g_job;
 
-// Every child the launcher starts through SDL (Python, Ninja, clang) is in this job, and the job ends them when the
+// Every child the launcher starts through plat_run_piped (Python, Ninja, clang) is in this job, and the job ends them when the
 // launcher's last handle to it closes, that is when the launcher exits or is killed: a stopped install stops.
 void plat_init(void) {
     g_job = CreateJobObjectW(NULL, NULL);
@@ -200,6 +202,106 @@ int plat_spawn_detached(const char *exe, const char *const *args, const char *cw
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return 0;
+}
+
+struct PlatProc {
+    HANDLE proc, out;
+};
+
+static int env_overridden(const wchar_t *entry, const char *const *env) {
+    for (int i = 0; env && env[i]; i++) {
+        const char *eq = strchr(env[i], '=');
+        size_t n = eq ? (size_t)(eq - env[i]) : strlen(env[i]);
+        size_t k = 0;
+        while (k < n && entry[k] && towupper(entry[k]) == (wchar_t)toupper((unsigned char)env[i][k])) k++;
+        if (k == n && entry[n] == L'=') return 1;
+    }
+    return 0;
+}
+
+// Our environment block with the entries env names replaced.
+static wchar_t *env_block(const char *const *env) {
+    wchar_t *base = GetEnvironmentStringsW();
+    size_t cap = 0;
+    for (const wchar_t *e = base; *e; e += wcslen(e) + 1) cap += wcslen(e) + 1;
+    wchar_t *extra[16] = {0};
+    int ne = 0;
+    for (int i = 0; env && env[i] && ne < 16; i++) {
+        extra[ne] = wide(env[i]);
+        cap += wcslen(extra[ne++]) + 1;
+    }
+    wchar_t *blk = SDL_malloc(sizeof(wchar_t) * (cap + 1)), *w = blk;
+    for (const wchar_t *e = base; *e; e += wcslen(e) + 1) {
+        if (env_overridden(e, env)) continue;
+        size_t n = wcslen(e) + 1;
+        memcpy(w, e, n * sizeof(wchar_t));
+        w += n;
+    }
+    for (int i = 0; i < ne; i++) {
+        size_t n = wcslen(extra[i]) + 1;
+        memcpy(w, extra[i], n * sizeof(wchar_t));
+        w += n;
+        SDL_free(extra[i]);
+    }
+    *w = 0;
+    FreeEnvironmentStringsW(base);
+    return blk;
+}
+
+// SDL_CreateProcess starts a console program from our GUI process with a console window of its own; CREATE_NO_WINDOW
+// gives it a console without one, and Ninja and clang, started by it, inherit that console instead of opening theirs.
+PlatProc *plat_run_piped(const char *const *argv, const char *cwd, const char *const *env, char *err, size_t errcap) {
+    static wchar_t cmd[32768];
+    cmd[0] = 0;
+    for (int i = 0; argv[i]; i++) quote_arg(cmd, 32768, argv[i]);
+    SECURITY_ATTRIBUTES sa = {.nLength = sizeof sa, .bInheritHandle = TRUE};
+    HANDLE rd = NULL, wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+        snprintf(err, errcap, "CreatePipe failed (%lu)", GetLastError());
+        return NULL;
+    }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = nul, .hStdOutput = wr,
+                       .hStdError = wr};
+    PROCESS_INFORMATION pi;
+    wchar_t *wexe = wide(argv[0]), *wcwd = cwd ? wide(cwd) : NULL, *blk = env_block(env);
+    BOOL ok = CreateProcessW(wexe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, blk, wcwd, &si,
+                             &pi);
+    DWORD e = GetLastError();
+    SDL_free(wexe);
+    SDL_free(wcwd);
+    SDL_free(blk);
+    CloseHandle(wr);   // only the child holds the write end now, so the pipe ends when it does
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!ok) {
+        CloseHandle(rd);
+        snprintf(err, errcap, "CreateProcess failed (%lu)", e);
+        return NULL;
+    }
+    CloseHandle(pi.hThread);
+    PlatProc *p = SDL_malloc(sizeof *p);
+    p->proc = pi.hProcess;
+    p->out = rd;
+    return p;
+}
+
+long plat_proc_read(PlatProc *p, char *buf, size_t cap) {
+    DWORD avail = 0, got = 0;
+    if (!PeekNamedPipe(p->out, NULL, 0, NULL, &avail, NULL)) return -1;   // broken: every writer has exited
+    if (!avail) return 0;
+    if (!ReadFile(p->out, buf, avail < cap ? avail : (DWORD)cap, &got, NULL)) return -1;
+    return (long)got;
+}
+
+long long plat_proc_wait(PlatProc *p) {
+    WaitForSingleObject(p->proc, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(p->proc, &code);
+    CloseHandle(p->proc);
+    CloseHandle(p->out);
+    SDL_free(p);
+    return (long long)code;
 }
 
 void plat_open_folder(const char *path) {

@@ -99,6 +99,13 @@ typedef int (*HttpSink)(void *ctx, const void *p, size_t n, uint64_t total);
 int plat_http_get(const char *url, const char *accept, HttpSink sink, void *ctx, char *err, size_t errcap);
 // Starts a program outside our job (it outlives the launcher). wait: block and return its exit code.
 int plat_spawn_detached(const char *exe, const char *const *args, const char *cwd, int wait, long long *exit_code);
+// Starts a console program inside our job with no console window (its own children share that hidden console), stdin
+// empty and stdout and stderr together on a pipe. env: "NAME=value" entries that replace ours, NULL-ended. NULL on
+// failure, with err set.
+typedef struct PlatProc PlatProc;
+PlatProc *plat_run_piped(const char *const *argv, const char *cwd, const char *const *env, char *err, size_t errcap);
+long plat_proc_read(PlatProc *p, char *buf, size_t cap);    // bytes read, 0 when none are ready yet, -1 at the end
+long long plat_proc_wait(PlatProc *p);                      // waits, frees p and returns the exit code
 void plat_open_folder(const char *path);
 unsigned long plat_pid(void);
 int plat_wait_pid(unsigned long pid, unsigned ms);           // 0 once that process has ended (or is not there)
