@@ -148,3 +148,10 @@ Input into the connected controller, audio output, saves; first tester build thr
   (`2c3f48bb31e410c6`, same SHA-256)
 - [ ] Update an installed 0.1.2 to the published 0.1.3: the save and the shader cache kept, the intro movie's music
   heard, and the leftover `Pluckomp.old.exe` and `SDL3.old.dll` removed on the start after
+- [x] 0.1.4 (`docs/releases/0.1.4.md`): Settings in the F1 menu (frame limit up to 144, display or unlimited,
+  console mode, run in background, FPS overlay) and the launcher's build steps without console windows. Built by the
+  release workflow from tag `v0.1.4` and published as the latest release. The launcher zip matches `SHA256SUMS` and
+  `release.json` and carries version 0.1.4's `frame_rate.c` and `menu.c`; the toolchain zip is 0.1.3's
+  (`2c3f48bb31e410c6`, same SHA-256)
+- [ ] Update an installed 0.1.3 to the published 0.1.4: the save and the shader cache kept, the settings written to
+  `profile/settings.ini` and read on the next start, and no console windows on the update after it
