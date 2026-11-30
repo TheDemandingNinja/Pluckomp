@@ -21,8 +21,8 @@ GitHub release.
 2. Run `Pluckomp.exe`.
 3. Press **Choose** next to *Base game*, *Update* and *Keys file* and pick your files.
 4. Press **Install**. The launcher downloads its build tools (about 190 MB, checked against their SHA-256), unpacks
-   the game data from your files, turns the game code into C and compiles it. The first install takes a while (most of
-   it is the compile); the window shows each step and the end of its log.
+   the game data from your files, turns the game code into C and compiles it. The first install takes about half an
+   hour on a 10-core machine, longer on smaller ones; the window shows each step and the end of its log.
 5. Press **Play**.
 
 If a step fails, the window says which step and why: a missing or damaged keys file, a game version other than 2.0.0,

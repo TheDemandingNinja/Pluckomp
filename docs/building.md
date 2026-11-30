@@ -194,7 +194,8 @@ For each install the launcher writes `work/extract.toml` from it for `tools/extr
 
 `.github/workflows/release.yml` runs on a pushed tag `v<VERSION>` (or by hand): it builds the toolchain, the
 translator and the launcher (with the toolchain it ships), runs `make_release.py` and attaches the assets to a
-**draft** release. Publishing the draft on GitHub is what makes it the latest release the launchers see. By hand, the
+**draft** release whose body is `docs/releases/<VERSION>.md` (the run fails without it). Running it again for the same
+tag replaces the assets and notes of that draft; a published release is left alone. Publishing the draft on GitHub is what makes it the latest release the launchers see. By hand, the
 same: `installer/toolchain.py --out`, `tools/build_xlate.py`, `installer/build_launcher.py` with `PLUCKOMP_TOOLCHAIN`,
 `installer/make_release.py`, then upload the four files to a release named `v<VERSION>`.
 

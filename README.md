@@ -17,8 +17,10 @@ x86-64 application for Windows and Linux, with a Vulkan renderer ([docs/architec
 
 ## Status
 
-Pre-alpha: the repository layout, content guard and build plan are in place; the recompiler and runtime are not
-working yet. [docs/roadmap.md](docs/roadmap.md) lists what comes next.
+Pre-alpha, for testers. The first tester build is [0.1.0](../../releases/tag/v0.1.0) (Windows only): the game
+boots, the title, the intro movie, the opening cutscenes and the first level play with sound, a gamepad or the
+keyboard, and saves carry across runs. Much is unfinished; [docs/roadmap.md](docs/roadmap.md) lists what works and what
+comes next.
 
 Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -33,10 +35,9 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Installing
 
-There is no release yet. When there is, download `Pluckomp-<version>-windows-x64.zip` from
-[Releases](../../releases/latest) and unzip it into the folder you want the game in. Point the launcher at your own game
-files and keys and it builds the game there, on your machine, with build tools it fetches from the release. The
-launcher also starts the game. When a new version is out, it updates itself and rebuilds the game from the same files.
+Download `Pluckomp-<version>-windows-x64.zip` from [Releases](../../releases/latest) (Windows 10/11 x64) and unzip it
+into an empty folder, the one you want the game in. Point the launcher at your own game files and keys and it builds
+the game there, on your machine, with build tools it fetches from the release. The launcher also starts the game. When a new version is out, it updates itself and rebuilds the game from the same files.
 Your saves are kept. How to use it: [installer/README.md](installer/README.md).
 
 ## Building from source

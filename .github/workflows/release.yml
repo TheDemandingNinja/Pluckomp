@@ -56,8 +56,21 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        # The body is docs/releases/<version>.md, reviewed with the code. A draft left by an earlier run of the same
+        # tag (a re-tag after a fix) gets the new assets and notes; a published release is never touched.
         run: |
-          tag="v$(cat VERSION)"
-          gh release create "$tag" --draft --title "Pluckomp $(cat VERSION)" \
-            --notes "Unzip Pluckomp-$(cat VERSION)-windows-x64.zip into an empty folder and run Pluckomp.exe. SHA-256 in SHA256SUMS." \
-            build/release/Pluckomp-*.zip build/release/pluckomp-toolchain-*.zip build/release/release.json build/release/SHA256SUMS
+          version="$(cat VERSION)"
+          tag="v$version"
+          notes="docs/releases/$version.md"
+          test -f "$notes" || { echo "missing $notes"; exit 1; }
+          assets=(build/release/Pluckomp-*.zip build/release/pluckomp-toolchain-*.zip build/release/release.json build/release/SHA256SUMS)
+          if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            test "$draft" = "true" || { echo "$tag is already published"; exit 1; }
+            gh release view "$tag" --json assets --jq '.assets[].name' | while read -r name; do
+              gh release delete-asset "$tag" "$name" --yes
+            done
+            gh release edit "$tag" --draft --title "Pluckomp $version" --notes-file "$notes"
+            gh release upload "$tag" "${assets[@]}"
+          else
+            gh release create "$tag" --draft --verify-tag --title "Pluckomp $version" --notes-file "$notes" "${assets[@]}"
+          fi
