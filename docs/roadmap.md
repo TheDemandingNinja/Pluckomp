@@ -127,3 +127,11 @@ Input into the connected controller, audio output, saves; first tester build thr
   571). The first try failed in `sync_tree`: the window thread's `P()` calls reused the path buffers the sync still
   held (`installer/src/tasks.c` P, per-thread buffers since 0781287). Launchers up to 0.1.1 keep that race when they
   update; a second try got through
+- [x] 0.1.2 with the update fixes (`docs/releases/0.1.2.md`: per-thread path buffers, and `sync_tree` stopping on a
+  folder it cannot read instead of emptying its copy). The draft's assets matched `SHA256SUMS` and `release.json`, the
+  toolchain zip was 0.1.1's, and every file of the launcher zip passed `tools/check_content.py`. The installed 0.1.1
+  updated to the published 0.1.2 and committed it (`logs/task.log`: 2 files of `work/src` changed, 5 compile steps);
+  the shader cache (703 entries) and the `level_skip.txt` save were kept, and `load_save.txt` on a copy of the
+  profile continues it (`Finish` at 571, present 3600 passed). The update session's `logs/launcher.log` was lost: the
+  old launcher still had it open when it started the new one, whose rename to `launcher.1.log` failed, so it truncated
+  the file. For the same reason the new launcher's cleanup left `Pluckomp.old.exe` and `SDL3.old.dll` in place
