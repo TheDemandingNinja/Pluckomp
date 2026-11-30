@@ -141,3 +141,10 @@ Input into the connected controller, audio output, saves; first tester build thr
   Since then `relaunch` passes `--after <pid>` and the new launcher waits for the old one to end (checked with two
   launchers: the log rotates and `Pluckomp.old.exe` is removed); a log it still cannot move is appended to. Updates
   run by launchers up to 0.1.2 keep the old behaviour
+- [x] 0.1.3 (`docs/releases/0.1.3.md`): the audio renderer's mixer (the intro movie's music), the F1 menu with Resume
+  and Quit game, and the launcher waiting for the one that started it. Built by the release workflow from tag
+  `v0.1.3` and published as the latest release. The launcher zip matches `SHA256SUMS` and `release.json` and carries
+  version 0.1.3's `audio_mixer.c`, `menu.c` and the prebuilt translator; the toolchain zip is 0.1.2's
+  (`2c3f48bb31e410c6`, same SHA-256)
+- [ ] Update an installed 0.1.2 to the published 0.1.3: the save and the shader cache kept, the intro movie's music
+  heard, and the leftover `Pluckomp.old.exe` and `SDL3.old.dll` removed on the start after
