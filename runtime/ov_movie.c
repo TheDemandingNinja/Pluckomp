@@ -548,7 +548,10 @@ static void ov_configure(Cpu *c) {
     md_find_int32(c, md, "width", &w);
     md_find_int32(c, md, "height", &h);
     const char *mime = (const char *)(uintptr_t)mime_p;
-    if (!mime || strcmp(mime, "video/x-vnd.on2.vp9") || w <= 0 || h <= 0 || w > 8192 || h > 8192 || (w | h) & 1) {
+    // Odd sizes are fine in texture mode: libvpx rounds the chroma planes up and to_rgba reads chroma at x / 2, y / 2
+    // (the guides, such as the dash tutorial's, are 1040x585). The packed NV12 layout of buffer mode assumes even ones.
+    int odd = m->mode != MOVIE_MODE_TEXTURE && (w | h) & 1;
+    if (!mime || strcmp(mime, "video/x-vnd.on2.vp9") || w <= 0 || h <= 0 || w > 8192 || h > 8192 || odd) {
         rt_log("movie: configure: mime %s %dx%d not supported", mime ? mime : "(none)", w, h);
         ret_x(c, ST_UNSUPPORTED);
         return;
