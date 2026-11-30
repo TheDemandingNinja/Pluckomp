@@ -77,9 +77,19 @@ int dir_exists(const char *path) {
 
 int mkdirs(const char *path) { return dir_exists(path) || SDL_CreateDirectory(path) ? 0 : -1; }
 
+// Sets SDL's error to "<what> <path>: <SDL's current error>" and returns -1. SDL_SetError formats into the buffer that
+// SDL_GetError returns, so the cause is copied out first; passing SDL_GetError() straight to SDL_SetError garbles it.
+static int fail_path(const char *what, const char *path) {
+    char cause[512];
+    str_copy(cause, sizeof cause, SDL_GetError());
+    SDL_SetError("%s %s: %s", what, path, cause);
+    return -1;
+}
+
 typedef struct {
     char (*names)[PATH_CAP];
     int n, cap;
+    bool ok;  // false when the folder could not be read; names then holds what was read before the failure
 } NameList;
 
 static SDL_EnumerationResult collect(void *ud, const char *dir, const char *name) {
@@ -95,7 +105,7 @@ static SDL_EnumerationResult collect(void *ud, const char *dir, const char *name
 
 static NameList list_dir(const char *path) {
     NameList l = {0};
-    SDL_EnumerateDirectory(path, collect, &l);
+    l.ok = SDL_EnumerateDirectory(path, collect, &l);
     return l;
 }
 
@@ -174,10 +184,15 @@ static int same_content(const char *a, const char *b) {
     return same;
 }
 
+// Every failure names the path it was on: the message ends up in the launcher's window and logs/task.log.
 static int sync_dir(const char *src, const char *dst, int *changed) {
-    if (mkdirs(dst)) return -1;
+    if (mkdirs(dst)) return fail_path("cannot create", dst);
     int rc = 0;
     NameList l = list_dir(src);
+    if (!l.ok) {
+        free(l.names);
+        return fail_path("cannot read", src);
+    }
     for (int i = 0; i < l.n && !rc; i++) {
         char s[PATH_CAP], d[PATH_CAP];
         path_join(s, sizeof s, src, l.names[i]);
@@ -185,22 +200,24 @@ static int sync_dir(const char *src, const char *dst, int *changed) {
         if (dir_exists(s)) rc = sync_dir(s, d, changed);
         else if (!same_content(s, d)) {
             // A fresh copy (new timestamp), so Ninja sees the change even when the release's file is older.
-            if (!copy_retry(s, d)) {
-                SDL_SetError("copying %s to %s: %s", s, d, SDL_GetError());
-                rc = -1;
-            }
+            if (!copy_retry(s, d)) rc = fail_path("cannot copy to", d);
             (*changed)++;
         }
     }
     free(l.names);
+    if (rc) return rc;
     l = list_dir(dst);
+    if (!l.ok) {
+        free(l.names);
+        return fail_path("cannot read", dst);
+    }
     for (int i = 0; i < l.n && !rc; i++) {
         char s[PATH_CAP], d[PATH_CAP];
         path_join(s, sizeof s, src, l.names[i]);
         path_join(d, sizeof d, dst, l.names[i]);
         SDL_PathInfo info;
         if (!strcmp(l.names[i], "__pycache__") || SDL_GetPathInfo(s, &info)) continue;
-        remove_tree(d);
+        if (remove_tree(d)) rc = fail_path("cannot remove", d);
         (*changed)++;
     }
     free(l.names);
@@ -209,7 +226,6 @@ static int sync_dir(const char *src, const char *dst, int *changed) {
 
 int sync_tree(const char *src, const char *dst, int *changed) {
     *changed = 0;
-    if (mkdirs(dst)) return SDL_SetError("cannot create %s: %s", dst, SDL_GetError()), -1;
     return sync_dir(src, dst, changed);
 }
 
