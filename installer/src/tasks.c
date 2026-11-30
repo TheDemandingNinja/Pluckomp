@@ -26,10 +26,13 @@ static SDL_Thread *g_thread;
 
 // ---- paths and logs
 
-// g_dir + "/" + rel, in one of a few rotating buffers.
+// g_dir + "/" + rel, in one of a few rotating buffers. The buffers are per thread: the window thread calls P every
+// frame (tasks_installed), and with shared buffers it overwrote paths a task was still using. In 0.1.0 that turned
+// the src and dst of a slow sync_tree into game/pluckomp.exe and failed the update with "Failed to enumerate
+// directory: The directory name is invalid".
 static const char *P(const char *fmt, ...) {
-    static char bufs[12][PATH_CAP];
-    static int next;
+    static _Thread_local char bufs[12][PATH_CAP];
+    static _Thread_local int next;
     char rel[PATH_CAP];
     va_list ap;
     va_start(ap, fmt);
