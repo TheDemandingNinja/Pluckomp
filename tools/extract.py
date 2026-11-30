@@ -173,7 +173,11 @@ def extract_romfs(storage: Storage, out: Path) -> dict:
 
 
 def check_hashes(meta: ContentMeta, exefs: dict[str, str], known: dict) -> bool:
-    """Compare against the known-good table. Returns False on a mismatch."""
+    """Compare against the known-good table. Returns False on a mismatch.
+
+    A file may list several accepted hashes. The base game's main.npdm differs between the cartridge and the eShop
+    release: both carry the same permissions, but the ACID signature and the public key at 0x80-0x27F are each
+    release's own."""
     expected = known.get(f"{meta.title_id:016X}", {}).get(str(meta.version))
     if expected is None:
         print(f"  v{meta.version} is not in {HASHES.name}; its hashes are in the manifest. "
@@ -181,8 +185,12 @@ def check_hashes(meta: ContentMeta, exefs: dict[str, str], known: dict) -> bool:
         return True
     ok = True
     for name in sorted(set(expected) | set(exefs)):
-        if expected.get(name) != exefs.get(name):
-            print(f"  MISMATCH {name}: expected {expected.get(name)}, got {exefs.get(name)}")
+        accepted = expected.get(name)
+        if isinstance(accepted, str):
+            accepted = [accepted]
+        if exefs.get(name) not in (accepted or []):
+            want = " or ".join(accepted) if accepted else "no such file"
+            print(f"  MISMATCH {name}: expected {want}, got {exefs.get(name)}")
             ok = False
     if ok:
         print(f"  ExeFS matches the known-good hashes for v{meta.version}")
