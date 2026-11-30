@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio.h"
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
@@ -23,7 +24,10 @@ void prof_start(void) {
     perf_on = (rt_trace & RT_TRACE_PERF) != 0;
 }
 
-void prof_write(void) { perf_summary_flush(); }
+void prof_write(void) {
+    perf_summary_flush();
+    audio_dump_finish();
+}
 
 // ---- PLUCKOMP_TRACE=perf: frame interval and the time the render thread spends waiting, logged every 60 presents.
 static uint64_t wait_ns[PERF_N], frame_ns[PERF_N], worst_ns[PERF_N];   // window totals, this frame, the slowest frame

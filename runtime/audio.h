@@ -1,0 +1,29 @@
+// The host's audio output (audio_sdl.c): what audout.c plays the game's mix through.
+#pragma once
+#include <stdint.h>
+
+#define AUDIO_RATE 48000   // audout's output rate: the game's PCM goes to the device at this rate
+
+typedef struct AudioDev AudioDev;
+
+// An SDL3 stream of PCM16 at AUDIO_RATE with `channels` channels on the default playback device (SDL follows the
+// default when it changes), started. NULL when this run plays no audio: --null-gfx, PLUCKOMP_AUDIO=0, or no device.
+AudioDev *audio_dev_open(unsigned channels);
+void audio_dev_close(AudioDev *d);   // NULL is fine
+// The calls below are not thread-safe against each other: audout.c makes them under its lock.
+void audio_dev_put(AudioDev *d, const void *pcm, uint32_t bytes);
+// Bytes of what audio_dev_put queued that the device has taken (or audio_dev_clear dropped).
+uint64_t audio_dev_consumed(AudioDev *d);
+void audio_dev_clear(AudioDev *d);          // drops what the device has not taken yet
+void audio_dev_pause(AudioDev *d, int paused);
+void audio_dev_gain(AudioDev *d, float gain);
+void audio_dev_want(AudioDev *d, int want);   // 1 while the guest has buffers queued (for the underrun count)
+// Device requests the stream could not fill while the guest had buffers queued, and the bytes of silence played.
+void audio_dev_underruns(AudioDev *d, uint64_t *count, uint64_t *bytes);
+
+// PLUCKOMP_AUDIO_DUMP=FILE: a WAV of the output. Windowed runs write the device's final mix as played (float, the
+// device's rate and channels, underruns included); runs without a device write the game's PCM as appended.
+enum { AUDIO_DUMP_S16, AUDIO_DUMP_F32 };
+int audio_dump_on(void);
+void audio_dump_write(const void *samples, uint32_t bytes, int format, unsigned channels, unsigned rate);
+void audio_dump_finish(void);   // rewrites the header; at exit (perf.c prof_write)

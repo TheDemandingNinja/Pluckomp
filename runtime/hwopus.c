@@ -1,8 +1,10 @@
 // hwopus: the hardware Opus decoder service (IHardwareOpusDecoderManager, IHardwareOpusDecoder). The SDK's nn::codec
 // client runs unchanged; Wwise (CAkOpusDecodingMgr) reaches it through nn::codec::HardwareOpusDecoder. Command ids and
-// the packet framing follow the public switchbrew description of hwopus. Until audio has an output, a decode returns
-// silence of the packet's own length: the frame count and frame size come from the Opus TOC byte (RFC 6716, 3.1), so
-// the game's streams advance as they would with real samples.
+// the packet framing follow the public switchbrew description of hwopus. Each decoder session holds a libopus decoder
+// (BSD) at the session's rate and channel count; packets decode to interleaved PCM16 as the hardware's would. A packet
+// libopus refuses decodes to silence of the packet's own length instead (the frame count and frame size from the Opus
+// TOC byte, RFC 6716, 3.1), so the game's stream still advances as it would with real samples.
+#include <opus/opus.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,9 +40,9 @@ static uint32_t packet_samples_48k(const uint8_t *p, uint32_t n) {
     return frame * frames;
 }
 
-typedef struct { OpusParam param; uint64_t decodes; } Decoder;
+typedef struct { OpusParam param; OpusDecoder *opus; uint64_t decodes, failed; } Decoder;
 
-// Decode one framed packet from in into silence in out. Returns the bytes consumed and the samples per channel.
+// Decode one framed packet from in into out. Returns the bytes consumed and the samples per channel.
 static uint32_t decode(Decoder *d, IpcBuffer in, IpcBuffer out, uint32_t *samples) {
     *samples = 0;
     if (in.size < HWOPUS_PACKET_HEADER) return 0;
@@ -54,11 +56,21 @@ static uint32_t decode(Decoder *d, IpcBuffer in, IpcBuffer out, uint32_t *sample
                (unsigned long long)out.size);
         return 0;
     }
-    if (bytes) memset(ipc_guest(out.addr, out.size), 0, bytes);
-    if (!d->decodes++)
-        rt_log("hwopus: first decode, %d Hz x%d, %llu samples (silence)", d->param.sample_rate, d->param.channels,
-               (unsigned long long)n);
-    *samples = (uint32_t)n;
+    int16_t *pcm = ipc_guest(out.addr, out.size);
+    int got = size ? opus_decode(d->opus, p + HWOPUS_PACKET_HEADER, (opus_int32)size, pcm,
+                                 (int)(out.size / (2u * (unsigned)d->param.channels)), 0)
+                   : 0;
+    if (got < 0) {
+        if (d->failed++ < 8)
+            rt_log("hwopus: libopus refused a %u-byte packet (%s); %llu samples of silence", size, opus_strerror(got),
+                   (unsigned long long)n);
+        if (bytes) memset(pcm, 0, bytes);
+        got = (int)n;
+    }
+    static volatile int32_t logged;
+    if (!d->decodes++ && ((rt_trace & RT_TRACE_AUDIO) || !plat_xchg32(&logged, 1)))
+        rt_log("hwopus: first decode of a decoder, %d Hz x%d, %d samples", d->param.sample_rate, d->param.channels, got);
+    *samples = (uint32_t)got;
     return HWOPUS_PACKET_HEADER + size;
 }
 
@@ -76,6 +88,7 @@ static void decoder_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
             pointer = !out.size && rq->nc && rq->c[0].size;
             if (pointer) out = rq->c[0];
         }
+        if ((rq->cmd == 6 || rq->cmd == 8) && IPC_ARG(rq, uint8_t, 0)) opus_decoder_ctl(d->opus, OPUS_RESET_STATE);
         uint32_t samples, consumed = decode(d, in, out, &samples);
         if (!consumed) { rs->result = HWOPUS_R_INVALID_ARGUMENT; return; }
         if (pointer) rs->xout[rs->nxout++] = (IpcBuffer){out.addr, out.size, out.index};
@@ -87,12 +100,16 @@ static void decoder_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         }
         return;
     }
-    case 1: return;   // SetContext: the silent decoder keeps no context
+    case 1: return;   // SetContext: the host decoder keeps its state itself
     default: ipc_unimplemented(s, rq);
     }
 }
 
-static void decoder_close(void *p) { free(p); }
+static void decoder_close(void *p) {
+    Decoder *d = p;
+    opus_decoder_destroy(d->opus);
+    free(d);
+}
 
 void hwopus_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     switch (rq->cmd) {
@@ -108,6 +125,9 @@ void hwopus_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         Decoder *d = calloc(1, sizeof *d);
         if (!d) rt_fatal("hwopus: decoder allocation");
         d->param = p;
+        int err;
+        d->opus = opus_decoder_create(p.sample_rate, p.channels, &err);
+        if (!d->opus) rt_fatal("hwopus: libopus decoder at %d Hz x%d: %s", p.sample_rate, p.channels, opus_strerror(err));
         rs->move[rs->nmove++] = ipc_session_new("IHardwareOpusDecoder", decoder_handler, d, decoder_close);
         return;
     }

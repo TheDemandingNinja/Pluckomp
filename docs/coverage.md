@@ -65,9 +65,9 @@ than this list (the rest of TotK Recomp's set); an SVC it does not know stops wi
 
 | Service | Reached through | Served by | Commands seen (600 frames) |
 |---|---|---|---|
-| `audren:u` | `nn::audio` (Wwise `CAkLEngine::InitPlatformContext`, `CAkSink`) | `audren.c` (TotK Recomp), silent mixer `audio_null.c` | manager 0, 1, 4; `IAudioRenderer` 4 (RequestUpdate, 540), 5, 7; `IAudioDevice` 5, 10, 12 |
-| `audout:u` | `nn::audio::OpenDefaultAudioOut` (Wwise `CAkSink::Init`) | `audout.c`: buffers given back in real time, no output | manager 1; `IAudioOut` 0, 1, 2, 7 (append, 938), 8 (released, 4993) |
-| `hwopus` | `nn::codec::HardwareOpusDecoder` (Wwise `CAkOpusDecodingMgr::Init`) | `hwopus.c`: decodes to silence of the packet's length; the SDK client converts the session to a CMIF domain (`ipc.c`) | manager 1 (GetWorkBufferSize, 10); no decoder opened yet. Past the title: manager 0, `IHardwareOpusDecoder` 8 (DecodeInterleaved, auto-select buffers) |
+| `audren:u` | `nn::audio` (Wwise `CAkLEngine::InitPlatformContext`, `CAkSink`) | `audren.c` (TotK Recomp), silent mixer `audio_null.c`: the renderer (32 kHz, 64 voices, one device sink) never starts a voice | manager 0, 1, 4; `IAudioRenderer` 4 (RequestUpdate, 540), 5, 7; `IAudioDevice` 5, 10, 12 |
+| `audout:u` | `nn::audio::OpenDefaultAudioOut` (Wwise `CAkSink::Init`) | `audout.c`: Wwise's final mix (PCM16, 48 kHz stereo, 1024 frames a buffer) to the host's default output through SDL3 (`audio_sdl.c`), buffers given back as the device takes them; headless, given back in real time without output | manager 1; `IAudioOut` 0, 1, 2, 7 (append, 938), 8 (released, 4993) |
+| `hwopus` | `nn::codec::HardwareOpusDecoder` (Wwise `CAkOpusDecodingMgr::Init`) | `hwopus.c`: libopus, one decoder per session; the SDK client converts the session to a CMIF domain (`ipc.c`) | manager 1 (GetWorkBufferSize, 10); no decoder opened yet. Past the title: manager 0, `IHardwareOpusDecoder` 8 (DecodeInterleaved, auto-select buffers), 48 kHz stereo, 48 decoders to present 12600 |
 
 Every other service the game would open (fsp-srv, bsd:u, hid, nvdrv, time, appletOE, acc:u0, aoc:u, nifm:u, ...) is
 answered by an override before the SDK gets to it.
@@ -116,7 +116,7 @@ once the game calls them.
 | `nn::nifm`, `nn::bcat`, `nn::ldn` | 14 (`ov_services.c`) | no network: a submitted request stays on hold for 100 ms, then resolves unavailable; no delivery cache, no local wireless | `nn::nsd::ResolveEx`, `nn::ssl` |
 | `nn::vi`, `nv` | 8 (`ov_services.c`) | display and layer identities, 60 Hz vsync event, graphics allocators recorded | none |
 | `nn::prepo`, `nn::err`, `nn::ec`, `nn::ro`, `nn::pctl`, `nn::diag`, `nn::nfp`, `nn::pl` | (`ov_system.c`, `ov_services.c`) | dropped reports, no shop, no NFC reader, no shared font | `nn::ngc::ProfanityFilter` (system data; not reached in 600 frames) |
-| `nn::audio`, `nn::codec` | none: served as `audren:u`, `audout:u`, `hwopus` | silent | none |
+| `nn::audio`, `nn::codec` | none: served as `audren:u`, `audout:u`, `hwopus` | played on the host's default output (windowed runs) | none |
 | `movie::Decoder` | 21 (`ov_movie.c`) | VP9 decoders (type 3) on the host with libvpx: frames written into the game's NVN texture (mode 2) or NV12 buffers (mode 1); other types run the library's code | none |
 | `nn::swkbd`, `nn::web`, `nn::album` | none | | applets, not reached |
 | NVN, `nvgr_*` | `nvnBootstrapLoader` and every proc (`nvn_procs.c`, `nvn_api_*.c`, `nvn_ext.c`) | null back end: no GPU, presents logged | none |
@@ -172,8 +172,7 @@ after the title appeared, is too; a clock-based wait would have ended by then. F
 of a start somewhere between presents 350 and 600 that varied between runs came from `title_a.txt`'s 60-present
 spacing (its presses at 280 and 340 straddle 300) and did not reproduce with the current build.
 
-Through 20 000 presents (`--null-gfx`, A every 90) the game neither stops nor asks for a missing service. Audio is
-still silent. The colour steps the `--shot` images of these scenes seemed to show were not in the picture: the
+Through 20 000 presents (`--null-gfx`, A every 90) the game neither stops nor asks for a missing service. The colour steps the `--shot` images of these scenes seemed to show were not in the picture: the
 render targets read back (scene colour, tonemapped and post-processed targets, the window texture) are smooth, and
 the shots were byte-identical to them. The shots were 8 MB PNGs of uncompressed deflate blocks, and image viewers that
 re-encode files that large showed them with steps; `rt_write_png` (`boot.c`) now deflates them with zlib (about
@@ -188,3 +187,28 @@ on the way: `IHardwareOpusDecoder` command 8 (the cutscene voices), RomFS reads 
 fatal), and a function-discovery fix in `recomp/gen.py` (an ADRP+ADD pair across an overwrite of the register made a
 start inside a function of main, and one of its jump-table targets was unreachable: `rt_dispatch: no function at guest
 pc main+0x585fc10` on leaving the title).
+
+## Audio, v2.0.0
+
+Wwise mixes in software. A title run logged with `PLUCKOMP_TRACE=audio` settles where the mix goes: every buffer Wwise
+appends to `audout:u` (`CAkSink`) holds PCM16 at 48 kHz stereo, 1024 frames, with sample peaks up to about 0.09 of
+full scale; the `audren:u` renderer it opens (32 kHz, 64 voices, 3 effects, one device sink `MainAudioOut`) never
+starts a voice. So `audout.c` plays what is appended and the renderer stays on the silent mixer.
+
+In a windowed run `audout.c` queues each buffer to an SDL3 stream on the default playback device (`audio_sdl.c`) and
+gives it back once the device has taken all of it; Wwise keeps 3-4 buffers queued, 55-85 ms ahead of the device.
+Buffers never go back faster than 1.002 times real time, and a device that takes nothing for 250 ms while buffers wait
+hands the clock back to the host until it plays again. Driven by hand (a device paused 10 s out of every 30, and one
+that drops its queue every 2 s) the game kept 99.5% and 100.1% of real time, and `title_a.txt` still reached `Finish`
+at present 617. `--null-gfx` and `PLUCKOMP_AUDIO=0` open no device and give buffers back on the host clock, as before.
+
+`hwopus` decodes with libopus. The cutscene voices are its packets (48 kHz stereo, a decoder per line, 48 to present
+12600): with the decoder forced back to silence the cutscene's level falls from 0.078 to 0.056 RMS, and nothing before
+it changes. The intro movie's sound does not come through `hwopus` (the dumps match with and without it); the
+movie's audio decoder (type 5) is the library's own, and the mix has sound throughout the movie.
+
+Checked with `PLUCKOMP_AUDIO_DUMP` on Windows (WASAPI, 48 kHz stereo device, 480-frame period): a windowed run of
+12 600 presents (the title, its menus, the intro movie, the opening cutscene with A every 90 presents, the first
+level), 421 s of the device's own output, has no underrun, no stall, no run of silence inside sound and no
+sample-to-sample jump that stands out from its surroundings; the samples played kept pace with the host clock
+(480 256 every 10 s) and the device stayed 55-85 ms behind from start to end. Listened to: not yet.

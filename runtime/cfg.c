@@ -13,6 +13,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_TIMER_1MS", "1"},         // main.c: 1 ms system timer resolution
     {"PLUCKOMP_OPERATION_MODE", "docked"},   // ov_system.c: nn::oe::GetOperationMode
     {"PLUCKOMP_ASSUME_FOCUS", "1"},      // ov_system.c: report focus while the window has none
+    {"PLUCKOMP_AUDIO", "1"},             // audio_sdl.c: 0 plays no sound in a windowed run (no device opened)
     // Window and present (gfx_present.c, gfx_window_sdl.c)
     {"PLUCKOMP_FULLSCREEN", "0"}, {"PLUCKOMP_WINDOW_SIZE", "1920x1080"}, {"PLUCKOMP_VK_PRESENT", "mailbox"},
     {"PLUCKOMP_ASPECT", "fit"},

@@ -48,12 +48,13 @@ over in design. The game-specific half (patches, version tables, renderer quirks
 - The OS boundary is the SDK's `nn::*` functions: `fs_host.c`, `romfs.c`, `ov_system.c`, `ov_services.c`,
   `ov_hid.c` and `ov_movie.c` answer them on the host, and the Horizon services behind them are never opened. Audio is
   the exception: Wwise drives `nn::audio` and `nn::codec`, whose SDK clients are thin protocol layers, so their
-  services run in process (`audren.c` with the silent mixer `audio_null.c`, `audout.c`, `hwopus.c`; CMIF domains in
-  `ipc.c`). What is reached and how it is answered: [coverage.md](coverage.md).
+  services run in process (`audren.c` with the silent mixer `audio_null.c`, `audout.c`, `hwopus.c` over libopus; CMIF
+  domains in `ipc.c`). Wwise mixes in software and appends its final mix to `audout:u`, which plays it through SDL3
+  (`audio_sdl.c`) and gives buffers back as the device takes them. What is reached and how it is answered: [coverage.md](coverage.md).
 - File system serves the extracted RomFS directory in place, so the engine's pak loader reads the user's own files.
 - `boot.c` runs the game's `nn::init::Start` with rtld's three callbacks, the second of which runs every module's
   constructors, and ends the checkpoint modes: `--boot` at the first NVN call, `--frames N` at the Nth present.
-- Window, input and audio output through SDL3 (later milestones).
+- Window, input and audio output through SDL3.
 
 ### 4. Graphics (`runtime/`)
 

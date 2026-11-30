@@ -6,8 +6,8 @@
 - MSYS2 UCRT64 Clang and Ninja (`C:\msys64\ucrt64\bin`); generated C uses GNU extensions, so MSVC `cl.exe` is out
 - MSYS2 CLANG64 packages for the Vulkan back end: `mingw-w64-clang-x86_64-vulkan-devel` (headers, loader import
   library), `-sdl3`, `-vulkan-memory-allocator`, `-shaderc` (`glslc`) and `-spirv-tools` (`spirv-val`); and `-libvpx`
-  for the movies (VP9, linked statically from `libvpx.a`), and `-zlib` for the `--shot` PNGs (linked statically from
-  `libz.a`).
+  for the movies (VP9, linked statically from `libvpx.a`), `-opus` for the `hwopus` decoder (linked statically from
+  `libopus.a`), and `-zlib` for the `--shot` PNGs (linked statically from `libz.a`).
   `tools/build_game.py` reads their headers and libraries from `C:\msys64\clang64` (after the compiler's own headers)
   and copies `SDL3.dll` and `libiconv-2.dll` next to the executable. A Vulkan 1.3 driver is needed to run.
 - .NET 10 SDK and the Visual Studio Build Tools (C++), for the NativeAOT shader translator
@@ -65,6 +65,19 @@ the executable.
   frame timing every 60 presents
 - `PLUCKOMP_TRACE=svc,host,ipc,fs,gfx` - log every SVC, host-function call, IPC request, file open, or the first call
   of each NVN proc
+
+## Audio
+
+A windowed run plays the game's sound on the host's default playback device (SDL3; it follows the default when it
+changes). `--null-gfx` runs open no device and stay silent; their pacing is the host clock, as before.
+
+- `PLUCKOMP_AUDIO=0` - no sound in a windowed run either: no audio device is opened and the game paces itself on the
+  host clock, as headless
+- `PLUCKOMP_AUDIO_DUMP=FILE` - write a WAV of the output: in a windowed run the device's final mix as it played
+  (32-bit float at the device's rate and channels, silence where the device ran dry included), headless the game's
+  mix as appended (PCM16, 48 kHz)
+- `PLUCKOMP_TRACE=audio` - every 10 s a line with the samples played, the buffers queued, how far the device is
+  behind the game, and the underruns (device requests the game's queue could not fill) and stalls so far
 
 ## Input
 

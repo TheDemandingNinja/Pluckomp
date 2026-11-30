@@ -96,7 +96,12 @@ Input into the connected controller, audio output, saves; first tester build thr
   frames (8.2 s at 30 fps) after `MenuTitle` and the game reads but ignores presses until it ends. The wait counts
   frames, not time (a slowed process waits as many presents), so a console waits as long; not ours to fix
   (docs/coverage.md, Past the title). `title_a.txt` presses from present 310 and reaches `Finish` at present 617
-- [ ] Audio output, saves across runs
+- [x] Audio output (docs/coverage.md, Audio): Wwise mixes in software and appends its final mix to `audout:u`, which
+  plays it on the host's default output through SDL3 and gives buffers back as the device takes them; `hwopus` decodes
+  with libopus (the cutscene voices). Headless runs stay silent and paced by the host clock; `PLUCKOMP_AUDIO=0` turns
+  output off, `PLUCKOMP_AUDIO_DUMP` writes a WAV of it. A stuck or vanished device neither blocks the game nor speeds
+  it up
+- [ ] Saves across runs
 - [ ] Launcher (docs/architecture.md, Launcher): installs into its own folder, starts the game, and updates it from
   GitHub Releases, rebuilding from the remembered game files and keeping saves; a stylized background
 - [ ] Tester build through the launcher
