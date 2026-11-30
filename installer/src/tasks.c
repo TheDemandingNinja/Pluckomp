@@ -58,8 +58,11 @@ void launcher_log(const char *fmt, ...) {
     va_end(ap);
     if (!g_launcher_log) {
         mkdirs(P("logs"));
-        if (file_exists(P("logs/launcher.log"))) plat_rename(P("logs/launcher.log"), P("logs/launcher.1.log"));
-        g_launcher_log = plat_fopen_shared(P("logs/launcher.log"), "w");
+        // When the old log cannot be moved (another launcher still has it open), append to it instead of truncating
+        // it: it may hold the only record of an update that launcher ran.
+        int kept = file_exists(P("logs/launcher.log")) && plat_rename(P("logs/launcher.log"), P("logs/launcher.1.log"));
+        g_launcher_log = plat_fopen_shared(P("logs/launcher.log"), kept ? "a" : "w");
+        if (kept) log_to(g_launcher_log, "---- launcher.log could not be moved to launcher.1.log: appending");
     }
     log_to(g_launcher_log, line);
 }
@@ -1082,6 +1085,10 @@ void task_wait(void) {
 int relaunch(void) {
     char exe[PATH_CAP];
     path_join(exe, sizeof exe, g_dir, "Pluckomp.exe");
-    const char *args[] = {NULL};
+    // The new launcher waits for us to end (main, --after): while we run, our log is open, so it could not rotate it,
+    // and our exe and DLLs are loaded, so its cleanup could not remove them as *.old.
+    char pid[24];
+    SDL_snprintf(pid, sizeof pid, "%lu", plat_pid());
+    const char *args[] = {"--after", pid, NULL};
     return plat_spawn_detached(exe, args, g_dir, 0, NULL);
 }

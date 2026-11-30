@@ -100,6 +100,8 @@ int plat_http_get(const char *url, const char *accept, HttpSink sink, void *ctx,
 // Starts a program outside our job (it outlives the launcher). wait: block and return its exit code.
 int plat_spawn_detached(const char *exe, const char *const *args, const char *cwd, int wait, long long *exit_code);
 void plat_open_folder(const char *path);
+unsigned long plat_pid(void);
+int plat_wait_pid(unsigned long pid, unsigned ms);           // 0 once that process has ended (or is not there)
 #include <stdio.h>
 FILE *plat_fopen_shared(const char *path, const char *mode);   // others may read and rename it meanwhile
 

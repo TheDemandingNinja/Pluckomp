@@ -134,4 +134,7 @@ Input into the connected controller, audio output, saves; first tester build thr
   the shader cache (703 entries) and the `level_skip.txt` save were kept, and `load_save.txt` on a copy of the
   profile continues it (`Finish` at 571, present 3600 passed). The update session's `logs/launcher.log` was lost: the
   old launcher still had it open when it started the new one, whose rename to `launcher.1.log` failed, so it truncated
-  the file. For the same reason the new launcher's cleanup left `Pluckomp.old.exe` and `SDL3.old.dll` in place
+  the file. For the same reason the new launcher's cleanup left `Pluckomp.old.exe` and `SDL3.old.dll` in place.
+  Since then `relaunch` passes `--after <pid>` and the new launcher waits for the old one to end (checked with two
+  launchers: the log rotates and `Pluckomp.old.exe` is removed); a log it still cannot move is appended to. Updates
+  run by launchers up to 0.1.2 keep the old behaviour

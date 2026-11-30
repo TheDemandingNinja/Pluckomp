@@ -208,6 +208,16 @@ void plat_open_folder(const char *path) {
     SDL_free(w);
 }
 
+unsigned long plat_pid(void) { return GetCurrentProcessId(); }
+
+int plat_wait_pid(unsigned long pid, unsigned ms) {
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) return 0;   // already gone
+    DWORD r = WaitForSingleObject(h, ms);
+    CloseHandle(h);
+    return r == WAIT_OBJECT_0 ? 0 : -1;
+}
+
 FILE *plat_fopen_shared(const char *path, const char *mode) {
     wchar_t *w = wide(path), *m = wide(mode);
     FILE *f = _wfsopen(w, m, _SH_DENYNO);

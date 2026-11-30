@@ -6,6 +6,7 @@
 //   Pluckomp.exe --headless --do TASK              no window; the exit code says how it went (log: logs/)
 //   ... -- ARGS                                    with play: extra arguments for pluckomp.exe
 //   --shot FILE.bmp [--shot-after MS]              save the window once to a BMP (for docs and checks)
+//   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
 
 #include <math.h>
@@ -326,6 +327,7 @@ static TaskKind parse_task(const char *s) {
 
 int main(int argc, char **argv) {
     int headless = 0;
+    unsigned long after = 0;
     TaskKind first = TASK_NONE;
     for (int i = 1, n = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--")) {
@@ -336,7 +338,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--do") && i + 1 < argc) first = parse_task(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) g_shot = argv[++i];
         else if (!strcmp(argv[i], "--shot-after") && i + 1 < argc) g_shot_at = (Uint64)atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--after") && i + 1 < argc) after = strtoul(argv[++i], NULL, 10);
     }
+    // Started by relaunch: let the launcher that started us end first, so its log and files are free.
+    int after_rc = after ? plat_wait_pid(after, 15000) : 0;
     plat_init();
     const char *base = SDL_GetBasePath();
     str_copy(g_dir, sizeof g_dir, base ? base : ".");
@@ -344,6 +349,7 @@ int main(int argc, char **argv) {
     while (n > 1 && (g_dir[n - 1] == '\\' || g_dir[n - 1] == '/')) g_dir[--n] = 0;
     path_join(g_settings_path, sizeof g_settings_path, g_dir, "launcher.toml");
     tasks_startup();
+    if (after_rc) launcher_log("the launcher that started this one (process %lu) is still running", after);
     settings_load(&g_settings, g_settings_path);
     if (!file_exists(g_settings_path)) settings_save(&g_settings, g_settings_path);
     if (g_status.restart && !headless) {   // a journal replaced the launcher: the new one takes over

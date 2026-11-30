@@ -185,6 +185,9 @@ For each install the launcher writes `work/extract.toml` from it for `tools/extr
   no window and exits 0 on success (logs in `logs/launcher.log` and `logs/task.log`). After `--`, extra arguments go
   to `pluckomp.exe` on play (`Pluckomp.exe --headless --do play -- --frames 400 --shot title.png`).
 - `--shot FILE.bmp` (with `--shot-after MS`) - save the window once, for docs.
+- `--after PID` - wait up to 15 s for that process to end before starting. A launcher that replaced itself starts the
+  new one with its own PID, so the new one can rotate `logs/launcher.log` and remove the old exe and DLLs. If the log
+  still cannot be moved, the new launcher appends to it instead of truncating it.
 - `PLUCKOMP_LAUNCHER_KILL=POINT` - debug: end the launcher at once at that point, as a kill would. `step:<name>` at the
   start of a step (`check`, `toolchain`, `exefs`, `extract`, `generate`, `compile`, `translator`, `install`,
   `commit`, `update-check`, `download`, `unpack`), `journal:<n>` after the nth move of the commit. The build tools
