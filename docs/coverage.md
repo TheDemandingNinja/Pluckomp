@@ -65,7 +65,7 @@ than this list (the rest of TotK Recomp's set); an SVC it does not know stops wi
 
 | Service | Reached through | Served by | Commands seen (600 frames) |
 |---|---|---|---|
-| `audren:u` | `nn::audio` (Wwise `CAkLEngine::InitPlatformContext`, `CAkSink`) | `audren.c` (TotK Recomp), silent mixer `audio_null.c`: the renderer (32 kHz, 64 voices, one device sink) never starts a voice | manager 0, 1, 4; `IAudioRenderer` 4 (RequestUpdate, 540), 5, 7; `IAudioDevice` 5, 10, 12 |
+| `audren:u` | `nn::audio` (Wwise `CAkLEngine::InitPlatformContext`, `CAkSink`) | `audren.c` and its mixer `audio_mixer.c` (TotK Recomp): UE4's audio mixer (32 kHz, 64 voices, one device sink) plays the movie sound on it, mixed to a second SDL3 stream on the output device; headless, voices are consumed silently in real time | manager 0, 1, 4; `IAudioRenderer` 4 (RequestUpdate, 540), 5, 7; `IAudioDevice` 5, 10, 12 |
 | `audout:u` | `nn::audio::OpenDefaultAudioOut` (Wwise `CAkSink::Init`) | `audout.c`: Wwise's final mix (PCM16, 48 kHz stereo, 1024 frames a buffer) to the host's default output through SDL3 (`audio_sdl.c`), buffers given back as the device takes them; headless, given back in real time without output | manager 1; `IAudioOut` 0, 1, 2, 7 (append, 938), 8 (released, 4993) |
 | `hwopus` | `nn::codec::HardwareOpusDecoder` (Wwise `CAkOpusDecodingMgr::Init`) | `hwopus.c`: libopus, one decoder per session; the SDK client converts the session to a CMIF domain (`ipc.c`) | manager 1 (GetWorkBufferSize, 10); no decoder opened yet. Past the title: manager 0, `IHardwareOpusDecoder` 8 (DecodeInterleaved, auto-select buffers), 48 kHz stereo, 48 decoders to present 12600 |
 
@@ -192,8 +192,16 @@ pc main+0x585fc10` on leaving the title).
 
 Wwise mixes in software. A title run logged with `PLUCKOMP_TRACE=audio` settles where the mix goes: every buffer Wwise
 appends to `audout:u` (`CAkSink`) holds PCM16 at 48 kHz stereo, 1024 frames, with sample peaks up to about 0.09 of
-full scale; the `audren:u` renderer it opens (32 kHz, 64 voices, 3 effects, one device sink `MainAudioOut`) never
-starts a voice. So `audout.c` plays what is appended and the renderer stays on the silent mixer.
+full scale. The `audren:u` renderer (32 kHz, 160-sample frames, 64 voices, 3 effects, one device sink `MainAudioOut`)
+belongs to UE4's own audio mixer (`SwitchAudioMixer.cpp` in main), not to Wwise. It starts no voice on the title
+screen, which earlier notes here took for all of the game; from the intro movie on it plays one voice (PCM16 stereo,
+`sample_format` 2): the movie's soundtrack, stereo Vorbis in the `MOV_*.webm` files, which the SDK movie library's own
+type 5 decoder turns into PCM. `audio_mixer.c` (TotK Recomp's mixer) mixes the renderer's voices into its device sink.
+In a windowed run that mix plays as a float stream at the renderer's rate on the same device as `audout.c`'s streams
+(`audio_sdl.c` opens one logical device, binds every stream to it and SDL mixes and resamples them), and the device's
+clock paces the render thread: a frame is rendered once the device has taken the queue below max(20 ms, two device
+periods). Without a device the renderer gets no mixer state and its voices are consumed silently on its own timer,
+as before.
 
 In a windowed run `audout.c` queues each buffer to an SDL3 stream on the default playback device (`audio_sdl.c`) and
 gives it back once the device has taken all of it; Wwise keeps 3-4 buffers queued, 55-85 ms ahead of the device.
@@ -201,17 +209,27 @@ Buffers never go back faster than 1.002 times real time, and a device that takes
 hands the clock back to the host until it plays again. Driven by hand (a device paused 10 s out of every 30, and one
 that drops its queue every 2 s) the game kept 99.5% and 100.1% of real time, and `title_a.txt` still reached `Finish`
 at present 617. `--null-gfx` and `PLUCKOMP_AUDIO=0` open no device and give buffers back on the host clock, as before.
+Pausing an audio out (`StopAudioOut`) unbinds its stream alone, so the renderer's stream plays on.
 
 `hwopus` decodes with libopus. The cutscene voices are its packets (48 kHz stereo, a decoder per line, 48 to present
 12600): with the decoder forced back to silence the cutscene's level falls from 0.078 to 0.056 RMS, and nothing before
 it changes. The intro movie's sound does not come through `hwopus` (the dumps match with and without it); the
-movie's audio decoder (type 5) is the library's own, and the mix has sound throughout the movie.
+movie's audio decoder (type 5) is the library's own, and its PCM reaches the renderer, not `audout:u`. Before
+`audio_mixer.c` the movie's music was missing: during the movie a dump held only Wwise's sounds, mono and gated.
 
 Checked with `PLUCKOMP_AUDIO_DUMP` on Windows (WASAPI, 48 kHz stereo device, 480-frame period): a windowed run of
 12 600 presents (the title, its menus, the intro movie, the opening cutscene with A every 90 presents, the first
 level), 421 s of the device's own output, has no underrun, no stall, no run of silence inside sound and no
 sample-to-sample jump that stands out from its surroundings; the samples played kept pace with the host clock
 (480 256 every 10 s) and the device stayed 55-85 ms behind from start to end. Listened to: not yet.
+
+The renderer's mix, checked with `PLUCKOMP_AUDIO_DUMP` on the same device: a windowed run of 2000 presents (A every 60
+presents from 100 to 825, then every 90 from 1000) plays the intro movie from present 647. Its first nonzero frame
+comes 25.5 s after the renderer opens, as the movie starts, and from there the dump is stereo (L-R difference
+0.006-0.03 RMS over 2 s windows, against 0.001 or less in the Wwise-only stretch after it) and follows the renderer's
+own level (0.014, 0.015, 0.019, 0.013 RMS over 5 s). Neither stream underran or stalled, the renderer's queue stayed
+at 15 ms and nothing was skipped or dropped. With the renderer playing, `title_a.txt` still reaches `Finish` at present
+617 and `level_skip.txt` commits slot A (commit 6) in a windowed run. Listened to: not yet.
 
 ## Saves, v2.0.0
 

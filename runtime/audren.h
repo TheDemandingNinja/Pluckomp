@@ -2,8 +2,8 @@
 // MacNativeGames games/totk/runtime/audio_renderer.h and audio_mixer.h @ b75be8c (MIT, Copyright (c)
 // 2026 MacNativeGames contributors). Wire layouts follow the public libnx audren.h description.
 // audren:u, the audio renderer service: RequestUpdate wire formats, the server-side
-// renderer state, and the mixer interface (audio_null.c: a silent mixer; TotK Recomp's audio_mixer.c with its SDL3 output
-// is not ported yet).
+// renderer state, and the mixer interface (audio_mixer.c, TotK Recomp's mixer playing through audio_sdl.c; silent
+// without an output device).
 #pragma once
 #include <stdint.h>
 
@@ -172,7 +172,7 @@ typedef struct AudioRenderer {
 void audren_manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs);
 long audren_renderers_live(void);      // renderers whose render tick runs
 
-// Mixer interface (audio_null.c). Every call but open/close/set_running runs with r->lock held.
+// Mixer interface (audio_mixer.c). Every call but open/close/set_running runs with r->lock held.
 void audio_mixer_open(AudioRenderer *r);
 void audio_mixer_set_running(AudioRenderer *r, int running);
 void audio_mixer_close(AudioRenderer *r);

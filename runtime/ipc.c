@@ -25,8 +25,8 @@ enum { T_CLOSE = 2, T_REQUEST = 4, T_CONTROL = 5, T_REQUEST_CTX = 6, T_CONTROL_C
        T_TIPC_BASE = 16 };
 
 // Services sm: hands out. Anything else is a named fatal.
-// Pikmin 4 reaches these through nn::audio and nn::codec, whose SDK clients speak IPC: audren:u (audren.c, with the
-// silent mixer of audio_null.c for now), audout:u (audout.c) and hwopus (hwopus.c, silent decode).
+// Pikmin 4 reaches these through nn::audio and nn::codec, whose SDK clients speak IPC: audren:u (audren.c, mixed by
+// audio_mixer.c), audout:u (audout.c) and hwopus (hwopus.c).
 static const struct { const char *name; IpcHandler handler; } services[] = {
     {"audren:u", audren_manager_handler},
     {"audout:u", audout_manager_handler},

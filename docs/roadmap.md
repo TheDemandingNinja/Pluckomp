@@ -101,6 +101,9 @@ Input into the connected controller, audio output, saves; first tester build thr
   with libopus (the cutscene voices). Headless runs stay silent and paced by the host clock; `PLUCKOMP_AUDIO=0` turns
   output off, `PLUCKOMP_AUDIO_DUMP` writes a WAV of it. A stuck or vanished device neither blocks the game nor speeds
   it up
+- [x] Movie sound (docs/coverage.md, Audio): UE4's own audio mixer plays the intro movie's music through `audren:u`,
+  which had the silent mixer; `audio_mixer.c` (TotK Recomp's mixer) now mixes its voices and plays them on a second
+  SDL3 stream next to Wwise's, paced by the device. Headless runs stay silent and unchanged
 - [x] Saves across runs (docs/coverage.md, Saves): a story saved in one run continues in the next, headless and
   windowed; `load_save.txt` continues the save `level_skip.txt` makes and is in the prologue level by present 3600. A
   process killed in the middle of a save commit loses at most that commit (`PLUCKOMP_SAVE_KILL`, every step checked)

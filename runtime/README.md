@@ -13,6 +13,7 @@ Most of it comes from TotK Recomp (MIT, see THIRD_PARTY_NOTICES.md), without its
 - `ov_system.c`, `ov_services.c`, `ov_hid.c`, `ov_movie.c`: the other `nn::*` overrides
   ([docs/coverage.md](../docs/coverage.md))
 - `nvn_*.c`, `nvn*.h`, `gfx.h`, `gfx_null.c`: the NVN front end and the null graphics back end
-- `audren.c`, `audren.h`, `audio_null.c`, `audout.c`, `hwopus.c`: `audren:u`, `audout:u` and `hwopus`, served in
-  process (`ipc.c` holds the service table and CMIF domains)
+- `audren.c`, `audren.h`, `audio_mixer.c` (with `audio_effects.c`, `audio_reverb.c`), `audout.c`, `hwopus.c`:
+  `audren:u`, `audout:u` and `hwopus`, served in process (`ipc.c` holds the service table and CMIF domains);
+  `audio_sdl.c`: the SDL3 output both play through
 - `cfg.c`: `PLUCKOMP_*` settings; `platform/`: Windows and Linux OS calls

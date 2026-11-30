@@ -5,7 +5,8 @@
 // audren:u. The SDK's nn::audio client builds RequestUpdate input unchanged; this
 // service validates every section against the header, keeps server-side voice state, advances it in real time (one
 // frame of sample_count / sample_rate seconds per render tick, signalling the renderer's event) and writes the output
-// status the client expects. The mixer behind it is audio_null.c, which consumes the voices silently.
+// status the client expects. The mixer behind it is audio_mixer.c: in a windowed run it mixes the voices to the host's
+// output, without a device it consumes them silently.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -359,7 +360,7 @@ static void render_thread(void *p) {
     // reads stale samples and the frame clicks at its seams. Device-paced frames stay at least 4/5 of a frame
     // apart, which still refills a period well before the device drains it. Linux only: on Windows SDL pulls
     // 480-sample periods, and a sink dump (TOTK_AUDIO_DUMP) of the bursts there showed no more seam spikes than
-    // chance, so a wait on this thread buys nothing. (TotK Recomp's comment; the silent mixer never paces.)
+    // chance, so a wait on this thread buys nothing. (TotK Recomp's comment.)
 #ifdef __linux__
     const uint64_t gap_ns = frame_ns * 4 / 5;
 #else
