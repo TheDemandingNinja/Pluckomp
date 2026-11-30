@@ -29,3 +29,6 @@ void input_frame(uint64_t n);
 // gfx_window_sdl.c, on the window thread: after SDL video is up (opens the gamepad subsystem), and every event.
 void input_sdl_init(void);
 void input_sdl_event(const union SDL_Event *e);
+// menu.c, window thread: lets go of every key and gamepad button and stick (as losing the focus); resync 1 then reads
+// the gamepad's state again (as regaining it).
+void input_release(int resync);

@@ -1,0 +1,15 @@
+// The F1 menu (runtime/menu.c): a panel over the game picture with Resume and Quit game. The window thread hands it
+// SDL events first; the present paints it into each swapchain image while it is open.
+#pragma once
+#include <stdint.h>
+
+union SDL_Event;
+
+// gfx_window_sdl.c, window thread: 1 when the menu took the event (F1, and while open the keys and gamepad buttons
+// and axes), which then does not reach input.c.
+int menu_sdl_event(const union SDL_Event *e);
+
+// gfx_present.c: the panel's size in pixels for an sw x sh swapchain image; 0 when the menu is closed or does not fit.
+int menu_layout(int sw, int sh, int *w, int *h);
+// Paints the w x h panel menu_layout gave into dst (w * h pixels of 4 bytes, BGRA when bgra, else RGBA).
+void menu_paint(uint8_t *dst, int w, int h, int bgra);

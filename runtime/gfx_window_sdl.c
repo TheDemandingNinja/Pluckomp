@@ -2,7 +2,7 @@
 // The SDL3 back end of the window (gfx_wsys.h), for hosts without Win32: the window on a thread of its own that also
 // runs SDL's event loop, F11 fullscreen (borderless, the desktop's mode), the settings PLUCKOMP_WINDOW_SIZE and
 // PLUCKOMP_FULLSCREEN, the display's refresh rate, focus, the Vulkan surface. The swapchain and the present are
-// gfx_present.c's. Every event goes to input.c first (gamepad and keyboard).
+// gfx_present.c's. Every event goes to the F1 menu (menu.c) and then input.c (gamepad and keyboard) first.
 //
 // SDL wants its video calls on the thread that initialised video, so this thread does them all: the others hand it
 // work through run_on_window (a user event and a wait) or post a user event. Video is initialised before the window
@@ -22,6 +22,7 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "input.h"
+#include "menu.h"
 #include "vk.h"
 #include "platform/platform.h"
 
@@ -115,7 +116,7 @@ static void handle(const SDL_Event *e) {
         return;
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
-    input_sdl_event(e);
+    if (!menu_sdl_event(e)) input_sdl_event(e);   // the F1 menu first: while open it takes the keys and buttons
     if (!g_win) return;
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:

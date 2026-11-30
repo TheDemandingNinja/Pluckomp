@@ -22,6 +22,7 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
+#include "menu.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "vk.h"
@@ -137,6 +138,11 @@ static VmaAllocation g_cap_alloc;
 static uint8_t *g_cap_ptr;
 static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
+// The F1 menu's panel (menu.c), painted on the CPU: a staging buffer per frame slot, free once its fence is waited.
+static VkBuffer g_menu_buf[FRAMES];
+static VmaAllocation g_menu_alloc[FRAMES];
+static uint8_t *g_menu_ptr[FRAMES];
+static VkDeviceSize g_menu_size[FRAMES];
 // vk_present_blit submitted the blit of swapchain image g_flip_idx (g_flip_n 1) and left its present waiting;
 // vk_present_flip presents it.
 static int g_flip_n;
@@ -357,6 +363,50 @@ static void sync_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
     vkCmdPipelineBarrier2(cb, &d);
 }
 
+static void free_menu_buffers(void) {
+    VkCtx *c = vk_ctx();
+    for (int i = 0; i < FRAMES; i++) {
+        if (g_menu_buf[i] && c) vmaDestroyBuffer(c->vma, g_menu_buf[i], g_menu_alloc[i]);
+        g_menu_buf[i] = VK_NULL_HANDLE;
+        g_menu_ptr[i] = NULL;
+        g_menu_size[i] = 0;
+    }
+}
+
+static int ensure_menu_buffer(unsigned slot, VkDeviceSize need) {
+    if (g_menu_buf[slot] && g_menu_size[slot] >= need) return 1;
+    VkCtx *c = vk_ctx();
+    if (g_menu_buf[slot]) vmaDestroyBuffer(c->vma, g_menu_buf[slot], g_menu_alloc[slot]);
+    g_menu_buf[slot] = VK_NULL_HANDLE;
+    g_menu_ptr[slot] = NULL;
+    g_menu_size[slot] = 0;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    VmaAllocationInfo info;
+    if (vmaCreateBuffer(c->vma, &bi, &ai, &g_menu_buf[slot], &g_menu_alloc[slot], &info) != VK_SUCCESS) {
+        g_menu_buf[slot] = VK_NULL_HANDLE;
+        return 0;
+    }
+    g_menu_ptr[slot] = info.pMappedData;
+    g_menu_size[slot] = need;
+    return g_menu_ptr[slot] != NULL;
+}
+
+// The F1 menu's panel over the middle of swapchain image dst, after the game picture (TRANSFER_DST layout).
+static void draw_menu(VkCommandBuffer cb, VkImage dst, unsigned slot) {
+    int mw, mh, sw = (int)g_sc_ext.width, sh = (int)g_sc_ext.height;
+    if (!menu_layout(sw, sh, &mw, &mh) || !ensure_menu_buffer(slot, (VkDeviceSize)mw * mh * 4)) return;
+    menu_paint(g_menu_ptr[slot], mw, mh, g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB);
+    vmaFlushAllocation(vk_ctx()->vma, g_menu_alloc[slot], 0, VK_WHOLE_SIZE);
+    sync_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                 VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy bc = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                            .imageOffset = {(sw - mw) / 2, (sh - mh) / 2, 0}, .imageExtent = {(uint32_t)mw, (uint32_t)mh, 1}};
+    vkCmdCopyBufferToImage(cb, g_menu_buf[slot], dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
+}
+
 static int ensure_capture_buffer(void) {
     VkCtx *c = vk_ctx();
     VkDeviceSize need = (VkDeviceSize)g_sc_ext.width * g_sc_ext.height * 4;
@@ -493,6 +543,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         sync_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
     (void)fmt;
+    draw_menu(cb, dst, slot);
     // last: the image's layout, and the stage and access of its last write, as each step leaves it
     VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     VkPipelineStageFlags2 last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
@@ -581,6 +632,7 @@ void gfx_window_release_vk(void) {
         vk_queue_unlock();
         g_flip_n = 0;   // its blit is done (device idle); the swapchain goes away unpresented
         free_capture();
+        free_menu_buffers();
         for (int i = 0; i < FRAMES; i++) {
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_fence[i], NULL);

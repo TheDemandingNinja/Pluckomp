@@ -193,14 +193,19 @@ void input_sdl_event(const SDL_Event *e) {
         keys_publish();
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:   // the key-ups and button releases go elsewhere
-        memset(key_down, 0, sizeof key_down);
-        keys_publish();
-        pad_clear();
+        input_release(0);
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
         pad_resync();
         break;
     }
+}
+
+void input_release(int resync) {
+    memset(key_down, 0, sizeof key_down);
+    keys_publish();
+    if (resync) pad_resync();
+    else pad_clear();
 }
 
 // ---- the input script
