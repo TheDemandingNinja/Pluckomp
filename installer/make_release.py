@@ -130,8 +130,10 @@ def main() -> None:
 
     assets = {p.name: {"sha256": sha256(p), "size": p.stat().st_size} for p in (zip_path, tc_zip)}
     manifest = {"version": version, "toolchain": tc_id, "assets": assets}
-    (out / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    (out / "SHA256SUMS").write_text("".join(f"{v['sha256']}  {k}\n" for k, v in assets.items()), encoding="utf-8")
+    # LF on every host, so `sha256sum -c SHA256SUMS` works on the file as downloaded.
+    (out / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out / "SHA256SUMS").write_text("".join(f"{v['sha256']}  {k}\n" for k, v in assets.items()), encoding="utf-8",
+                                    newline="\n")
     for k, v in assets.items():
         print(f"{k}: {v['size'] / 2**20:.1f} MiB, sha256 {v['sha256']}")
     print(f"release {version} -> {out}")
