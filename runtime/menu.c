@@ -13,6 +13,9 @@
 // Mouse: hovering an item selects it; a left click picks it, or on a row steps its value (on "<" back, elsewhere
 // forward); a right click on a row steps back; a click on a tab opens it.
 //
+// The FPS overlay (PLUCKOMP_FPS_OVERLAY, a row of the Game tab) is drawn by the same code: a small panel in the window's
+// top left corner with the game's presents per second and the mean frame time, open menu or not.
+//
 // Threads: the window thread owns the state (menu_sdl_event); the present reads it from atomics and paints the panel
 // on the CPU (menu_paint) with a 5x7 font of our own, scaled by whole pixels with the window's height. gfx_present.c
 // copies it into the swapchain image after the game picture. Values are read from cfg on each paint.
@@ -28,6 +31,7 @@
 #include "host.h"
 #include "input.h"
 #include "menu.h"
+#include "platform/platform.h"
 
 // ---- the main screen
 enum { ITEM_RESUME, ITEM_SETTINGS, ITEM_QUIT, ITEM_COUNT };
@@ -50,6 +54,7 @@ static const Choice fps_choices[] = {
 };
 static const Choice mode_choices[] = {{"docked", "DOCKED"}, {"handheld", "HANDHELD"}};
 static const Choice focus_choices[] = {{"1", "ON"}, {"0", "OFF"}};
+static const Choice overlay_choices[] = {{"0", "OFF"}, {"1", "ON"}};
 #define N(a) (int)(sizeof a / sizeof *a)
 
 static const Row game_rows[] = {
@@ -61,6 +66,9 @@ static const Row game_rows[] = {
     {"PLUCKOMP_ASSUME_FOCUS", "RUN IN BACKGROUND", focus_choices, N(focus_choices),
      "On: the game keeps running when the window is in the background. Off pauses it, and a load paused that way "
      "may never finish. Applies at the next focus change.", 0},
+    {"PLUCKOMP_FPS_OVERLAY", "FPS OVERLAY", overlay_choices, N(overlay_choices),
+     "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Applies at "
+     "once.", 0},
 };
 
 typedef struct { const char *name; const Row *rows; int n; } Tab;
@@ -480,6 +488,53 @@ void menu_test_frame(uint64_t n) {
         snprintf(path, sizeof path, "%s%smenu-test-%s.png", dir ? dir : "", dir ? "/" : "", name);
         gfx_present_shot(path);
     }
+}
+
+// ---- the FPS overlay
+#define FPS_WINDOW_NS 500000000ull     // the overlay's numbers: means over this long
+static volatile int32_t g_fps_x10 = -1, g_ms_x100;   // -1: no full window measured yet
+
+void menu_fps_frame(void) {
+    static uint64_t t0, frames;
+    uint64_t now = plat_now_ns();
+    if (!t0) { t0 = now; return; }
+    frames++;
+    uint64_t dt = now - t0;
+    if (dt < FPS_WINDOW_NS) return;
+    st(&g_ms_x100, (int)(dt / 10000ull / frames));
+    st(&g_fps_x10, (int)(frames * 10000000000ull / dt));
+    t0 = now;
+    frames = 0;
+}
+
+static int fps_scale;   // the present thread: the scale menu_fps_layout chose
+static void fps_text(char *buf, size_t cap) {
+    int f = ld(&g_fps_x10), m = ld(&g_ms_x100);
+    if (f < 0) snprintf(buf, cap, "-- FPS");
+    else snprintf(buf, cap, "%d.%d FPS %d.%d MS", f / 10, f % 10, m / 100, m % 100 / 10);
+}
+#define FPS_PAD 3
+#define FPS_W (FPS_PAD * 2 + 18 * ADV - 1)   // room for "999.9 FPS 999.9 MS", left aligned
+#define FPS_H (FPS_PAD * 2 + 7)
+
+int menu_fps_layout(int sw, int sh, int *x, int *y, int *w, int *h) {
+    if (!cfg_bool("PLUCKOMP_FPS_OVERLAY")) return 0;
+    int s = sh / REF_H;
+    if (s < 1) s = 1;
+    if ((FPS_W + 4) * s > sw || (FPS_H + 4) * s > sh) return 0;
+    fps_scale = s;
+    *x = *y = 4 * s;
+    *w = FPS_W * s;
+    *h = FPS_H * s;
+    return 1;
+}
+
+void menu_fps_paint(uint8_t *dst, int w, int h, int bgra) {
+    Canvas cv = {dst, w, h, fps_scale, bgra, FPS_W};
+    char buf[32];
+    fps_text(buf, sizeof buf);
+    fill(&cv, 0, 0, FPS_W, FPS_H, C_BG);
+    text_at(&cv, FPS_PAD, FPS_PAD, buf, C_TITLE);
 }
 
 // ---- painting

@@ -28,6 +28,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_FULLSCREEN", "0"}, {"PLUCKOMP_WINDOW_SIZE", "1920x1080"}, {"PLUCKOMP_VK_PRESENT", "mailbox"},
     {"PLUCKOMP_ASPECT", "fit"},
     {"PLUCKOMP_FPS_LIMIT", "30"},        // frame_rate.c: 30 is the game's own fixed 30 fps
+    {"PLUCKOMP_FPS_OVERLAY", "0"},       // menu.c: the frame rate in the window's top left corner
     // Vulkan device and memory (vk_device.c, vk_caps.c, vk_memory.c)
     {"PLUCKOMP_VK_VALIDATION", "0"}, {"PLUCKOMP_VK_SUBGROUP_PIN", "1"}, {"PLUCKOMP_MEMORY", "auto"},
     {"PLUCKOMP_VMA_BLOCK_MIB", "64"}, {"PLUCKOMP_TEX_BLOCK_MIB", "64"}, {"PLUCKOMP_FIX_ZERO", "1"},

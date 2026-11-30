@@ -15,3 +15,11 @@ int menu_layout(int sw, int sh, int *w, int *h);
 void menu_paint(uint8_t *dst, int w, int h, int bgra);
 // boot.c rt_frame_presented: the PLUCKOMP_MENU_TEST hook (opens the menu's pages and saves each as a PNG).
 void menu_test_frame(uint64_t n);
+
+// boot.c rt_frame_presented: counts the game's presents for the FPS overlay.
+void menu_fps_frame(void);
+// gfx_present.c: where the FPS overlay goes in an sw x sh swapchain image (x, y, w, h in pixels); 0 when it is off or
+// does not fit.
+int menu_fps_layout(int sw, int sh, int *x, int *y, int *w, int *h);
+// Paints the w x h overlay menu_fps_layout gave into dst, as menu_paint does.
+void menu_fps_paint(uint8_t *dst, int w, int h, int bgra);

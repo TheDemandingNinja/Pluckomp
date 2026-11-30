@@ -119,6 +119,7 @@ and the menu shows such a value in yellow. The Game tab:
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | at once |
 | Console mode | `PLUCKOMP_OPERATION_MODE` | `docked`, `handheld` | next start |
 | Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1`, `0` | next focus change |
+| FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | at once |
 
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the
