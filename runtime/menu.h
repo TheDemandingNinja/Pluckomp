@@ -1,5 +1,5 @@
-// The F1 menu (runtime/menu.c): a panel over the game picture with Resume and Quit game. The window thread hands it
-// SDL events first; the present paints it into each swapchain image while it is open.
+// The F1 menu (runtime/menu.c): a panel over the game picture with Resume, Settings and Quit game. The window thread
+// hands it SDL events first; the present paints it into each swapchain image while it is open.
 #pragma once
 #include <stdint.h>
 
@@ -13,3 +13,5 @@ int menu_sdl_event(const union SDL_Event *e);
 int menu_layout(int sw, int sh, int *w, int *h);
 // Paints the w x h panel menu_layout gave into dst (w * h pixels of 4 bytes, BGRA when bgra, else RGBA).
 void menu_paint(uint8_t *dst, int w, int h, int bgra);
+// boot.c rt_frame_presented: the PLUCKOMP_MENU_TEST hook (opens the menu's pages and saves each as a PNG).
+void menu_test_frame(uint64_t n);

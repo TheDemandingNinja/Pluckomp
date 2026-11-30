@@ -596,6 +596,7 @@ int main(int argc, char **argv) {
         }
     }
     log_open(!mode || !strcmp(mode, "--boot") || !strcmp(mode, "--frames"));
+    cfg_load(cfg.profile);
     if (script) input_script_load(script);
     if (!mode) {
         rt_boot();

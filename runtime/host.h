@@ -295,6 +295,10 @@ void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoin
 void rt_boot(void);                                        // boot.c
 uint64_t rt_presents(void);                                // boot.c: the game's presents so far, either back end
 void game_state_install(void);                             // game_state.c: the boot sequence log; after hostfn_seal
+// ---- frame rate (frame_rate.c)
+void frame_rate_install(void);                             // after hostfn_seal: finds the engine for the frame limit
+double frame_limit_hz(void);                               // PLUCKOMP_FPS_LIMIT in Hz; 0 for the game's own 30 fps
+void frame_rate_present(void);                             // each present: the engine's fixed rate follows the limit
 // Modes of pluckomp.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.

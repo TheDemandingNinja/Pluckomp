@@ -1,9 +1,16 @@
-// Settings: PLUCKOMP_* environment variables. The interface of TotK Recomp runtime/cfg.h (MIT), without its ini file
-// and in-game menu: what the copied runtime files call.
+// Settings: PLUCKOMP_* environment variables, then <profile>/settings.ini, which the F1 menu writes. The interface of
+// TotK Recomp runtime/cfg.h (MIT): what the copied runtime files call.
 #pragma once
 
-// getenv for a setting; NULL when unset or empty. Safe from any thread.
+// A setting's value: the environment's, else settings.ini's; NULL when unset or empty. Safe from any thread.
 const char *cfg_get(const char *name);
+// main.c, once the profile is known: reads <profile>/settings.ini, where cfg_set writes.
+void cfg_load(const char *profile);
+// Sets name (PLUCKOMP_NAME, NAME or name) in settings.ini and rewrites the file; "" or NULL removes it, so the default
+// applies again. An environment variable of the same name still wins. 1 when kept and written.
+int cfg_set(const char *name, const char *value);
+// 1 when the environment sets name, so cfg_set does not change what the game sees.
+int cfg_from_env(const char *name);
 // Logs the PLUCKOMP_* variables the environment sets. Called once at start.
 void cfg_init(void);
 // The setting's value: the environment's, else the default in cfg.c's table ("" for a key without a row).

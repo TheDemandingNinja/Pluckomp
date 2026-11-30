@@ -647,9 +647,11 @@ NVN_API(nvnWindowSetCrop) {
 
 // ---------- Present pacing
 // The display runs at a fixed 60 Hz (the nn::vi vsync thread, ov_services.c), so one game frame lasts `interval` ticks,
-// as on the Switch.
+// as on the Switch. A frame limit above 30 (frame_rate.c) replaces the interval: one frame lasts 1 / limit.
 #define VSYNC_HZ 60ull
 static uint64_t present_period(const win_t *o) {
+    double hz = frame_limit_hz();
+    if (hz > 0) return (uint64_t)(1e9 / hz);
     return (o->interval > 0 ? (uint64_t)o->interval : 1ull) * 1000000000ull / VSYNC_HZ;
 }
 
@@ -706,6 +708,7 @@ NVN_API(nvnQueuePresentTexture) {
     if (o->magic != NVN_WIN_MAGIC || idx < 0 || idx >= o->ntex || idx >= 4 || !o->tex[idx])
         rt_fatal("nvn: QueuePresentTexture of image %d on window %p", idx, (void *)o);
     o->presents++;
+    frame_rate_present();
     const tex_t *t = (const tex_t *)o->tex[idx];
     uint64_t period = present_period(o), now = kern_now_ns();
     uint64_t slot = now + pace(&o->pace, now, period);

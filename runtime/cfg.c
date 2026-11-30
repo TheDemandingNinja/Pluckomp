@@ -1,11 +1,21 @@
-// Settings from PLUCKOMP_* environment variables (cfg.h). Defaults from TotK Recomp runtime/cfg.c's metas table @ afae80c (MIT).
+// Settings from PLUCKOMP_* environment variables and <profile>/settings.ini (cfg.h). Defaults from TotK Recomp
+// runtime/cfg.c's metas table @ afae80c (MIT).
+//
+// settings.ini holds one `name = value` per line (the PLUCKOMP_ prefix optional, any case; # starts a comment). The
+// F1 menu's Settings screen writes it through cfg_set, which rewrites the whole file. An environment variable wins
+// over the file. Values read before main.c calls cfg_load (memory.c, the timer) see the environment only.
+//
+// Threads: cfg_get may run on any thread while the window thread calls cfg_set. A value string is never freed or
+// changed once published: cfg_set stores a new copy and swaps the pointer, so a reader keeps a valid, whole string.
 #include "cfg.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "host.h"
+#include "platform/platform.h"
 
 static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_ASYNC_PREEMPT", "1"},     // kernel.c: interrupt a core holder that runs game code too long
@@ -17,6 +27,7 @@ static const struct { const char *name, *def; } defaults[] = {
     // Window and present (gfx_present.c, gfx_window_sdl.c)
     {"PLUCKOMP_FULLSCREEN", "0"}, {"PLUCKOMP_WINDOW_SIZE", "1920x1080"}, {"PLUCKOMP_VK_PRESENT", "mailbox"},
     {"PLUCKOMP_ASPECT", "fit"},
+    {"PLUCKOMP_FPS_LIMIT", "30"},        // frame_rate.c: 30 is the game's own fixed 30 fps
     // Vulkan device and memory (vk_device.c, vk_caps.c, vk_memory.c)
     {"PLUCKOMP_VK_VALIDATION", "0"}, {"PLUCKOMP_VK_SUBGROUP_PIN", "1"}, {"PLUCKOMP_MEMORY", "auto"},
     {"PLUCKOMP_VMA_BLOCK_MIB", "64"}, {"PLUCKOMP_TEX_BLOCK_MIB", "64"}, {"PLUCKOMP_FIX_ZERO", "1"},
@@ -36,9 +47,129 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_PIPE_SKIP", "fullscreen"}, {"PLUCKOMP_PIPE_WAIT", "default"},
 };
 
+// ---- settings.ini
+#define FILE_MAX 64
+static struct { char name[64]; const char *volatile value; } file_vals[FILE_MAX];   // value "" = removed
+static volatile int32_t file_n;
+static PlatMutex file_lock = PLAT_MUTEX_INIT;   // cfg_set and cfg_load; readers go without it
+static char file_path[PLAT_PATH_MAX];
+
+// PLUCKOMP_<NAME> for "name", "NAME" or "PLUCKOMP_NAME"; 0 when it does not fit or is not a name.
+static int full_name(const char *in, size_t n, char *out, size_t cap) {
+    while (n && isspace((unsigned char)*in)) in++, n--;
+    while (n && isspace((unsigned char)in[n - 1])) n--;
+    if (n >= 9 && !strncasecmp(in, "PLUCKOMP_", 9)) in += 9, n -= 9;
+    if (!n || 9 + n >= cap) return 0;
+    memcpy(out, "PLUCKOMP_", 9);
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)in[i];
+        if (!isalnum(ch) && ch != '_') return 0;
+        out[9 + i] = (char)toupper(ch);
+    }
+    out[9 + n] = 0;
+    return 1;
+}
+
+static const char *file_get(const char *name) {
+    int n = __atomic_load_n(&file_n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(file_vals[i].name, name)) {
+            const char *v = __atomic_load_n(&file_vals[i].value, __ATOMIC_ACQUIRE);
+            return v && *v ? v : NULL;
+        }
+    return NULL;
+}
+
+// Under file_lock. 0 when the table is full.
+static int file_put(const char *name, const char *value) {
+    char *copy = strdup(value);
+    if (!copy) return 0;
+    int n = file_n;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(file_vals[i].name, name)) {
+            __atomic_store_n(&file_vals[i].value, copy, __ATOMIC_RELEASE);   // the old string stays valid for readers
+            return 1;
+        }
+    if (n == FILE_MAX) {
+        free(copy);
+        return 0;
+    }
+    snprintf(file_vals[n].name, sizeof file_vals[n].name, "%s", name);
+    __atomic_store_n(&file_vals[n].value, copy, __ATOMIC_RELEASE);
+    __atomic_store_n(&file_n, n + 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+int cfg_from_env(const char *name) {
+    const char *v = getenv(name);
+    return v && *v;
+}
+
+void cfg_load(const char *profile) {
+    plat_mutex_lock(&file_lock);
+    snprintf(file_path, sizeof file_path, "%s/settings.ini", profile);
+    uint64_t size = 0;
+    char *text = (char *)plat_file_read(file_path, &size);
+    for (char *line = text, *next; line && *line; line = next) {
+        next = line + strcspn(line, "\n");
+        if (*next) *next++ = 0;
+        char *hash = strchr(line, '#'), *eq = strchr(line, '='), name[64];
+        if (hash) *hash = 0;
+        if (!eq || (hash && eq > hash)) continue;
+        if (!full_name(line, (size_t)(eq - line), name, sizeof name)) {
+            rt_log("cfg: %s: '%s' is not a setting name; line ignored", file_path, line);
+            continue;
+        }
+        char *v = eq + 1, *e;
+        while (isspace((unsigned char)*v)) v++;
+        for (e = v + strlen(v); e > v && isspace((unsigned char)e[-1]); e--) {}
+        *e = 0;
+        if (!file_put(name, v)) break;
+        rt_log("cfg: %s=%s (settings.ini%s)", name, v, cfg_from_env(name) ? "; the environment's value wins" : "");
+    }
+    free(text);
+    plat_mutex_unlock(&file_lock);
+}
+
+int cfg_set(const char *name, const char *value) {
+    char full[64];
+    if (!full_name(name, strlen(name), full, sizeof full)) return 0;
+    if (!value) value = "";
+    plat_mutex_lock(&file_lock);
+    int ok = file_put(full, value);
+    if (ok && *file_path) {
+        size_t cap = 256 + (size_t)FILE_MAX * 192, len = 0;
+        char *out = malloc(cap);
+        ok = out != NULL;
+        if (out) {
+            len += (size_t)snprintf(out, cap, "# Pluckomp settings, written by the F1 menu: name = value. An environment "
+                                              "variable PLUCKOMP_<NAME> wins over a line here.\n");
+            for (int i = 0; i < file_n && len < cap; i++) {
+                const char *v = file_vals[i].value;
+                if (!v || !*v) continue;
+                char lower[64];
+                size_t k = 0;
+                for (const char *p = file_vals[i].name + 9; *p && k + 1 < sizeof lower; p++)
+                    lower[k++] = (char)tolower((unsigned char)*p);
+                lower[k] = 0;
+                len += (size_t)snprintf(out + len, cap - len, "%s = %s\n", lower, v);
+            }
+            if (len >= cap) len = cap - 1;
+            ok = plat_file_write_atomic(file_path, out, len);
+            if (!ok) rt_log("cfg: cannot write %s", file_path);
+            free(out);
+        }
+    }
+    plat_mutex_unlock(&file_lock);
+    rt_log("cfg: set %s=%s%s", full, *value ? value : "(default)",
+           cfg_from_env(full) ? " in settings.ini; the environment's value stays in use" : "");
+    return ok;
+}
+
 const char *cfg_get(const char *name) {
     const char *v = getenv(name);
-    return v && *v ? v : NULL;
+    if (v && *v) return v;
+    return file_get(name);
 }
 
 const char *cfg_value(const char *name) {

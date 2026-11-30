@@ -19,6 +19,7 @@
 #include "fs.h"
 #include "gfx.h"
 #include "host.h"
+#include "menu.h"
 #include "input.h"
 #include "nvn.h"
 #include "platform/platform.h"
@@ -201,6 +202,7 @@ uint64_t rt_presents(void) { return __atomic_load_n(&presents, __ATOMIC_RELAXED)
 void rt_frame_presented(const tex_t *t, uint64_t n) {
     __atomic_store_n(&presents, n, __ATOMIC_RELAXED);
     input_frame(n);
+    menu_test_frame(n);
     const RtConfig *cfg = rt_config();
     uint64_t want = cfg->frames;
     if (!want || n < want) return;
@@ -249,6 +251,7 @@ void rt_boot(void) {
     cb_addr[2] = hostfn_register("<rtld module_finis>", cb_module_finis);
     hostfn_seal();
     game_state_install();
+    frame_rate_install();
     uint64_t held = plat_now_ms();
     if (warm) plat_thread_join(warm);
     else if (!cfg->null_gfx) vk_pipeline_prewarm();

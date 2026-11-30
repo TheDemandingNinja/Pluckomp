@@ -103,9 +103,30 @@ triggers ZL and ZR, Start and Back are + and -.
 
 Keys go by their place on a US layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 toggles fullscreen.
 
-F1 opens and closes the menu (Resume, Quit game) over the game picture. While it is open the game gets no input and
-keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or A picks, Escape,
-Backspace or B closes it. The mouse works too: hovering an option selects it, a left click picks it. Quit game ends the game as closing the window does.
+F1 opens and closes the menu (Resume, Settings, Quit game) over the game picture. While it is open the game gets no
+input and keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or A picks, Escape,
+Backspace or B goes back or closes it. The mouse works too: hovering an option selects it, a left click picks it. Quit
+game ends the game as closing the window does.
+
+Settings is a screen of tabs (Q / E, Page Up / Page Down or L / R switch them; a click on a tab opens it). On a row,
+Left / Right (A / D, the d-pad, the left stick, the mouse wheel) change the value, Enter, Space, A or a click step it
+forward, a click on `<` or a right click steps back. The choices go to `settings.ini` in the profile (`name = value`
+lines, the `PLUCKOMP_` prefix optional), which is read at start; an environment variable of the same name wins over it,
+and the menu shows such a value in yellow. The Game tab:
+
+| Row | Setting | Values | Applies |
+| --- | --- | --- | --- |
+| Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | at once |
+| Console mode | `PLUCKOMP_OPERATION_MODE` | `docked`, `handheld` | next start |
+| Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1`, `0` | next focus change |
+
+The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
+turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the
+game counts in frames rather than time runs faster then (the title's logo wait ends sooner); input scripts count
+presents and expect the default 30.
+
+`PLUCKOMP_MENU_TEST=N` opens the menu at present N and saves each page as `menu-test-<page>.png` (in
+`PLUCKOMP_MENU_TEST_DIR`, default the working directory), 10 presents apart, and closes it 30 presents later.
 
 An input script (`--input-script FILE`) holds buttons on given presents. One entry per line, `#` starts a comment:
 
