@@ -1,0 +1,63 @@
+name: Release
+
+# Builds a release's assets from our code (installer/make_release.py) and attaches them to a DRAFT release. Publishing
+# it is a manual step on GitHub: until then the launcher's update check does not see it. Nothing here touches game
+# files; the content guard runs over the code first and make_release.py checks every file it packs.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Content guard
+        run: python tools/check_content.py
+
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
+
+      - uses: actions/cache@v4
+        with:
+          path: build/pkg-cache
+          key: toolchain-${{ hashFiles('installer/toolchain.lock', 'installer/toolchain.py') }}
+
+      - name: Toolchain (pinned MSYS2 CLANG64 packages)
+        run: python installer/toolchain.py --out build/launcher/toolchain --cache build/pkg-cache
+
+      - name: Shader translator
+        run: python tools/build_xlate.py
+
+      - name: Launcher, built with the toolchain it ships
+        shell: bash
+        run: PLUCKOMP_TOOLCHAIN="$(cygpath -w "$PWD/build/launcher/toolchain")" python installer/build_launcher.py --out build/launcher/bin
+
+      - name: Release assets
+        run: python installer/make_release.py --launcher build/launcher/bin --xlate build/xlate --toolchain build/launcher/toolchain --out build/release
+
+      - name: Draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(cat VERSION)"
+          gh release create "$tag" --draft --title "Pluckomp $(cat VERSION)" \
+            --notes "Unzip Pluckomp-$(cat VERSION)-windows-x64.zip into an empty folder and run Pluckomp.exe. SHA-256 in SHA256SUMS." \
+            build/release/Pluckomp-*.zip build/release/pluckomp-toolchain-*.zip build/release/release.json build/release/SHA256SUMS

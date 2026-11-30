@@ -104,6 +104,12 @@ Input into the connected controller, audio output, saves; first tester build thr
 - [x] Saves across runs (docs/coverage.md, Saves): a story saved in one run continues in the next, headless and
   windowed; `load_save.txt` continues the save `level_skip.txt` makes and is in the prologue level by present 3600. A
   process killed in the middle of a save commit loses at most that commit (`PLUCKOMP_SAVE_KILL`, every step checked)
-- [ ] Launcher (docs/architecture.md, Launcher): installs into its own folder, starts the game, and updates it from
-  GitHub Releases, rebuilding from the remembered game files and keeping saves; a stylized background
+- [x] Launcher (`installer/`, docs/architecture.md, Launcher): installs into its own folder, starts the game, and
+  updates it from GitHub Releases, rebuilding from the remembered game files and keeping saves and the shader cache.
+  A release carries the prebuilt translator and a pinned MSYS2 CLANG64 toolchain asset, so a player needs no
+  development tools. Checked against a local fake release server: a clean folder installs (16 min here) and reaches
+  the title; 0.0.1 to 0.0.2 keeps the `level_skip.txt` save (`load_save.txt` continues it) and the shader cache; an
+  update killed mid-compile leaves 0.0.2 starting, one killed mid-commit is finished on the next start. The
+  background is a placeholder pattern the launcher draws until there is original art; the release workflow
+  (`.github/workflows/release.yml`) makes drafts and has not run on GitHub yet
 - [ ] Tester build through the launcher

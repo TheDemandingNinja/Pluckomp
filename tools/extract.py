@@ -204,7 +204,11 @@ def main() -> int:
     # Relative paths in the config are relative to the repository root, wherever the tool is run from.
     inputs = [ROOT / config["input"]["base"]] + [ROOT / p for p in config["input"].get("updates", [])]
     work = ROOT / config.get("work", {}).get("dir", "build")
-    keys = Keys.load(ROOT / config["input"]["keys"])
+    try:
+        keys = Keys.load(ROOT / config["input"]["keys"])
+    except (FormatError, OSError) as e:
+        print(f"error: the keys file is not usable: {e}")
+        return 2
     known = json.loads(HASHES.read_text(encoding="utf-8"))
 
     ok = True

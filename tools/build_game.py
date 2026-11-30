@@ -32,12 +32,15 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / 'runtime'
 WIN = os.name == 'nt'
 EXE = 'pluckomp.exe' if WIN else 'pluckomp'
-UCRT = Path(r'C:\msys64\ucrt64\bin')
+# PLUCKOMP_TOOLCHAIN names the player's toolchain (installer/toolchain.py, set by the launcher): clang, lld and Ninja
+# come from its bin/ and the CLANG64 libraries below from its include/ and lib/, whatever else is installed.
+TOOLCHAIN = Path(os.environ['PLUCKOMP_TOOLCHAIN']) if os.environ.get('PLUCKOMP_TOOLCHAIN') else None
+UCRT = TOOLCHAIN / 'bin' if TOOLCHAIN else Path(r'C:\msys64\ucrt64\bin')
 # The Vulkan headers and loader import library, SDL3, the Vulkan Memory Allocator header, glslc and spirv-val come from
 # MSYS2 CLANG64 (packages mingw-w64-clang-x86_64-vulkan-devel, -sdl3, -vulkan-memory-allocator, -shaderc,
 # -spirv-tools). Its headers are searched after the compiler's own (-idirafter), so its C library headers never
 # replace those of the compiler in use.
-CLANG64 = Path(r'C:\msys64\clang64')
+CLANG64 = TOOLCHAIN or Path(r'C:\msys64\clang64')
 # DLLs pluckomp.exe loads from its own folder: SDL3 and the libiconv it imports.
 RUNTIME_DLLS = [CLANG64 / 'bin' / 'SDL3.dll', CLANG64 / 'bin' / 'libiconv-2.dll'] if WIN else []
 
@@ -64,8 +67,10 @@ JOB_MEM = 400 * 2**20
 def tool(name):
     """A tool from MSYS2 UCRT64 when it is there, else from PATH."""
     exe = name + ('.exe' if WIN else '')
-    if WIN and (UCRT / exe).exists():
+    if (WIN or TOOLCHAIN) and (UCRT / exe).exists():
         return str(UCRT / exe)
+    if TOOLCHAIN:
+        sys.exit(f'{name} not found in {UCRT}')
     found = shutil.which(name)
     if not found:
         sys.exit(f'{name} not found: install it (docs/building.md) or put it on PATH')

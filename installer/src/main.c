@@ -1,0 +1,380 @@
+// The launcher's window: a drawn background, the three file choices, Play / Install / Update, the progress of the
+// running task and the end of its log. Also a headless mode for scripts and tests:
+//
+//   Pluckomp.exe                                   the window
+//   Pluckomp.exe --do install|update|check|play    start that task in the window
+//   Pluckomp.exe --headless --do TASK              no window; the exit code says how it went (log: logs/)
+//   ... -- ARGS                                    with play: extra arguments for pluckomp.exe
+//   --shot FILE.bmp [--shot-after MS]              save the window once to a BMP (for docs and checks)
+#include "launcher.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define W 1100
+#define H 680
+
+static SDL_Window *g_win;
+static SDL_Renderer *g_ren;
+static SDL_Texture *g_bg;
+static int g_bg_is_art;
+static float g_mx, g_my;
+static int g_click;
+static const char *g_shot;
+static Uint64 g_shot_at;
+
+// ---- background: a placeholder pattern drawn here (no art yet; background.bmp next to the launcher replaces it)
+
+static uint32_t rng_state = 0x9E3779B9u;
+static float rnd(void) {
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return (float)(rng_state & 0xFFFFFF) / (float)0x1000000;
+}
+
+static void fill_poly(const SDL_FPoint *pts, int n, SDL_FColor c) {
+    SDL_Vertex v[130];
+    int idx[390], k = 0;
+    if (n > 128) n = 128;
+    float cx = 0, cy = 0;
+    for (int i = 0; i < n; i++) cx += pts[i].x, cy += pts[i].y;
+    v[0] = (SDL_Vertex){{cx / (float)n, cy / (float)n}, c, {0, 0}};
+    for (int i = 0; i < n; i++) v[i + 1] = (SDL_Vertex){pts[i], c, {0, 0}};
+    for (int i = 0; i < n; i++) idx[k++] = 0, idx[k++] = 1 + i, idx[k++] = 1 + (i + 1) % n;
+    SDL_RenderGeometry(g_ren, NULL, v, n + 1, idx, k);
+}
+
+static void leaf(float x, float y, float len, float wid, float ang, SDL_FColor c) {
+    SDL_FPoint p[64];
+    int n = 0;
+    float ca = cosf(ang), sa = sinf(ang);
+    for (int side = 0; side < 2; side++)
+        for (int i = 0; i < 32; i++) {
+            float t = side ? 1.0f - (float)i / 31.0f : (float)i / 31.0f;
+            float lx = (t - 0.5f) * len, ly = (side ? -1.0f : 1.0f) * wid * sinf((float)M_PI * t) * (1.0f - 0.35f * t);
+            p[n++] = (SDL_FPoint){x + lx * ca - ly * sa, y + lx * sa + ly * ca};
+        }
+    fill_poly(p, n, c);
+    SDL_SetRenderDrawColorFloat(g_ren, c.r * 0.7f, c.g * 0.8f, c.b * 0.7f, c.a * 1.2f);
+    SDL_RenderLine(g_ren, x - 0.5f * len * ca, y - 0.5f * len * sa, x + 0.45f * len * ca, y + 0.45f * len * sa);
+}
+
+static void disc(float x, float y, float r, SDL_FColor c) {
+    SDL_FPoint p[40];
+    for (int i = 0; i < 40; i++) p[i] = (SDL_FPoint){x + r * cosf((float)i * 6.2832f / 40), y + r * sinf((float)i * 6.2832f / 40)};
+    fill_poly(p, 40, c);
+}
+
+static void make_background(void) {
+    char art[PATH_CAP];
+    path_join(art, sizeof art, g_dir, "background.bmp");
+    SDL_Surface *s = file_exists(art) ? SDL_LoadBMP(art) : NULL;
+    if (s) {
+        g_bg = SDL_CreateTextureFromSurface(g_ren, s);
+        SDL_DestroySurface(s);
+        g_bg_is_art = g_bg != NULL;
+        if (g_bg) return;
+    }
+    g_bg = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, W, H);
+    SDL_SetRenderTarget(g_ren, g_bg);
+    SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
+    // Dusk over a meadow: deep teal above, moss green below.
+    SDL_Vertex sky[4] = {{{0, 0}, {0.05f, 0.16f, 0.20f, 1}, {0, 0}}, {{W, 0}, {0.08f, 0.20f, 0.28f, 1}, {0, 0}},
+                         {{W, H}, {0.10f, 0.26f, 0.12f, 1}, {0, 0}}, {{0, H}, {0.07f, 0.22f, 0.10f, 1}, {0, 0}}};
+    int quad[6] = {0, 1, 2, 0, 2, 3};
+    SDL_RenderGeometry(g_ren, NULL, sky, 4, quad, 6);
+    for (int i = 0; i < 70; i++)   // far, faint pollen
+        disc(rnd() * W, rnd() * H * 0.7f, 1 + rnd() * 2.5f, (SDL_FColor){1.0f, 0.95f, 0.7f, 0.10f + 0.15f * rnd()});
+    for (int i = 0; i < 150; i++) {   // leaves, larger and brighter towards the bottom
+        float y = H * (0.25f + 0.85f * rnd()), depth = y / H;
+        float len = 30 + 120 * depth * rnd() + 20 * depth, g = 0.35f + 0.45f * rnd();
+        SDL_FColor c = {0.15f + 0.35f * rnd() * depth, g, 0.10f + 0.12f * rnd(), 0.18f + 0.45f * depth};
+        leaf(rnd() * W, y, len, len * (0.18f + 0.12f * rnd()), -1.9f + 0.9f * rnd() + (rnd() < 0.5f ? 0 : 0.6f), c);
+    }
+    const SDL_FColor buds[3] = {{0.92f, 0.30f, 0.25f, 0.75f}, {0.98f, 0.82f, 0.25f, 0.75f}, {0.35f, 0.55f, 0.95f, 0.75f}};
+    for (int i = 0; i < 26; i++) {   // little round buds on stalks
+        float x = rnd() * W, y = H * (0.55f + 0.45f * rnd()), r = 4 + 6 * rnd();
+        SDL_FColor c = buds[i % 3];
+        SDL_SetRenderDrawColorFloat(g_ren, 0.25f, 0.45f, 0.18f, 0.7f);
+        SDL_RenderLine(g_ren, x, y, x + 3 - 6 * rnd(), y + 20 + 30 * rnd());
+        disc(x, y, r, c);
+        disc(x - r * 0.3f, y - r * 0.3f, r * 0.35f, (SDL_FColor){1, 1, 1, 0.35f});
+    }
+    SDL_SetRenderTarget(g_ren, NULL);
+}
+
+// ---- drawing helpers (SDL's 8x8 debug font, scaled)
+
+static void text(float x, float y, float scale, SDL_Color c, const char *s) {
+    SDL_SetRenderScale(g_ren, scale, scale);
+    SDL_SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
+    SDL_RenderDebugText(g_ren, x / scale, y / scale, s);
+    SDL_SetRenderScale(g_ren, 1, 1);
+}
+
+static void text_fit(float x, float y, float scale, SDL_Color c, const char *s, int max_chars) {
+    char tmp[512];
+    size_t n = strlen(s);
+    if ((int)n <= max_chars || max_chars < 4) {
+        text(x, y, scale, c, s);
+        return;
+    }
+    // Keep the end of a long path: the file name matters more than the drive.
+    snprintf(tmp, sizeof tmp, "...%s", s + n - (size_t)(max_chars - 3));
+    text(x, y, scale, c, tmp);
+}
+
+static void rect(float x, float y, float w, float h, SDL_Color c) {
+    SDL_SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
+    SDL_RenderFillRect(g_ren, &(SDL_FRect){x, y, w, h});
+}
+
+static int button(float x, float y, float w, float h, const char *label, int enabled, int primary) {
+    int hover = enabled && g_mx >= x && g_mx < x + w && g_my >= y && g_my < y + h;
+    SDL_Color fill = !enabled ? (SDL_Color){60, 70, 64, 200}
+                     : primary ? (hover ? (SDL_Color){250, 205, 70, 255} : (SDL_Color){235, 185, 45, 255})
+                               : (hover ? (SDL_Color){90, 150, 100, 255} : (SDL_Color){62, 118, 76, 240});
+    rect(x, y, w, h, fill);
+    rect(x, y + h - 3, w, 3, (SDL_Color){0, 0, 0, 60});
+    float tw = (float)strlen(label) * 16;
+    SDL_Color tc = !enabled ? (SDL_Color){150, 160, 150, 255} : primary ? (SDL_Color){40, 30, 10, 255} : (SDL_Color){240, 250, 240, 255};
+    text(x + (w - tw) / 2, y + (h - 16) / 2, 2, tc, label);
+    return hover && g_click;
+}
+
+// Draws s wrapped at cols characters from (x, y); returns the y after it.
+static float wrapped(float x, float y, float scale, SDL_Color c, const char *s, int cols, int max_lines) {
+    char line[256];
+    int lines = 0;
+    while (*s && lines < max_lines) {
+        const char *nl = strchr(s, '\n');
+        int n = (int)(nl ? nl - s : (long)strlen(s));
+        if (n > cols) {
+            n = cols;
+            for (int k = cols; k > cols / 2; k--)
+                if (s[k] == ' ') {
+                    n = k;
+                    break;
+                }
+        }
+        snprintf(line, sizeof line, "%.*s", n, s);
+        text(x, y, scale, c, line);
+        y += 10 * scale;
+        lines++;
+        s += n;
+        while (*s == ' ' || *s == '\n') s++;
+    }
+    return y;
+}
+
+// ---- file choices
+
+typedef enum { PICK_BASE, PICK_UPDATE, PICK_KEYS } Pick;
+
+static void SDLCALL picked(void *ud, const char *const *files, int filter) {
+    (void)filter;
+    if (!files || !files[0]) return;
+    Pick what = (Pick)(intptr_t)ud;
+    SDL_LockMutex(g_status.mu);
+    if (what == PICK_BASE) str_copy(g_settings.base, PATH_CAP, files[0]);
+    else if (what == PICK_KEYS) str_copy(g_settings.keys, PATH_CAP, files[0]);
+    else {
+        g_settings.update_count = 0;
+        for (int i = 0; files[i] && i < MAX_UPDATES; i++) str_copy(g_settings.updates[g_settings.update_count++], PATH_CAP, files[i]);
+    }
+    if (settings_save(&g_settings, g_settings_path)) launcher_log("cannot write %s", g_settings_path);
+    SDL_UnlockMutex(g_status.mu);
+}
+
+static void choose(Pick what) {
+    static const SDL_DialogFileFilter game[] = {{"Switch game (NSP, XCI)", "nsp;xci"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter upd[] = {{"Switch update (NSP)", "nsp"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter keys[] = {{"Keys (prod.keys)", "keys;txt"}, {"All files", "*"}};
+    const SDL_DialogFileFilter *f = what == PICK_BASE ? game : what == PICK_UPDATE ? upd : keys;
+    SDL_ShowOpenFileDialog(picked, (void *)(intptr_t)what, g_win, f, 2, NULL, what == PICK_UPDATE);
+}
+
+// ---- the frame
+
+static void frame(void) {
+    SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
+    SDL_RenderClear(g_ren);
+    SDL_RenderTexture(g_ren, g_bg, NULL, &(SDL_FRect){0, 0, W, H});
+    SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
+
+    SDL_LockMutex(g_status.mu);
+    Status st = g_status;   // a copy to draw from
+    Settings se = g_settings;
+    SDL_UnlockMutex(g_status.mu);
+    int busy = st.running != TASK_NONE, installed = tasks_installed();
+    const SDL_Color white = {240, 248, 240, 255}, dim = {175, 200, 180, 255}, gold = {250, 210, 90, 255};
+
+    text(40, 34, 6, gold, "PLUCKOMP");
+    char sub[160];
+    snprintf(sub, sizeof sub, "Pikmin 4 on PC, built from your own game files.   v%s", g_version);
+    text(42, 92, 2, white, sub);
+
+    rect(30, 128, W - 60, 190, (SDL_Color){8, 22, 16, 185});
+    const char *labels[3] = {"Base game", "Update", "Keys file"};
+    char upd[PATH_CAP * 2] = "";
+    for (int i = 0; i < se.update_count; i++) {
+        size_t k = strlen(upd);
+        snprintf(upd + k, sizeof upd - k, "%s%s", i ? " + " : "", se.updates[i]);
+    }
+    const char *vals[3] = {se.base, upd, se.keys};
+    for (int i = 0; i < 3; i++) {
+        float y = 146 + 56.0f * (float)i;
+        text(50, y + 10, 2, dim, labels[i]);
+        rect(220, y, 680, 38, (SDL_Color){0, 0, 0, 90});
+        text_fit(232, y + 11, 2, vals[i][0] ? white : dim, vals[i][0] ? vals[i] : "not chosen", 41);
+        if (button(916, y, 150, 38, "Choose", !busy, 0)) choose((Pick)i);
+    }
+
+    float by = 336;
+    if (button(30, by, 230, 56, "Play", installed && !busy, 1)) task_start(TASK_PLAY);
+    if (button(276, by, 250, 56, installed ? "Rebuild" : "Install", !busy, 0)) task_start(TASK_INSTALL);
+    char ulabel[64];
+    if (st.update_available) snprintf(ulabel, sizeof ulabel, "Update to %s", st.latest);
+    else snprintf(ulabel, sizeof ulabel, "Check updates");
+    if (button(542, by, 300, 56, ulabel, !busy, 0)) task_start(st.update_available ? TASK_UPDATE : TASK_CHECK);
+    if (button(858, by, 212, 56, "Folder", 1, 0)) plat_open_folder(g_dir);
+
+    rect(30, 410, W - 60, 232, (SDL_Color){8, 22, 16, 200});
+    float y = 424;
+    if (st.step[0]) {
+        char head[220];
+        if (st.step_n > 1) snprintf(head, sizeof head, "Step %d of %d: %s", st.step_i, st.step_n, st.step);
+        else snprintf(head, sizeof head, "%s", st.step);
+        text(46, y, 2, busy ? gold : white, head);
+        y += 26;
+        if (busy) {
+            rect(46, y, W - 92, 12, (SDL_Color){0, 0, 0, 120});
+            float f = st.frac;
+            if (f < 0) {   // unknown: a sliding block
+                float t = (float)(SDL_GetTicks() % 1600) / 1600.0f;
+                rect(46 + t * (W - 92 - 120), y, 120, 12, (SDL_Color){120, 200, 110, 255});
+            } else rect(46, y, (W - 92) * f, 12, (SDL_Color){120, 200, 110, 255});
+            y += 22;
+        }
+    } else {
+        text(46, y, 2, white, installed ? "Ready." : "Choose your files, then press Install.");
+        y += 30;
+    }
+    if (st.failed) {
+        rect(40, y - 4, W - 80, 4 + 10 * 2 * 6 + 6, (SDL_Color){120, 30, 30, 170});
+        y = wrapped(50, y + 2, 2, (SDL_Color){255, 225, 215, 255}, st.error, 63, 6) + 6;
+    } else if (st.notice[0]) {
+        text(46, y, 2, (SDL_Color){170, 240, 160, 255}, st.notice);
+        y += 26;
+    }
+    // The end of the task's log, small.
+    int room = (int)((636 - y) / 12);
+    for (int i = st.line_count - room; i < st.line_count && room > 0; i++) {
+        if (i < 0) continue;
+        text_fit(46, y, 1.5f, dim, st.lines[(st.line_head + i) % LOG_LINES], 85);
+        y += 12;
+    }
+    text(30, H - 22, 1, (SDL_Color){200, 215, 200, 160},
+         g_bg_is_art ? "Background: background.bmp" : "Background: a placeholder pattern drawn by the launcher (no art yet)");
+    if (g_shot && SDL_GetTicks() >= g_shot_at) {
+        SDL_Surface *shot = SDL_RenderReadPixels(g_ren, NULL);
+        if (!shot || !SDL_SaveBMP(shot, g_shot)) launcher_log("--shot %s: %s", g_shot, SDL_GetError());
+        else launcher_log("saved the window to %s", g_shot);
+        SDL_DestroySurface(shot);
+        g_shot = NULL;
+    }
+    SDL_RenderPresent(g_ren);
+    g_click = 0;
+}
+
+static int confirm_quit(void) {
+    const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Keep going"},
+                                                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 1, "Stop and quit"}};
+    SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, g_win, "Pluckomp",
+                              "A task is running. Quitting stops it; the game you had before stays as it was.", 2,
+                              buttons, NULL};
+    int hit = 0;
+    SDL_ShowMessageBox(&box, &hit);
+    return hit == 1;
+}
+
+static TaskKind parse_task(const char *s) {
+    return !strcmp(s, "install") ? TASK_INSTALL : !strcmp(s, "update") ? TASK_UPDATE : !strcmp(s, "check") ? TASK_CHECK
+           : !strcmp(s, "play")  ? TASK_PLAY : TASK_NONE;
+}
+
+int main(int argc, char **argv) {
+    int headless = 0;
+    TaskKind first = TASK_NONE;
+    for (int i = 1, n = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--")) {
+            for (i++; i < argc && n < 31; i++) g_game_args[n++] = argv[i];
+            break;
+        }
+        if (!strcmp(argv[i], "--headless")) headless = 1;
+        else if (!strcmp(argv[i], "--do") && i + 1 < argc) first = parse_task(argv[++i]);
+        else if (!strcmp(argv[i], "--shot") && i + 1 < argc) g_shot = argv[++i];
+        else if (!strcmp(argv[i], "--shot-after") && i + 1 < argc) g_shot_at = (Uint64)atoll(argv[++i]);
+    }
+    plat_init();
+    const char *base = SDL_GetBasePath();
+    str_copy(g_dir, sizeof g_dir, base ? base : ".");
+    size_t n = strlen(g_dir);
+    while (n > 1 && (g_dir[n - 1] == '\\' || g_dir[n - 1] == '/')) g_dir[--n] = 0;
+    path_join(g_settings_path, sizeof g_settings_path, g_dir, "launcher.toml");
+    tasks_startup();
+    settings_load(&g_settings, g_settings_path);
+    if (!file_exists(g_settings_path)) settings_save(&g_settings, g_settings_path);
+    if (g_status.restart && !headless) {   // a journal replaced the launcher: the new one takes over
+        relaunch();
+        return 0;
+    }
+    g_status.restart = 0;
+    if (headless) return first == TASK_NONE ? 2 : task_run(first) ? 1 : 0;
+
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        launcher_log("SDL_Init: %s", SDL_GetError());
+        return 1;
+    }
+    if (!SDL_CreateWindowAndRenderer("Pluckomp", W, H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &g_win,
+                                     &g_ren)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Pluckomp", SDL_GetError(), NULL);
+        return 1;
+    }
+    SDL_SetRenderLogicalPresentation(g_ren, W, H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderVSync(g_ren, 1);
+    make_background();
+    if (first != TASK_NONE) task_start(first);
+    for (int quit = 0; !quit;) {
+        SDL_Event e;
+        if (SDL_WaitEventTimeout(&e, 33)) {
+            do {
+                SDL_ConvertEventToRenderCoordinates(g_ren, &e);
+                if (e.type == SDL_EVENT_QUIT) {
+                    if (!g_status.running || g_status.running == TASK_PLAY || confirm_quit()) quit = 1;
+                } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
+                    g_mx = e.motion.x, g_my = e.motion.y;
+                } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+                    g_mx = e.button.x, g_my = e.button.y;
+                    g_click = 1;
+                }
+            } while (SDL_PollEvent(&e));
+        }
+        if (g_status.restart && !g_status.running) {
+            task_wait();
+            frame();
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Pluckomp", g_status.notice, g_win);
+            relaunch();
+            quit = 1;
+        }
+        frame();
+    }
+    // A running build ends with us (the job); the game keeps running.
+    SDL_DestroyRenderer(g_ren);
+    SDL_DestroyWindow(g_win);
+    SDL_Quit();
+    return 0;
+}

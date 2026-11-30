@@ -33,10 +33,11 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Installing
 
-There is no release yet. When there is, download the launcher from [Releases](../../releases/latest) and put it in the
-folder you want the game in. Point it at your own game files and it builds the game there, on your machine. The
+There is no release yet. When there is, download `Pluckomp-<version>-windows-x64.zip` from
+[Releases](../../releases/latest) and unzip it into the folder you want the game in. Point the launcher at your own game
+files and keys and it builds the game there, on your machine, with build tools it fetches from the release. The
 launcher also starts the game. When a new version is out, it updates itself and rebuilds the game from the same files.
-Your saves are kept.
+Your saves are kept. How to use it: [installer/README.md](installer/README.md).
 
 ## Building from source
 

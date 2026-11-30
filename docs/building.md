@@ -144,6 +144,68 @@ plays no intro movie, and has the player in control in the prologue level at pre
   end of the copy) or finishes it (the commit point and later); `host save recovery:` in the log says which. The slot
   A save of `level_skip.txt` on an empty profile is commit 6, of four files: `PLUCKOMP_SAVE_KILL=6:1` to `6:8`
 
+## Launcher
+
+The player's program (`installer/`, docs/architecture.md, Launcher): C on SDL3, Windows only for now.
+
+- `python installer/build_launcher.py` - `build/launcher/bin/Pluckomp.exe` with `SDL3.dll` and `libiconv-2.dll`.
+  `--version` (default `VERSION`) and `--repo` (default `TheDemandingNinja/Pluckomp`, the repository whose releases it
+  updates from) are built in; `--console` makes a console program for debugging.
+- `python installer/toolchain.py --out build/launcher/toolchain` - the player's toolchain from the MSYS2 CLANG64
+  packages pinned in `installer/toolchain.lock` (each checked against its SHA-256), with the licences in
+  `share/licenses/`. `--cache DIR` keeps the downloaded packages; `--lock` resolves the packages again from the
+  repository and rewrites the lock (then check that the game still builds with it). Needs Python 3.14+.
+- `PLUCKOMP_TOOLCHAIN=DIR` - `tools/build_game.py` (and so `build_launcher.py`) takes clang, lld, Ninja and the CLANG64
+  libraries from that toolchain instead of `C:\msys64`. The launcher sets it for the builds it runs.
+- `python installer/make_release.py --launcher build/launcher/bin --toolchain build/launcher/toolchain` - the release
+  assets in `build/release/`: `Pluckomp-<version>-windows-x64.zip`, `pluckomp-toolchain-<id>-windows-x64.zip`,
+  `release.json` and `SHA256SUMS`. The code is the files git tracks (`--src` picks another checkout), the translator
+  comes from `build/xlate` (`--xlate`), and every packed file passes `tools/check_content.py`'s checks.
+
+### Settings file
+
+`launcher.toml` next to `Pluckomp.exe`, written by the launcher when the player picks files:
+
+```toml
+[game]
+base = 'D:\Games\Pikmin 4.xci'                  # base game, NSP or XCI
+updates = ['D:\Games\Pikmin 4 v2.0.0.nsp']      # update NSPs
+keys = 'D:\Switch\prod.keys'                    # passed to tools/extract.py by path, never read by the launcher
+
+[update]
+api = 'https://api.github.com'                  # GitHub API root; plain http is accepted only for 127.0.0.1
+repo = 'TheDemandingNinja/Pluckomp'             # whose releases to install and update from
+```
+
+For each install the launcher writes `work/extract.toml` from it for `tools/extract.py --config`.
+
+### Running it
+
+- `Pluckomp.exe` - the window. `--do install|update|check|play` starts that task; `--headless --do TASK` runs it with
+  no window and exits 0 on success (logs in `logs/launcher.log` and `logs/task.log`). After `--`, extra arguments go
+  to `pluckomp.exe` on play (`Pluckomp.exe --headless --do play -- --frames 400 --shot title.png`).
+- `--shot FILE.bmp` (with `--shot-after MS`) - save the window once, for docs.
+- `PLUCKOMP_LAUNCHER_KILL=POINT` - debug: end the launcher at once at that point, as a kill would. `step:<name>` at the
+  start of a step (`check`, `toolchain`, `exefs`, `extract`, `generate`, `compile`, `translator`, `install`,
+  `commit`, `update-check`, `download`, `unpack`), `journal:<n>` after the nth move of the commit. The build tools
+  end with it (they run in a job object that closes with the launcher).
+
+### Releases
+
+`.github/workflows/release.yml` runs on a pushed tag `v<VERSION>` (or by hand): it builds the toolchain, the
+translator and the launcher (with the toolchain it ships), runs `make_release.py` and attaches the assets to a
+**draft** release. Publishing the draft on GitHub is what makes it the latest release the launchers see. By hand, the
+same: `installer/toolchain.py --out`, `tools/build_xlate.py`, `installer/build_launcher.py` with `PLUCKOMP_TOOLCHAIN`,
+`installer/make_release.py`, then upload the four files to a release named `v<VERSION>`.
+
+To try an update without a release, serve release folders locally:
+
+```
+python tests/launcher/fake_releases.py --root build/launcher/releases     # build/launcher/releases/<version>/<assets>
+```
+
+and set `api = 'http://127.0.0.1:8765'` in the test folder's `launcher.toml`. `--rate KIB` slows downloads.
+
 ## Checks
 
 - `python tools/check_content.py` - the content guard CI runs

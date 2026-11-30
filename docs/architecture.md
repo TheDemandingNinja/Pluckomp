@@ -98,13 +98,84 @@ over in design. The game-specific half (patches, version tables, renderer quirks
 One program the player keeps. It installs, starts and updates the game, all in the folder the launcher sits in.
 
 - Install: the player points it at their own game files and keys. It runs extraction, generation and the C build on
-  their machine and writes the game next to itself. It remembers those paths in a settings file in the same folder.
-  Nothing game-derived ever ships in a release.
-- Play: starts the game executable from that folder.
-- Update: checks the repository's GitHub Releases for a newer version. A release carries only our code (launcher,
-  runtime, generator, tools). The launcher downloads it, checks its hash and replaces its own files. On Windows a
-  running executable cannot be overwritten, so it renames itself out of the way first. Then it rebuilds the game from
-  the remembered paths. Saves (`<profile>/save/`) are kept. `shader-cache/` is kept too, because a new translator
-  changes `pluckomp_xlate.id` and that already sets the stale entries aside.
-- Look: a stylized background image behind the launcher's window, supplied by the project. It has to be original art.
-  Nothing taken from the game or its packaging goes in the repository.
+  their machine and writes the game next to itself. It remembers those paths (never the key values) in
+  `launcher.toml` in the same folder. Nothing game-derived ever ships in a release.
+- Play: starts the game executable from that folder, with the profile in that folder.
+- Update: checks the repository's GitHub Releases for a newer version, downloads it, checks its hash, replaces its own
+  files and rebuilds the game from the remembered paths. Saves (`profile/`) are kept. `shader-cache/` is kept too,
+  because a new translator changes `pluckomp_xlate.id` and that already sets the stale entries aside.
+- Look: a stylized background behind the launcher's window. It has to be original art; nothing taken from the game or
+  its packaging goes in the repository. Until there is art, the launcher draws its own pattern (a placeholder).
+
+#### What a player's machine needs
+
+Building the game takes, on our machines: Python 3.12+ with `cryptography` (extract), `lz4` and `numpy` (generator);
+clang, lld and Ninja, with the headers and libraries the runtime links (Vulkan headers and loader, SDL3, VMA, libvpx,
+Opus, zlib, and libiconv for SDL3); the .NET 10 SDK and the MSVC build tools for the NativeAOT translator; about
+1.5 GB of free memory per generator worker and 400 MB per compile job (both tools pick their job count by free memory,
+so 4 GB available is a working minimum and 16 GB a comfortable one); and disk: 11 GB of RomFS, 2 GB of generated C,
+1.2 GB of objects and the game, 0.7 GB of toolchain, so 20 GB free before the first install. A player has none of the
+tools, so a release carries them:
+
+- The translator prebuilt (`pluckomp_xlate.exe` and its `.id`, by `tools/build_xlate.py` in the release workflow). It
+  is made from our code and the vendored Ryujinx (MIT) only, and its build needs the .NET SDK and MSVC, a
+  multi-gigabyte install we cannot ask of a player. The `build_xlate` step of an install is therefore "put the
+  release's translator next to the game".
+- A toolchain asset: a pinned set of MSYS2 CLANG64 packages (`installer/toolchain.lock`, assembled by
+  `installer/toolchain.py`): Python 3.14 with `cryptography`, `lz4` and `numpy`, clang, lld, Ninja, the mingw-w64
+  headers and CRT, libc++, and the runtime's libraries. One package source gives one ABI for compiler, libraries and
+  Python, every file is pinned by the repository's SHA-256, and the licences travel in `share/licenses/`. About
+  700 MB unpacked. It is a separate asset named by its id (the hash of the lock and the script), because it changes
+  far less often than our code: an update downloads it only when the id changes.
+- Not the generated C or the game build: they are derived from the game and are made on the player's machine.
+
+#### Language and toolkit
+
+The launcher is C11 on SDL3, built with the same clang as the runtime (`installer/build_launcher.py`). SDL3 is already
+a dependency and gives the window, a renderer, native file dialogs, threads and child processes with piped output. It
+draws its text with SDL's built-in 8x8 font, so no font file ships. Downloads use WinHTTP (the system's TLS, nothing
+to ship), archives are read with zlib (already linked into the runtime), hashes are our own SHA-256. A launcher in
+Python or C# would need its own interpreter or runtime before the toolchain exists, and it is the launcher that
+fetches the toolchain and replaces itself; C on SDL3 is one small executable with two DLLs. Windows only for now; the
+platform calls are in `installer/src/plat_win.c`.
+
+#### Release and folder layout
+
+A release carries three assets:
+
+- `Pluckomp-<version>-windows-x64.zip`: the launcher (`Pluckomp.exe`, `SDL3.dll`, `libiconv-2.dll`) and
+  `versions/<version>/`: `VERSION`, `recomp/`, `runtime/`, `tools/` (without `tools/vendor`), the prebuilt
+  translator in `xlate/`, `game.json` (the supported game version) and `toolchain.json` (the toolchain asset's name,
+  id and SHA-256). Made by `installer/make_release.py` from the files git tracks plus the two built programs, and
+  checked with `tools/check_content.py`. This is the file a player downloads and unzips.
+- `pluckomp-toolchain-<id>-windows-x64.zip`: the toolchain.
+- `release.json`: the version and the SHA-256 and size of each asset. The launcher checks every download against it
+  (the launcher zip) or against `toolchain.json` (the toolchain) before it unpacks anything.
+
+The launcher's folder:
+
+| Path | What |
+|---|---|
+| `Pluckomp.exe`, `SDL3.dll`, `libiconv-2.dll` | the launcher |
+| `launcher.toml` | settings: the game files and keys file paths, the update source |
+| `current.txt` | the version in use |
+| `versions/<version>/` | a release's code as shipped; the current and the previous one are kept |
+| `toolchain/<id>/` | the toolchain |
+| `work/src/` | the code the game is built from, synced from `versions/<version>/` |
+| `work/extract/`, `work/generated/`, `work/build/` | extracted, generated and compiled game files |
+| `game/` | `pluckomp.exe`, its DLLs and the translator; beside them `shader-cache/`, the pipeline caches and `logs/` |
+| `profile/` | saves |
+| `logs/` | `launcher.log` and the log of the last install or update |
+
+`work/src/` exists so that the paths Ninja and the generator see stay the same from one version to the next: the sync
+rewrites only files whose content changed, so an update recompiles what it changed and no more (an update that only
+changes the version relinks in seconds). A release with a new toolchain id recompiles everything, as a new compiler
+should.
+
+An install or update builds in `work/` and touches `game/` only at the end. It copies the new files into
+`game/.stage/` (and a new launcher into `.stage/`), writes `update.journal` (the moves and the new version) by
+renaming a finished temporary file, which is the commit point, and then makes the moves. A running executable or a
+loaded DLL cannot be overwritten on Windows but can be renamed, so each existing target is first renamed to
+`<name>.old<ext>` (`Pluckomp.exe` becomes `Pluckomp.old.exe`). On start the launcher finishes a journal it finds and
+deletes the `.old` files. An install or update stopped before the commit point leaves `game/`, `current.txt` and the
+launcher as they were, so the previous version starts; one stopped after it is finished on the next start.
