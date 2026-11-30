@@ -26,9 +26,9 @@
 // SendInputBufferForDecode queues the input and returns. Events the worker owes (input free, format changed, error) are
 // signalled at the next entry call or present, whichever comes first.
 // Pacing: decoded frames are handed over when their presentation time is due, counted from the first frame (movie_tick,
-// at every present on the presenting guest thread), at most one per present. When the game falls behind, a frame more
-// than 1.5 periods late is dropped if the next one is due too. PLUCKOMP_MOVIE_PACE=0 hands every decoded frame over at
-// the next present.
+// at every present on the presenting guest thread), at most one per present; a frame due within half a present from
+// now counts as due (track_period). When the game falls behind, a frame more than 1.5 periods late is dropped if the
+// next one is due too. PLUCKOMP_MOVIE_PACE=0 hands every decoded frame over at the next present.
 // Status values as TotK Recomp names them.
 #include <emmintrin.h>
 #include <stdint.h>
@@ -401,6 +401,20 @@ static uint64_t due_at(const Movie *m, const Ready *d) {
     if (ahead < 0) ahead = 0;
     return m->t0 + (uint64_t)ahead * 1000;
 }
+// Host time between presents, smoothed over about 16 presents (movie_tick): a frame due within half of it from now is
+// handed over at this present. Due times are counted from the present that took the first frame, so they land on
+// presents themselves when the movie's rate divides the frame rate (a 30 fps movie at 60 fps); taken strictly, half of
+// them fell just behind their present from ordinary timing noise and were shown for 3 presents, the next for 1.
+static uint64_t g_last_tick_ns, g_period_ns;
+static void track_period(uint64_t now) {
+    uint64_t last = g_last_tick_ns;
+    g_last_tick_ns = now;
+    if (!last || now <= last) return;
+    uint64_t d = now - last;
+    if (d > 100000000) return;   // a hitch or a pause, not the frame rate
+    g_period_ns = g_period_ns ? g_period_ns - g_period_ns / 16 + d / 16 : d;
+}
+
 // One present: drop leading frames more than 1.5 periods late while the next one is due too, then hand over at most one
 // due frame (end of stream right after the last frame).
 static void release_due(Movie *m, uint64_t now) {
@@ -427,7 +441,7 @@ static void release_due(Movie *m, uint64_t now) {
             m->t0 = now;
             m->pts0 = d.time;
         }
-        if (now < due_at(m, &d)) return;
+        if (now + g_period_ns / 2 < due_at(m, &d)) return;
     }
     memmove(m->decoded, m->decoded + 1, (size_t)--m->ndecoded * sizeof *m->decoded);
     m->ready[m->nready++] = d;
@@ -437,14 +451,19 @@ static void release_due(Movie *m, uint64_t now) {
 
 // At every present, on the presenting guest thread (nvn_api_obj.c nvnQueuePresentTexture).
 void movie_tick(Cpu *c) {
-    if (!g_count) return;
+    if (!g_count) {
+        g_last_tick_ns = 0;
+        return;
+    }
+    uint64_t now = kern_now_ns();
+    track_period(now);
     Signals s = {0};
     plat_mutex_lock_shared(&g_lock);
     for (int i = 0; i < MAX_MOVIES; i++) {
         Movie *m = g_movies[i];
         if (!m) continue;
         plat_mutex_lock(&m->mu);
-        if (m->started) release_due(m, kern_now_ns());
+        if (m->started) release_due(m, now);
         collect(m, &s);
         plat_mutex_unlock(&m->mu);
     }
