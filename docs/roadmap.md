@@ -120,5 +120,10 @@ Input into the connected controller, audio output, saves; first tester build thr
   fetched) installed in 16 to 30 minutes over three installs on a 10-core, 16 GB machine; `title_a.txt` reaches
   `Finish` at 617, `level_skip.txt` commits slot A, `load_save.txt` continues it (`Finish` at 571). Once published,
   a fresh folder fetched the toolchain from the release through the public API and checked it, and the update check
-  of an installed 0.1.0 found 0.1.0 as the latest. Not checked: an update from 0.1.0 to a later release on GitHub
-  (only against the fake server, 0.0.1 to 0.0.2)
+  of an installed 0.1.0 found 0.1.0 as the latest
+- [x] Update on GitHub: the installed 0.1.0 updated to the published 0.1.1 (`docs/releases/0.1.1.md`, the launcher's
+  background art) and committed it; the 0.1.1 launcher started in its place and cleared the old files, the shader
+  cache (703 entries) and the `level_skip.txt` save were kept, and `load_save.txt` continues that save (`Finish` at
+  571). The first try failed in `sync_tree`: the window thread's `P()` calls reused the path buffers the sync still
+  held (`installer/src/tasks.c` P, per-thread buffers since 0781287). Launchers up to 0.1.1 keep that race when they
+  update; a second try got through
