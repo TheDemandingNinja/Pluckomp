@@ -165,8 +165,8 @@ static int button(float x, float y, float w, float h, const char *label, int ena
     return hover && g_click;
 }
 
-// Draws s wrapped at cols characters from (x, y); returns the y after it.
-static float wrapped(float x, float y, float scale, SDL_Color c, const char *s, int cols, int max_lines) {
+// Draws s wrapped at cols characters from (x, y), or only measures it when draw is 0; returns the number of lines.
+static int wrapped(float x, float y, float scale, SDL_Color c, const char *s, int cols, int max_lines, int draw) {
     char line[256];
     int lines = 0;
     while (*s && lines < max_lines) {
@@ -180,14 +180,16 @@ static float wrapped(float x, float y, float scale, SDL_Color c, const char *s, 
                     break;
                 }
         }
-        snprintf(line, sizeof line, "%.*s", n, s);
-        text(x, y, scale, c, line);
-        y += 10 * scale;
+        if (draw) {
+            snprintf(line, sizeof line, "%.*s", n, s);
+            text(x, y, scale, c, line);
+        }
+        y += 12 * scale;   // the 8 px glyphs and 4 px between lines
         lines++;
         s += n;
         while (*s == ' ' || *s == '\n') s++;
     }
-    return y;
+    return lines;
 }
 
 // ---- file choices
@@ -284,8 +286,17 @@ static void frame(void) {
         y += 30;
     }
     if (st.failed) {
-        rect(40, y - 4, W - 80, 4 + 10 * 2 * 6 + 6, (SDL_Color){120, 30, 30, 170});
-        y = wrapped(50, y + 2, 2, (SDL_Color){255, 225, 215, 255}, st.error, 63, 6) + 6;
+        // A box sized to the message: a bright bar on the left, even padding round the text. The debug font's glyphs
+        // are 16 px at scale 2 on a 24 px line, so n lines of text are 24 * n - 8 px tall.
+        const float bx = 40, bw = W - 80, bar = 4, padx = 14, pady = 12;
+        const int cols = (int)((bw - bar - 2 * padx) / 16);
+        int n = wrapped(0, 0, 2, white, st.error, cols, 6, 0);
+        if (n < 1) n = 1;
+        float bh = 2 * pady + 24.0f * (float)n - 8;
+        rect(bx, y, bw, bh, (SDL_Color){110, 28, 28, 200});
+        rect(bx, y, bar, bh, (SDL_Color){235, 85, 70, 255});
+        wrapped(bx + bar + padx, y + pady, 2, (SDL_Color){255, 228, 220, 255}, st.error, cols, 6, 1);
+        y += bh + 10;
     } else if (st.notice[0]) {
         text(46, y, 2, (SDL_Color){170, 240, 160, 255}, st.notice);
         y += 26;
