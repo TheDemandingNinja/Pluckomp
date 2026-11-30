@@ -155,3 +155,10 @@ Input into the connected controller, audio output, saves; first tester build thr
   (`2c3f48bb31e410c6`, same SHA-256)
 - [ ] Update an installed 0.1.3 to the published 0.1.4: the save and the shader cache kept, the settings written to
   `profile/settings.ini` and read on the next start, and no console windows on the update after it
+- [x] 0.1.5 (`docs/releases/0.1.5.md`): the F1 menu's Display tab (window mode, resolution, frame limit, FPS overlay)
+  with an Apply button, F11 saving the window mode, cutscenes at their speed above 30 fps and eShop dumps of the base
+  game accepted. Built by the release workflow from tag `v0.1.5` and published as the latest release. The launcher zip
+  matches `SHA256SUMS` and `release.json` and carries version 0.1.5's `frame_rate.c`, `menu.c` and
+  `exefs_hashes.json`; the toolchain zip is 0.1.4's (`2c3f48bb31e410c6`, same SHA-256)
+- [ ] Update an installed 0.1.4 to the published 0.1.5: the save, the shader cache and `profile/settings.ini` kept, and
+  the Frame limit and FPS overlay values now shown on the Display tab

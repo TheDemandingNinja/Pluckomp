@@ -17,7 +17,7 @@ x86-64 application for Windows and Linux, with a Vulkan renderer ([docs/architec
 
 ## Status
 
-Pre-alpha, for testers. The latest tester build is [0.1.4](../../releases/latest) (Windows only): the game boots,
+Pre-alpha, for testers. The latest tester build is [0.1.5](../../releases/latest) (Windows only): the game boots,
 and the title, the intro movie with its music, the opening cutscenes and the first level play with sound, a gamepad or
 the keyboard. Saves carry across runs, and the launcher updates the game in place. Much is unfinished;
 [docs/roadmap.md](docs/roadmap.md) lists what works and what comes next.
@@ -29,17 +29,18 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Native x86-64 code, not emulation: every function of the game is translated to C ahead of time
 - Vulkan renderer for the game's NVN graphics, with a shader cache kept across runs and updates
 - Game audio (Wwise and UE4's mixer) and movies played on the host
-- NSP and XCI input, with the v2.0.0 update applied
+- NSP and XCI input (cartridge or eShop dumps), with the v2.0.0 update applied
 - Gamepad (face buttons by position, as on a Switch controller) and keyboard
 - Saves kept across runs and updates
 - Launcher that builds the game from your files, starts it and updates it from GitHub Releases
-- F1 menu with settings: frame limit up to 144 or unlimited, console mode, run in background, and an FPS overlay
+- F1 menu with settings: window mode (windowed, borderless or exclusive fullscreen), window resolution, frame limit up
+  to 144 or unlimited, console mode, run in background, and an FPS overlay
 
 ## Planned features
 
 - Linux builds
 - NSZ / XCZ input
-- Custom resolutions and upscaling
+- Rendering above the game's own resolution, and upscaling
 - Mouse controls, input remapping, rumble and gyro
 - More settings in the F1 menu
 - Mods in the formats emulator mods use (RomFS replacements, ExeFS patches)
