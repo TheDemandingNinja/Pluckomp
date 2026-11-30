@@ -111,5 +111,13 @@ Input into the connected controller, audio output, saves; first tester build thr
   the title; 0.0.1 to 0.0.2 keeps the `level_skip.txt` save (`load_save.txt` continues it) and the shader cache; an
   update killed mid-compile leaves 0.0.2 starting, one killed mid-commit is finished on the next start. The
   background is a placeholder pattern the launcher draws until there is original art; the release workflow
-  (`.github/workflows/release.yml`) makes drafts and has not run on GitHub yet
-- [ ] Tester build through the launcher
+  (`.github/workflows/release.yml`) makes drafts, with `docs/releases/<version>.md` as the body
+- [x] Tester build through the launcher: 0.1.0 (`docs/releases/0.1.0.md`), built by the release workflow on GitHub
+  from tag `v0.1.0` and left as a draft. Checked on the draft's own assets: both zips match `SHA256SUMS` and
+  `release.json`; the toolchain zip (`2c3f48bb31e410c6`) is byte-identical to one built from a clean clone; every file
+  of the launcher zip passes `tools/check_content.py`'s checks and the zip carries `LICENSE`, `THIRD_PARTY_NOTICES.md`
+  and the SDL3 and libiconv licences. A clean folder with the toolchain zip in `downloads/` (a draft cannot be
+  fetched) installed in 16 to 30 minutes over three installs on a 10-core, 16 GB machine; `title_a.txt` reaches
+  `Finish` at 617, `level_skip.txt` commits slot A, `load_save.txt` continues it (`Finish` at 571). Not checked: a
+  toolchain download from a published GitHub release, and an update from 0.1.0 to a later release on GitHub (only
+  against the fake server, 0.0.1 to 0.0.2)
