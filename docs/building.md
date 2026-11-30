@@ -105,7 +105,7 @@ Keys go by their place on a US layout (SDL scancodes), so on AZERTY the left sti
 
 F1 opens and closes the menu (Resume, Quit game) over the game picture. While it is open the game gets no input and
 keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or A picks, Escape,
-Backspace or B closes it. Quit game ends the game as closing the window does.
+Backspace or B closes it. The mouse works too: hovering an option selects it, a left click picks it. Quit game ends the game as closing the window does.
 
 An input script (`--input-script FILE`) holds buttons on given presents. One entry per line, `#` starts a comment:
 

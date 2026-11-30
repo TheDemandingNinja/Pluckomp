@@ -4,6 +4,7 @@
 // key and button the game saw held (input_release), and closing it reads the gamepad again. The game keeps running
 // behind it. Keys: Up / Down (or W / S, the keypad's 8 / 2) move, Enter or Space picks, Escape or Backspace closes.
 // Gamepad: the d-pad or the left stick moves, A (the east button, as input.c maps it) picks, B (south) closes.
+// Mouse: hovering an item selects it, a left click picks it.
 //
 // Threads: the window thread owns the state (menu_sdl_event); the present reads the open flag and the selection from
 // atomics and paints the panel on the CPU (menu_paint) with a 5x7 font of our own, scaled by whole pixels with the
@@ -69,6 +70,8 @@ static void button(int b) {
     }
 }
 
+static void mouse(const SDL_Event *e);
+
 int menu_sdl_event(const SDL_Event *e) {
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1) {
         if (!e->key.repeat) set_open(!__atomic_load_n(&g_open, __ATOMIC_RELAXED));
@@ -90,6 +93,11 @@ int menu_sdl_event(const SDL_Event *e) {
             if (d && d != stick_dir) move(d);
             if (d || (e->gaxis.value > -8192 && e->gaxis.value < 8192)) stick_dir = d;
         }
+        return 1;
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        mouse(e);
         return 1;
     }
     return 0;
@@ -170,6 +178,36 @@ static int panel_scale(int sw, int sh) {
     if (s < 1) s = 1;
     while (s > 1 && (PANEL_W * s > sw || PANEL_H * s > sh)) s--;
     return PANEL_W * s <= sw && PANEL_H * s <= sh ? s : 0;
+}
+
+// The item under the mouse at window position (x, y) in window units, or -1. The panel sits in the middle of the
+// window's pixels as gfx_present.c draw_menu places it (the swapchain follows the window's size in pixels).
+static int item_at(SDL_Window *win, float x, float y) {
+    int pw = 0, ph = 0;
+    if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return -1;
+    int s = panel_scale(pw, ph);
+    if (!s) return -1;
+    float d = SDL_GetWindowPixelDensity(win);
+    if (!(d > 0)) d = 1;
+    float u = (x * d - (pw - PANEL_W * s) / 2) / s, v = (y * d - (ph - PANEL_H * s) / 2) / s;   // in panel units
+    if (u < 8 || u >= PANEL_W - 8) return -1;
+    for (int i = 0; i < ITEM_COUNT; i++) {
+        float top = ITEMS_Y + i * ITEM_H;
+        if (v >= top && v < top + ITEM_H - 2) return i;
+    }
+    return -1;
+}
+
+// Hovering an item selects it, a left click on it picks it.
+static void mouse(const SDL_Event *e) {
+    int left = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button == SDL_BUTTON_LEFT;
+    if (e->type != SDL_EVENT_MOUSE_MOTION && !left) return;
+    float x = e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.x : e->button.x;
+    float y = e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.y : e->button.y;
+    int i = item_at(SDL_GetWindowFromID(e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.windowID : e->button.windowID), x, y);
+    if (i < 0) return;
+    __atomic_store_n(&g_sel, i, __ATOMIC_RELAXED);
+    if (left) pick();
 }
 
 int menu_layout(int sw, int sh, int *w, int *h) {
