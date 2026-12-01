@@ -162,3 +162,12 @@ Input into the connected controller, audio output, saves; first tester build thr
   `exefs_hashes.json`; the toolchain zip is 0.1.4's (`2c3f48bb31e410c6`, same SHA-256)
 - [ ] Update an installed 0.1.4 to the published 0.1.5: the save, the shader cache and `profile/settings.ini` kept, and
   the Frame limit and FPS overlay values now shown on the Display tab
+- [x] 0.1.6 (`docs/releases/0.1.6.md`): shadows under creatures and steady lighting between runs (storage texel buffers
+  replayed, shader-stored images GPU-owned), exposure and capsule shadows with the compute shared-memory size passed to
+  the translator, stencil planes sampled as unsigned integers, odd-sized tutorial videos, evenly paced movies and a
+  launcher error box sized to its message. Built by the release workflow from tag `v0.1.6` and published as the latest
+  release. The launcher zip matches `SHA256SUMS` and `release.json` and carries version 0.1.6's `ov_movie.c`,
+  `vk_exec_draw.c` and a translator whose id matches a local build with patch 0018; the toolchain zip is 0.1.5's
+  (`2c3f48bb31e410c6`, same SHA-256)
+- [ ] Update an installed 0.1.5 to the published 0.1.6: the save, the settings and the shader cache kept, and the
+  shaders translated again on the first start
