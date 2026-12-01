@@ -1496,6 +1496,9 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
     return zero_info(max);
 }
 
+static int texel_desc(const VkExec *ex, int st, const GfxShaderRes *r, uint32_t k, int storage, tex_t *t);
+static uint64_t texel_bytes(const tex_t *t);
+
 int vk_exec_draw_writes(const VkExec *s, int dispatch, uint64_t (*out)[2], int max) {
     if (!s->prog) return 0;
     static const int gfx[] = {NVN_STAGE_VS, NVN_STAGE_FS}, cs[] = {NVN_STAGE_CS};
@@ -1521,6 +1524,17 @@ int vk_exec_draw_writes(const VkExec *s, int dispatch, uint64_t (*out)[2], int m
             if (!len) continue;
             if (n == max) return -1;
             out[n][0] = addr, out[n][1] = len, n++;
+        }
+        nr = sh[i] ? gfx_shader_resources(sh[i], GFX_RES_IMG, &r) : 0;
+        for (int j = 0; j < nr; j++) {
+            if ((r[j].type & 0xff) != 2 || !(r[j].flags & 4)) continue;   // a buffer image the shader stores into
+            for (uint32_t k = 0; k < (r[j].count ? r[j].count : 1u); k++) {
+                tex_t t;
+                uint64_t bytes;
+                if (!texel_desc(s, st[i], &r[j], k, 1, &t) || !(bytes = texel_bytes(&t))) continue;
+                if (n == max) return -1;
+                out[n][0] = (uint64_t)(uintptr_t)t.mem, out[n][1] = bytes, n++;
+            }
         }
     }
     return n;
@@ -1754,7 +1768,7 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         int hv;
         const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
         if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
-        if (img && storage) vk_texture_storage_bound_locked(img);
+        if (img && storage) vk_texture_storage_bound_locked(img, (r->flags & 4) != 0);   // Ryujinx TextureUsageFlags.ImageStore
         if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
         if (!storage && !separate) {
             // A depth texture sampled without a compare reads one texel on the Switch, whatever the sampler's filter:
@@ -1949,48 +1963,64 @@ static uint64_t sep_handle(const VkExec *ex, int st, const GfxShaderRes *r) {
     return r->samp_kind == GFX_SAMP_ID_SHIFT ? a | b << 20 : a | b;
 }
 
-// A sampled buffer texture (NVN_TEXTURE_TARGET_BUFFER, a UNIFORM_TEXEL_BUFFER binding): a texel buffer view over the
-// span of guest memory the texture's storage names, made once per submission. Pikmin 4's UE4 vertex shaders read
-// per-instance and skinning data so. Z.zview (zeros) when the slot holds no buffer texture or the storage cannot be
-// viewed: a format without texel buffer support, storage that is not one backed span, or an offset the device's
-// minTexelBufferOffsetAlignment does not allow.
-static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32_t k) {
+// The buffer texture a texel buffer binding names: the texture slot (sampled) or image slot (storage) of its handle.
+// 0 when the slot is empty or holds no buffer texture.
+static int texel_desc(const VkExec *ex, int st, const GfxShaderRes *r, uint32_t k, int storage, tex_t *t) {
     uint64_t h;
-    if (r->samp_kind != GFX_SAMP_HANDLE) {
-        h = sep_handle(ex, st, r);
-    } else {
-        int slot = r->slot + (int)k;
-        h = slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0;
-    }
-    if (!h) return Z.zview;
-    tex_t t;
+    int slot = r->slot + (int)k;
+    if (storage) h = slot >= 0 && slot < 32 ? ex->img[st][slot] : 0;
+    else if (r->samp_kind != GFX_SAMP_HANDLE) h = sep_handle(ex, st, r);
+    else h = slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0;
+    if (!h) return 0;
     vk_texture_lock();
-    int ok = vk_texture_slot_desc_locked((int)(h & 0xfffff), &t);
+    int ok = vk_texture_slot_desc_locked((int)(h & 0xfffff), t);
     vk_texture_unlock();
-    if (!ok || t.d.target != NVN_TEXTURE_TARGET_BUFFER || !t.mem) return Z.zview;
+    return ok && t->d.target == NVN_TEXTURE_TARGET_BUFFER && t->mem;
+}
+
+// The bytes a buffer texture covers: its width in texels, held to maxTexelBufferElements. 0 for a format without one
+// texel per block.
+static uint64_t texel_bytes(const tex_t *t) {
+    int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+    if (bpb <= 0 || bw != 1 || bh != 1) return 0;
+    uint64_t n = t->d.width ? t->d.width : 1, most = vk_ctx()->props.limits.maxTexelBufferElements;
+    return (n < most ? n : most) * (uint64_t)bpb;
+}
+
+// A buffer texture (NVN_TEXTURE_TARGET_BUFFER) as a texel buffer view over the span of guest memory its storage names,
+// made once per submission: sampled (a UNIFORM_TEXEL_BUFFER binding; Pikmin 4's UE4 vertex shaders read per-instance
+// and skinning data so) or, storage, an image binding (a STORAGE_TEXEL_BUFFER binding). A storage binding the shader
+// stores into (Ryujinx TextureUsageFlags.ImageStore) is noted as a GPU write of its range, as bind_range notes a
+// written storage buffer. UE4's capsule shadows need it: the tiled compute pass stores the capsule count of each
+// screen tile through one, and the upsample draw's vertex shader reads the counts back and collapses every tile that
+// has none. Bound to the zero view, no tile had a count and no creature cast its shadow. Z.zview (zeros) when the slot
+// holds no buffer texture or the storage cannot be viewed: a format without texel buffer support of that kind,
+// storage that is not one backed span, or an offset the device's minTexelBufferOffsetAlignment does not allow.
+static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32_t k, int storage) {
+    tex_t t;
+    if (!texel_desc(ex, st, r, k, storage, &t)) return Z.zview;
     TexVkFormat f;
-    int bw, bh, bpb = nvn_fmt_bpb(t.d.format, &bw, &bh);
-    if (!tex_vk_format(t.d.format, &f) || f.vk != f.ideal || bpb <= 0 || bw != 1 || bh != 1) {
+    uint64_t bytes = texel_bytes(&t);
+    if (!tex_vk_format(t.d.format, &f) || f.vk != f.ideal || !bytes) {
         warn_once(W_TEXEL, "buffer texture of format %#x has no texel buffer format: read as zeros", t.d.format);
         return Z.zview;
     }
     VkCtx *c = vk_ctx();
-    static uint8_t fmt_ok[256];   // per VkFormat below 256: 0 unknown, 1 sampled texel buffer support, 2 none
+    static uint8_t fmt_ok[256];   // per VkFormat below 256: 0 unknown, else 1 + uniform (1) and storage (2) texel buffer support
     if ((uint32_t)f.vk < 256 && !fmt_ok[f.vk]) {
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(c->phys, f.vk, &fp);
-        fmt_ok[f.vk] = fp.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT ? 1 : 2;
+        fmt_ok[f.vk] = (uint8_t)(1 + (fp.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT ? 1 : 0) +
+                                 (fp.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT ? 2 : 0));
     }
-    if ((uint32_t)f.vk >= 256 || fmt_ok[f.vk] != 1) {
-        warn_once(W_TEXEL, "buffer texture format %#x (Vulkan %d) is not a texel buffer format here: read as zeros",
-                  t.d.format, (int)f.vk);
+    if ((uint32_t)f.vk >= 256 || !((fmt_ok[f.vk] - 1) & (storage ? 2 : 1))) {
+        warn_once(W_TEXEL, "buffer texture format %#x (Vulkan %d) is not a %s texel buffer format here: read as zeros",
+                  t.d.format, (int)f.vk, storage ? "storage" : "uniform");
         return Z.zview;
     }
-    uint64_t n = t.d.width ? t.d.width : 1, most = c->props.limits.maxTexelBufferElements;
-    if (n > most) n = most;
-    uint64_t bytes = n * (uint64_t)bpb;
     VkMemSpan sp;
-    if (!vk_mem_resolve((uint64_t)(uintptr_t)t.mem, bytes, &sp) || sp.avail < bytes) {
+    uint64_t addr = (uint64_t)(uintptr_t)t.mem;
+    if (!vk_mem_resolve(addr, bytes, &sp) || sp.avail < bytes) {
         warn_once(W_TEXEL, "buffer texture storage %p (%llu bytes) is not one backed span: read as zeros",
                   (void *)t.mem, (unsigned long long)bytes);
         return Z.zview;
@@ -2002,6 +2032,12 @@ static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32
         return Z.zview;
     }
     VK_MEM_USE(sp);
+    if (storage && (r->flags & 4)) {   // as bind_range does for a written storage buffer
+        ub_written(ex, addr, bytes);
+        vk_mem_gpu_wrote_shader(&sp, bytes), vk_usnap_drop_at(addr, bytes, ex->chunked ? ex->drop_n : 0);
+        vk_exec_ub_foreign(ex, addr, bytes);
+        note_written(ex, addr, bytes);
+    }
     count_use(ex->draw, sp.cls, VK_MUSE_SSBO, bytes);
     VK_MEM_BOUND(sp);
     CbRes *cr = cb_res(ex);
@@ -2255,6 +2291,9 @@ static void bi_mask(const VkPipeInfo *info, BiMask *m) {
             if (r->flags & 1) m->wr = 1;
             if ((r->flags & 1) || slot < 0 || slot >= 16 || ubo) m->always = (uint16_t)(m->always + cnt);
             else m->ssbo[st] |= 1u << slot;
+        } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && (r->flags & 4)) {
+            m->wr = 1;
+            m->always = (uint16_t)(m->always + cnt);
         } else if ((b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
                    b->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
             int img = b->kind == GFX_RES_IMG;
@@ -2281,7 +2320,8 @@ enum { BI_TEX = 1, BI_BUF = 2 };   // BiTest.dep: a kept binding stays valid whi
 //   overlays, pools and mirrors); other slots bind the zero buffer;
 // - storage: as a uniform slot; an address held in a uniform block (ubo_ptr): always, the block changes without an op;
 // - textures and images: a handle changed or G_tex moved (slot resolution, samplers, the storage check once per
-//   submission, the feedback layout); buffer textures bind the zero view.
+//   submission, the feedback layout); buffer textures: a handle changed, G_tex or G_buf moved (texel_view), and
+//   with a separate handle always.
 // dep: the generations the binding's build reads, which a build of an earlier binding in the same draw may move.
 static BiTest *bi_tests(const VkPipeInfo *info) {
     BiTest *t = calloc(info->n_bindings ? info->n_bindings : 1, sizeof *t);
@@ -2310,9 +2350,16 @@ static BiTest *bi_tests(const VkPipeInfo *info) {
             else x->f = BT_BUF, x->ssbo = 1u << slot;
         } else if (b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) {
             x->dep = BI_TEX;
-            if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) continue;
             int img = b->kind == GFX_RES_IMG;
-            x->f = BT_TEX;
+            if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
+                if (!img && r->samp_kind != GFX_SAMP_HANDLE) {
+                    x->f = BT_ALWAYS;
+                    continue;
+                }
+                x->f = BT_TEX | BT_BUF, x->dep = BI_TEX | BI_BUF;   // the slot's descriptor and the backing of its storage
+            } else {
+                x->f = BT_TEX;
+            }
             for (uint32_t k = 0; k < cnt; k++) {
                 int slot = r->slot + (int)k;
                 if (img && slot >= 0 && slot < 32) x->img |= 1u << slot;
@@ -2356,8 +2403,9 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
                     rs_add(tmp, &n, ex, &ex->ubo[st][r->cbuf_slot - 3], sizeof(p_bind_buf));
                     ptr[np++] = (RsPtr){st, r};
                 }
-            } else if ((b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
-                       b->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
+            } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER && (r->flags & 4)) {
+                ok = 0;   // its write is noted at every build (texel_view)
+            } else if (b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) {
                 int img = b->kind == GFX_RES_IMG, cap = img ? 32 : 128;
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
@@ -2617,10 +2665,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             int img = b->kind == GFX_RES_IMG;
             if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
                 kind = 2;
-                for (uint32_t k = 0; k < cnt; k++) {   // sampled buffer textures; storage ones are not replayed yet
+                for (uint32_t k = 0; k < cnt; k++) {
                     o[k].w[0] = 0, o[k].w[1] = 0, o[k].w[2] = 0;
                     BI_CUR(k);
-                    o[k].view = b->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ? texel_view(ex, st, r, k) : Z.zview;
+                    o[k].view = texel_view(ex, st, r, k, b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
                     if (need_w) bv[nd + k] = o[k].view;
                 }
             } else {

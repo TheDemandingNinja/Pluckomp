@@ -1518,39 +1518,43 @@ static void wb_cfg_init(void) {
 // up to 9 frames in a row while a tile loads.
 static int wb_wanted(const Tex *e) { return e->t.L.size <= wb_limit || e->run < WB_RUN; }
 
+// The GPU writes e's image in the submission being recorded (texture lock held): a render, a copy or a shader's image
+// store. From then on the image is its content; a mirrored one is written back before the CPU reads its storage.
+static void own_written(Tex *e) {
+    make_fresh(e);   // a partial write keeps what the storage held before
+    if (!e->pub.gpu_owned) {   // entry_of's alias choice of a chunk at an earlier op leaves this render out
+        uint32_t pos = vk_exec_replay_pos();
+        e->own_epoch = pos == UINT32_MAX ? 0 : submit_epoch, e->own_pos = pos;
+    }
+    e->pub.gpu_owned = 1;
+    uint64_t f = vk_exec_recording_fence();
+    if (f > e->wr_fence) e->wr_fence = f;
+    if (e->pub.mirrored) {
+        e->gpu_dirty = 1;
+        storage_rewritten(e, 0, &e->gpu_gen);   // CPU writes up to here are older than this render
+        if (wb_exact < 0) wb_exact = cfg_bool("PLUCKOMP_WB_EXACT");
+        if (wb_exact && !e->snap && e->t.L.size <= SNAP_MAX && fills_no_page(e) && !(e->snap = malloc(SNAP_MAX)))
+            rt_fatal("vk: out of memory for a texture's storage copy");
+        if (e->snap) memcpy(e->snap, (const void *)(uintptr_t)e->pub.addr, e->t.L.size);
+        e->gpu_seq = ++gpu_writes;
+        e->gpu_fence = vk_exec_recording_fence();
+        uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        if (fr != e->run_frame || !e->run) {
+            e->run = fr == e->run_frame + 1 && e->run ? (uint8_t)(e->run < WB_RUN ? e->run + 1 : WB_RUN) : 1;
+            e->run_frame = fr;
+        }
+        wb_cfg_init();
+        if (wb_wanted(e)) __atomic_store_n(&small_pending, 1, __ATOMIC_RELEASE);
+        own_add(e);
+    }
+}
+
 void vk_texture_gpu_written(const tex_t *t) {
     if (!t || !t->mem) return;
     vk_exec_frame_written(t);
     lock();
     Tex *e = entry_of(t);
-    if (e) {
-        make_fresh(e);   // a partial render keeps what the storage held before
-        if (!e->pub.gpu_owned) {   // entry_of's alias choice of a chunk at an earlier op leaves this render out
-            uint32_t pos = vk_exec_replay_pos();
-            e->own_epoch = pos == UINT32_MAX ? 0 : submit_epoch, e->own_pos = pos;
-        }
-        e->pub.gpu_owned = 1;
-        uint64_t f = vk_exec_recording_fence();
-        if (f > e->wr_fence) e->wr_fence = f;
-        if (e->pub.mirrored) {
-            e->gpu_dirty = 1;
-            storage_rewritten(e, 0, &e->gpu_gen);   // CPU writes up to here are older than this render
-            if (wb_exact < 0) wb_exact = cfg_bool("PLUCKOMP_WB_EXACT");
-            if (wb_exact && !e->snap && e->t.L.size <= SNAP_MAX && fills_no_page(e) && !(e->snap = malloc(SNAP_MAX)))
-                rt_fatal("vk: out of memory for a texture's storage copy");
-            if (e->snap) memcpy(e->snap, (const void *)(uintptr_t)e->pub.addr, e->t.L.size);
-            e->gpu_seq = ++gpu_writes;
-            e->gpu_fence = vk_exec_recording_fence();
-            uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
-            if (fr != e->run_frame || !e->run) {
-                e->run = fr == e->run_frame + 1 && e->run ? (uint8_t)(e->run < WB_RUN ? e->run + 1 : WB_RUN) : 1;
-                e->run_frame = fr;
-            }
-            wb_cfg_init();
-            if (wb_wanted(e)) __atomic_store_n(&small_pending, 1, __ATOMIC_RELEASE);
-            own_add(e);
-        }
-    }
+    if (e) own_written(e);
     unlock();
 }
 
@@ -2162,10 +2166,19 @@ static int owned_dirty(uint64_t addr, uint64_t size, Tex **hit) {
     return n;
 }
 
-// A storage image may be written by the shaders of the submission being recorded (texture lock held, vk_exec_draw.c
-// tex_info). Its storage is not marked GPU-owned: only the write fence for ReadTexels.
-void vk_texture_storage_bound_locked(const VkTexImage *img) {
+// A storage image of the submission being recorded (texture lock held, vk_exec_draw.c tex_info): the write fence for
+// ReadTexels. stores: the shader stores into it, so it is GPU-owned as a render target is. Pikmin 4 fills its
+// volumetric lightmap brick atlas (1280x15x5 3D textures in mirrored pools, their storage left zero) with a compute
+// shader. Left CPU-owned, the atlas was uploaded again from that zero storage whenever the page tracking reported a
+// write over it, which happened to different atlas textures at different times in every run: creatures, pots and the
+// onion came out too bright, too dark or right from run to run at the same spot.
+void vk_texture_storage_bound_locked(const VkTexImage *img, int stores) {
     Tex *e = (Tex *)img;   // pub is the first member
+    if (stores && e->t.mem) {
+        vk_exec_frame_written(&e->t);
+        own_written(e);
+        return;
+    }
     uint64_t f = vk_exec_recording_fence();
     if (f > e->wr_fence) e->wr_fence = f;
 }
@@ -2173,7 +2186,7 @@ void vk_texture_storage_bound_locked(const VkTexImage *img) {
 // The same for a caller that does not hold the texture lock. The lock is recursive.
 void vk_texture_storage_written(const VkTexImage *img) {
     lock();
-    vk_texture_storage_bound_locked(img);
+    vk_texture_storage_bound_locked(img, 0);
     unlock();
 }
 
