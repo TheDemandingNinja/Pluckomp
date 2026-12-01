@@ -172,3 +172,9 @@ Input into the connected controller, audio output, saves; first tester build thr
   (`2c3f48bb31e410c6`, same SHA-256)
 - [ ] Update an installed 0.1.5 to the published 0.1.6: the save, the settings and the shader cache kept, and the
   shaders translated again on the first start
+- [x] 0.1.7 (`docs/releases/0.1.7.md`): the game resolution, 3D render scale and dynamic resolution in the F1 menu's
+  Display tab, and setjmp calls with a second return (the crash of issue 3). Built by the release workflow from tag
+  `v0.1.7` and published as the latest release. The launcher zip matches `SHA256SUMS` and `release.json` and carries
+  version 0.1.7's `gfx_res.c`; the toolchain zip is 0.1.6's (`2c3f48bb31e410c6`, same SHA-256)
+- [ ] Update an installed 0.1.6 to the published 0.1.7: the save, the settings and the shader cache kept, and the new
+  Display tab rows read from `profile/settings.ini`
