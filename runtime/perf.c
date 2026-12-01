@@ -15,9 +15,14 @@
 static volatile uint32_t prof_render_tid, prof_replay_tid;
 static int perf_on;   // PLUCKOMP_TRACE=perf: event counts are taken. Wait times are always taken (frame-time summary).
 
-int perf_gpu_timing(void) { return (rt_trace & RT_TRACE_PERF) != 0; }
+static volatile int32_t gpu_forced;    // gfx_res.c: dynamic resolution reads the GPU's busy time
+static volatile int64_t gpu_busy_acc;  // GPU busy ns since the last perf_gpu_busy_take
 
-void perf_gpu_busy(uint64_t ns) { (void)ns; }
+int perf_gpu_timing(void) { return (rt_trace & RT_TRACE_PERF) != 0 || __atomic_load_n(&gpu_forced, __ATOMIC_RELAXED); }
+void perf_gpu_timing_force(int on) { __atomic_store_n(&gpu_forced, on != 0, __ATOMIC_RELAXED); }
+
+void perf_gpu_busy(uint64_t ns) { plat_add64(&gpu_busy_acc, (int64_t)ns); }
+uint64_t perf_gpu_busy_take(void) { return (uint64_t)plat_xchg64(&gpu_busy_acc, 0); }
 
 void prof_start(void) {
     atexit(perf_summary_flush);   // boot.c's _exit path goes through prof_write instead

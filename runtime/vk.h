@@ -344,14 +344,24 @@ typedef struct {
     uint8_t fb_usage;              // created with ATTACHMENT_FEEDBACK_LOOP usage (VK_FEEDBACK_LAYOUT, attachable images)
     uint8_t fb_learned;            // a draw sampled it while it was a written attachment of the open pass: its passes
                                    // attach it in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT (vk_exec.c vk_exec_pass_begin)
-    uint8_t scale;                 // 1, or PLUCKOMP_SHADOW_SCALE for a shadow map made larger than the game's (vk_texture.c
-                                   // shadow_scale_of): width and height above are the larger ones, the game's regions
-                                   // are multiplied by it
+    float scale;                   // host texels per game texel on each side: 1; PLUCKOMP_SHADOW_SCALE for a shadow map
+                                   // made larger than the game's (vk_texture.c shadow_scale_of); the render scale for a
+                                   // screen-sized render target (vk_texture.c render_scale_of). Width and height above
+                                   // are the host's, the game's regions are multiplied by it
     uint8_t gone;                  // the entry was dropped (vk_texture.c destroy_tex, under the texture lock): image and
                                    // record live until the submission being recorded is done, and nothing may be cached
                                    // by its image handle, which the driver can hand out again after that
 } VkTexImage;
 const VkTexImage *vk_texture_get(const tex_t *t);   // created and made current; NULL for BUFFER or unmapped formats
+// Render scale (vk_texture.c): the window images are made `out` times the game's size on each side, the other
+// screen-sized render targets out * scene. Images in use follow on their next use, their content blitted over.
+void vk_texture_set_render_scale(float out, float scene);
+void vk_texture_render_scale(float *out, float *scene);
+int vk_texture_scaled_any(void);                    // an image was made at a render scale other than 1
+// A render-scaled image a shader stores into goes back to the game's size, and its kind of texture with it; the same
+// image is returned. _locked: the caller holds the texture lock.
+const VkTexImage *vk_texture_demote_locked(const VkTexImage *img);
+const VkTexImage *vk_texture_demote(const VkTexImage *img);
 const VkTexImage *vk_texture_revive(const tex_t *t, uint32_t pos);  // the entry vk_texture_get would return if it exists, made live at op pos
 // A texture slot; a slot whose texture was finalized follows the live texture at the same storage (hle_nvn.c).
 const VkTexImage *vk_texture_by_id(int id, view_t *view, int *has_view);
@@ -497,6 +507,8 @@ typedef struct {
     VkShaderStageFlags stages;
     const GfxShaderRes *res;               // the stage's reflection entry; NULL for the support buffer
     uint8_t set;                           // descriptor set: 0, or 1 for the fragment stage with independent layouts
+    uint8_t scale_slot;                    // TEX/IMG whose shader reads its render scale (Ryujinx TextureUsageFlags.
+                                           // NeedsScaleValue): 1 + its index among the stage's scales; 0 none
 } VkPipeBinding;
 typedef struct {
     VkPipeline pipeline;                   // VK_NULL_HANDLE when creation failed

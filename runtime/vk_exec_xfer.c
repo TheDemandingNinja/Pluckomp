@@ -34,6 +34,7 @@
 // (https://github.com/ly05010419/MacNativeGames @ b75be8cfa704df3701e86130c8ced268e79d6b11, MIT, Copyright (c) 2026
 // jhaizhou) and LAS Recomp runtime/nvn/vulkan/exec.c:3045-3235 (https://github.com/peiikai/LASRecomp @
 // da35b83a9611d046a9a681aae668d7085954d37f, MIT, Copyright (c) 2026 Peiikai).
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,7 +47,7 @@
 #include "vk.h"
 #include "vk_exec.h"
 
-enum { W_FORMAT, W_REGION, W_BUFFER, W_OVERLAP, W_COPY, W_CLEAR, W_QUERY, W_COUNT };
+enum { W_FORMAT, W_REGION, W_BUFFER, W_OVERLAP, W_COPY, W_CLEAR, W_QUERY, W_SCALED, W_COUNT };
 
 static void warn_once(int key, const char *fmt, ...) {
     static volatile int32_t seen[W_COUNT];
@@ -129,6 +130,9 @@ static VkQueryPool oq_pool;
 static int oq_state;                     // 0 not set up, 1 counting available, -1 unavailable
 static VkQueryControlFlags oq_flags;
 static volatile uint8_t oq_busy[OQ_N];   // from begin until the completion thread read and reset the slot
+// Host samples per game sample of each slot's query: the square of its pass's render scale, so a scaled pass counts
+// what the game's resolution would (lens flares and other visibility tests compare the count to their own areas).
+static float oq_area[OQ_N];
 static uint32_t oq_next;                 // replay: next ring slot
 static uint64_t oq_count;                // completion thread: samples since the last reset
 
@@ -180,6 +184,8 @@ void vk_exec_oq_draw(VkExec *ex) {
         ex->oq_lost = 1;
         return;
     }
+    float k = ex->pass_scale > 0 ? ex->pass_scale : 1;
+    oq_area[q] = k * k;
     vkCmdBeginQuery(ex->cb, oq_pool, q, oq_flags);
     ex->recorded++;
     ex->oq_open = (int)q;
@@ -223,7 +229,12 @@ static void oq_cb(void *arg) {
         }
         vkResetQueryPool(dev, oq_pool, s->q[i], j - i);
         for (uint32_t k = i; k < j; k++) {
-            if (v[2 * (k - i) + 1]) sum += v[2 * (k - i)];
+            if (v[2 * (k - i) + 1]) {
+                uint64_t n = v[2 * (k - i)];
+                float a = oq_area[s->q[k]];
+                if (a != 1 && n) n = (uint64_t)ceil((double)n / a);   // a visible draw stays visible
+                sum += n;
+            }
             else {
                 sum += 1;
                 LOG_ONCE("vk: occlusion query slot %u not available after its fence, counted as visible", s->q[k]);
@@ -365,11 +376,21 @@ static int sub_resolve(const tex_t *t, const view_t *v, int has_v, const NVNcopy
     s->level = has_v && v->set_levels ? v->base_level : 0;
     s->layer0 = has_v && v->set_layers ? v->min_layer : 0;
     uint32_t lw = max1(img->width >> s->level), lh = max1(img->height >> s->level);
-    int k = img->scale > 1 ? img->scale : 1;   // a larger shadow map: the game's region in its texels
-    s->x = r->xoffset * k, s->y = r->yoffset * k, s->z = r->zoffset;
+    // A scaled image (a larger shadow map, a render target at the render scale): the game's region in its texels,
+    // rounded out to whole texels and kept inside the level
+    double k = img->scale > 0 ? img->scale : 1;
+    s->x = (int32_t)floor(r->xoffset * k), s->y = (int32_t)floor(r->yoffset * k), s->z = r->zoffset;
     s->nz = r->depth > 0 ? (uint32_t)r->depth : 1;
-    s->w = r->width > 0 ? (uint32_t)r->width * k : defaults_to_level ? (s->x < (int32_t)lw ? lw - (uint32_t)s->x : 0) : 0;
-    s->h = r->height > 0 ? (uint32_t)r->height * k : defaults_to_level ? (s->y < (int32_t)lh ? lh - (uint32_t)s->y : 0) : 0;
+    if (r->width > 0) {
+        int64_t x1 = (int64_t)ceil(((double)r->xoffset + r->width) * k);
+        if (k != 1 && x1 > (int64_t)lw) x1 = lw;
+        s->w = x1 > s->x ? (uint32_t)(x1 - s->x) : 0;
+    } else s->w = defaults_to_level ? (s->x < (int32_t)lw ? lw - (uint32_t)s->x : 0) : 0;
+    if (r->height > 0) {
+        int64_t y1 = (int64_t)ceil(((double)r->yoffset + r->height) * k);
+        if (k != 1 && y1 > (int64_t)lh) y1 = lh;
+        s->h = y1 > s->y ? (uint32_t)(y1 - s->y) : 0;
+    } else s->h = defaults_to_level ? (s->y < (int32_t)lh ? lh - (uint32_t)s->y : 0) : 0;
     int is3d = img->type == VK_IMAGE_TYPE_3D;
     uint32_t layers = is3d ? 1 : (uint32_t)s->z + s->nz, first = is3d ? 0 : s->layer0;
     if (s->level >= img->levels || s->x < 0 || s->y < 0 || s->z < 0 || !s->w || !s->h ||
@@ -425,8 +446,9 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
 static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     Sub s;
     if (!sub_resolve(p->tex, &p->view, p->has_view, &p->r, 1, &s)) return;
-    if (s.img->scale > 1) {   // the buffer holds the game's texel count, the image more
-        warn_once(W_REGION, "buffer copy of a shadow map enlarged by PLUCKOMP_SHADOW_SCALE: skipped");
+    if (s.img->scale != 1) {   // the buffer holds the game's texel count, the image another
+        warn_once(W_SCALED, "buffer copy of a texture at scale %g (format %#x, %ux%u): skipped", s.img->scale,
+                  p->tex->d.format, p->tex->d.width, p->tex->d.height);
         return;
     }
     uint64_t size;

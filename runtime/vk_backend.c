@@ -102,6 +102,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     static volatile int32_t n_skipped;
     vk_exec_frame_log(t, frame);
     vk_mem_census(frame);
+    gfx_res_frame();
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
     const VkTexImage *img = vk_texture_get(t);
     if (!img || !(img->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
@@ -116,9 +117,10 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     }
     PresentJob j = {.image = img->image, .format = img->format, .w = (int)img->width, .h = (int)img->height, .frame = frame,
                     .at = at_ns, .queued = queued, .value = value};
-    if (crop) {
+    if (crop) {   // in the game's pixels; a scaled window image holds more
         j.has_crop = 1;
-        for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
+        double k = img->scale > 0 ? img->scale : 1;
+        for (int i = 0; i < 4; i++) j.crop[i] = (int)lround(crop[i] * k);
     }
     vk_upload_flush(0);   // an upload vk_texture_get just recorded goes before the blit
     plat_mutex_lock(&pl);

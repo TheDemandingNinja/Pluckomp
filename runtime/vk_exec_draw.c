@@ -41,7 +41,8 @@
 #define ZERO_BYTES 65536u
 #define SUPPORT_BYTES 1408u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...;
                               // 1392 point_size (translator patch 0008)
-#define SUP_IN 3              // support_in: viewport size, point size
+#define SUP_IN 4              // support_in: viewport size, point size, render target scale
+#define SUP_SCALES 64         // texture and image scales per stage the support buffer carries (Ryujinx: 64 + 8 in all)
 #define NVN_STAGE_VS 0
 #define NVN_STAGE_FS 1
 #define NVN_STAGE_GS 2
@@ -231,6 +232,8 @@ typedef struct {
     int vb_valid;
     uint8_t support[SUPPORT_BYTES];      // last support buffer and where it lives
     float sup_in[SUP_IN];                // the support_fill arguments it was filled from
+    float sup_sc[2][SUP_SCALES];         // and the texture scales (support_scales), per scale group
+    int sup_nsc[2];
     VkBuffer sup_buf;
     VkDeviceSize sup_off;
     int sup_valid;
@@ -388,6 +391,7 @@ typedef struct {
     uint16_t type;
     uint8_t separate, valid;
     VkImage image;
+    float scale;                         // the image's VkTexImage.scale
     VkDescriptorImageInfo out;
 } TexMemo;
 
@@ -1703,7 +1707,7 @@ static void feedback_written(VkExec *ex, const VkPipeState *s) {
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
-                          VkDescriptorImageInfo *out, VkImage *image);
+                          VkDescriptorImageInfo *out, VkImage *image, float *scale);
 
 // Sampled-texture descriptors per (handle, resource type, separate), kept while nothing they derive from changed: the
 // slot's resolution and texture entry (slot_still) and the samplers (vk_sampler_gen); the layout is set again on every
@@ -1720,11 +1724,11 @@ static void tex_lock(int *locked) {
 }
 
 static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
-                            VkDescriptorImageInfo *out, int *locked) {
+                            VkDescriptorImageInfo *out, int *locked, float *scale) {
     VkExecDraw *D = ex->draw;
     int td_on = td_mode();
     VkImage image;
-    if (!h || storage || !td_on || slot_moves(ex, h)) return tex_lock(locked), tex_info_full(ex, r, h, storage, separate, out, &image);
+    if (!h || storage || !td_on || slot_moves(ex, h)) return tex_lock(locked), tex_info_full(ex, r, h, storage, separate, out, &image, scale);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
     typeof(D->TD[0]) *m = &D->TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51];
     if (m->valid && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
@@ -1737,12 +1741,14 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
             m->epoch = ep;
         }
         *out = m->out;
+        *scale = m->scale;
         out->imageLayout = m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
                                                                           : VK_IMAGE_LAYOUT_GENERAL;
         if (td_on == 2) {
             VkDescriptorImageInfo full;
+            float fs;
             tex_lock(locked);
-            tex_info_full(ex, r, h, storage, separate, &full, &image);
+            tex_info_full(ex, r, h, storage, separate, &full, &image, &fs);
             if (full.sampler != out->sampler || full.imageView != out->imageView || full.imageLayout != out->imageLayout)
                 rt_fatal("vk_exec: texture descriptor memo of handle %#llx type %#x differs from a lookup",
                          (unsigned long long)h, r->type);
@@ -1751,15 +1757,16 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     }
     uint64_t tok = token_of(h);   // before the lookup
     tex_lock(locked);
-    tex_info_full(ex, r, h, storage, separate, out, &image);
+    tex_info_full(ex, r, h, storage, separate, out, &image, scale);
     *m = (typeof(*m)){.h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg, .type = r->type,
-                      .separate = (uint8_t)separate, .valid = 1, .image = image, .out = *out};
+                      .separate = (uint8_t)separate, .valid = 1, .image = image, .scale = *scale, .out = *out};
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
-                          VkDescriptorImageInfo *out, VkImage *image) {
+                          VkDescriptorImageInfo *out, VkImage *image, float *scale) {
     int ms = (r->type & 0x200) != 0;
     *image = VK_NULL_HANDLE;
+    *scale = 1;
     VkImageView view = VK_NULL_HANDLE;
     VkSampler samp = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
@@ -1767,7 +1774,10 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         view_t v;
         int hv;
         const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
-        if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
+        // A shader stores into it at the game's coordinates, over a dispatch or viewport of the game's size: a scaled
+        // image goes back to the game's size, and its kind of texture with it (Ryujinx blacklists such textures too).
+        if (img && storage && (r->flags & 4) && img->scale != 1) img = vk_texture_demote_locked(img);
+        if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image, *scale = img->scale > 0 ? img->scale : 1;
         if (img && storage) vk_texture_storage_bound_locked(img, (r->flags & 4) != 0);   // Ryujinx TextureUsageFlags.ImageStore
         if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
         if (!storage && !separate) {
@@ -2065,9 +2075,9 @@ static VkBufferView texel_view(VkExec *ex, int st, const GfxShaderRes *r, uint32
 // The image descriptor of slot h; in a dispatch, a compare-sampled colour image the driver cannot compare is swapped
 // for its depth twin.
 static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate, VkDescriptorImageInfo *out,
-                     int *locked) {
+                     int *locked, float *scale) {
     VkExecDraw *D = ex->draw;
-    tex_info_lookup(ex, r, h, storage, separate, out, locked);
+    tex_info_lookup(ex, r, h, storage, separate, out, locked, scale);
     if (!D->twin_dispatch || storage || separate || !h || !(r->type & 0x400)) return;
     VkImageViewType vt = res_view_type(r->type);
     if (vt != VK_IMAGE_VIEW_TYPE_2D && vt != VK_IMAGE_VIEW_TYPE_2D_ARRAY) return;
@@ -2143,15 +2153,21 @@ static VkDescriptorSet alloc_set_batched(VkExec *ex, VkDescriptorSetLayout layou
     return alloc_set(ex, layout);
 }
 
-// What support_fill reads: viewport size and point size.
+// What support_fill reads: viewport size and point size in the game's pixels, and the render target scale. The
+// translator's viewport transform (ViewportTransformDisable) and y flip of the fragment position work in the game's
+// pixels: the position it reads is divided by the scale (Ryujinx InstEmitAttribute, render_scale[0]).
 static void support_in(const VkExec *ex, float in[SUP_IN]) {
-    float k = ex->pass_scale > 1 ? (float)ex->pass_scale : 1.0f;
-    in[0] = ex->in_pass && ex->has_vp ? ex->vp[0][2] * k : (float)ex->pass_w;
-    in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] * k : (float)ex->pass_h;
-    in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
+    float k = ex->in_pass && ex->pass_scale > 0 ? ex->pass_scale : 1.0f;
+    in[0] = ex->in_pass && ex->has_vp ? ex->vp[0][2] : (float)ex->pass_w / k;
+    in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] : (float)ex->pass_h / k;
+    in[2] = (ex->point_size > 0 ? ex->point_size : 1.0f) * k;
+    in[3] = k;
 }
 
-static void support_fill(uint8_t *b, const float in[SUP_IN]) {
+// Ryujinx SupportBuffer: frag_scale_count at 176, render_scale[73] at 192 (one float per 16 bytes). render_scale[0] is
+// the render target's scale; then the fragment (or compute) stage's textures and images (sc[0]), then the vertex
+// stage's (sc[1]), which the vertex shader finds after frag_scale_count (HelperFunctionManager.GetScaleIndex).
+static void support_fill(uint8_t *b, const float in[SUP_IN], const float sc[2][SUP_SCALES], const int nsc[2]) {
     float w = in[0], h = in[1], point_size = in[2];
     memset(b, 0, SUPPORT_BYTES);
     float inv[4] = {w > 0 ? 2.0f / w : 0, h > 0 ? 2.0f / h : 0, 0, 0}, size[4] = {w, h, 0, 0};
@@ -2159,7 +2175,12 @@ static void support_fill(uint8_t *b, const float in[SUP_IN]) {
     memcpy(b + 160, size, 16);
     const float one = 1.0f;
     memcpy(b + 1392, &point_size, 4);   // point_size (translator patch 0008): vertex shaders that write none output it
-    for (int i = 0; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);   // render scale 1: the host renders at guest size
+    for (int i = 0; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);
+    memcpy(b + 192, &in[3], 4);
+    int32_t nf = nsc[0];
+    memcpy(b + 176, &nf, 4);
+    for (int g = 0, at = 1; g < 2; at += nsc[g], g++)
+        for (int i = 0; i < nsc[g] && at + i < 73; i++) memcpy(b + 192 + 16 * (at + i), &sc[g][i], 4);
 }
 
 // PLUCKOMP_BIND_STATS=1: bindings and descriptors per draw of each stage (Task 2.2's choice of the pushed stage), and how
@@ -2603,6 +2624,13 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         memcpy(D->BI.old, d, n * sizeof *d), memcpy(D->BI.mold, meta, n * sizeof *meta);
     }
     uint32_t nd = 0;
+    // The support buffer carries the render scale of each texture the shaders read it for (scale_slot), known once the
+    // texture bindings are built: it is filled after the loop, into the slot it keeps here.
+    float sc[2][SUP_SCALES];
+    int nsc[2] = {0, 0}, sup_i = -1;
+    uint32_t sup_nd = 0;
+    // A kept binding (inc) has no scale read here: with images of another scale about, every binding is built.
+    if (inc && vk_texture_scaled_any()) inc = 0, changed[0] = changed[1] = 1;
     // inc: the generations a build in this draw moved (BI_TEX, BI_BUF); per group, a binding was built since it was
     // last read. A kept binding also depends on the generations its build reads: a lookup or resolve of a binding built
     // again in this draw may move them (an entry made, a mirror created), and the bindings after it are then built too.
@@ -2642,21 +2670,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         if (meta) memset(&meta[nd], 0, cnt * sizeof *meta);
 #define BI_CUR(k) (D->BI.cur = meta ? &meta[nd + (k)] : NULL)
         if (b->kind == VK_PIPE_SUPPORT) {
-            float in[SUP_IN];
-            support_in(ex, in);
-            if (!D->B.sup_valid || MX_NE(in, D->B.sup_in, sizeof in)) {   // support_fill reads only these
-                uint8_t tmp[SUPPORT_BYTES];
-                support_fill(tmp, in);
-                MX_CPY(D->B.sup_in, in, sizeof in);
-                if (!D->B.sup_valid || MX_NE(tmp, D->B.support, SUPPORT_BYTES)) {   // a new buffer only when the contents changed
-                    VkBuffer sb;
-                    VkDeviceSize so;
-                    MX_CPY(scratch(ex, SUPPORT_BYTES, &sb, &so), tmp, SUPPORT_BYTES);
-                    MX_CPY(D->B.support, tmp, SUPPORT_BYTES);
-                    D->B.sup_buf = sb, D->B.sup_off = so, D->B.sup_valid = 1;
-                }
-            }
-            o->buffer = (VkDescriptorBufferInfo){D->B.sup_buf, D->B.sup_off, SUPPORT_BYTES};
+            sup_i = (int)i, sup_nd = nd;   // filled after the loop
         } else if (b->kind == GFX_RES_UBO) {
             for (uint32_t k = 0; k < cnt; k++) BI_CUR(k), o[k].buffer = ubo_info(ex, st, r->slot + (int)k);
         } else if (b->kind == GFX_RES_SSBO) {
@@ -2681,8 +2695,17 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                     else h = slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0;
                     if (!img && r->samp_kind != GFX_SAMP_HANDLE) h = sep_handle(ex, st, r);
                     BI_CUR(k);
-                    tex_info(ex, r, h, img, r->separate, &o[k].image, &locked);
+                    float s = 1;
+                    tex_info(ex, r, h, img, r->separate, &o[k].image, &locked, &s);
                     o[k].w[2] = (uint32_t)o[k].image.imageLayout;   // zero the tail padding
+                    if (b->scale_slot && !k) {
+                        int g = st == NVN_STAGE_VS, si = b->scale_slot - 1;
+                        for (; nsc[g] <= si; nsc[g]++) sc[g][nsc[g]] = 1;
+                        // In a fragment shader, a texture at its target's scale is fetched where the fragment is: the
+                        // negative scale has the translator add the fragment position's offset inside the scaled texel
+                        // (Ryujinx TextureBindingsManager.UpdateRenderScale).
+                        sc[g][si] = !g && gfx && ex->in_pass && s != 1 && s == ex->pass_scale ? -s : s;
+                    }
                 }
                 if (locked) vk_texture_unlock();
             }
@@ -2722,6 +2745,32 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             else w[i].pTexelBufferView = &bv[nd];
         }
         nd += cnt;
+    }
+    if (sup_i >= 0) {
+        VkDescSlot *o = &d[sup_nd];
+        VkDescSlot prev = *o;
+        float in[SUP_IN];
+        support_in(ex, in);
+        // support_fill reads only these
+        if (!D->B.sup_valid || MX_NE(in, D->B.sup_in, sizeof in) || memcmp(nsc, D->B.sup_nsc, sizeof nsc) ||
+            memcmp(sc[0], D->B.sup_sc[0], (size_t)nsc[0] * sizeof(float)) || memcmp(sc[1], D->B.sup_sc[1], (size_t)nsc[1] * sizeof(float))) {
+            uint8_t tmp[SUPPORT_BYTES];
+            support_fill(tmp, in, (const float (*)[SUP_SCALES])sc, nsc);
+            MX_CPY(D->B.sup_in, in, sizeof in);
+            memcpy(D->B.sup_nsc, nsc, sizeof nsc);
+            memcpy(D->B.sup_sc[0], sc[0], (size_t)nsc[0] * sizeof(float));
+            memcpy(D->B.sup_sc[1], sc[1], (size_t)nsc[1] * sizeof(float));
+            if (!D->B.sup_valid || MX_NE(tmp, D->B.support, SUPPORT_BYTES)) {   // a new buffer only when the contents changed
+                VkBuffer sb;
+                VkDeviceSize so;
+                MX_CPY(scratch(ex, SUPPORT_BYTES, &sb, &so), tmp, SUPPORT_BYTES);
+                MX_CPY(D->B.support, tmp, SUPPORT_BYTES);
+                D->B.sup_buf = sb, D->B.sup_off = so, D->B.sup_valid = 1;
+            }
+        }
+        o->buffer = (VkDescriptorBufferInfo){D->B.sup_buf, D->B.sup_off, SUPPORT_BYTES};
+        uint32_t set_of = n_sets == 2 && (uint32_t)sup_i >= lo[1] ? 1 : 0;
+        if (inc && memcmp(&prev, o, sizeof prev)) changed[set_of] = 1;
     }
     // Under the validation layer, a new graphics layout binds set 1 before set 0 is pushed or bound. The layer (SDK
     // 1.4.363, PipelineLayoutCompatDef::operator==) takes any two INDEPENDENT_SETS layouts as compatible, so
@@ -2831,7 +2880,7 @@ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
 static VkViewport draw_viewport(VkExec *ex) {
     float x = 0, y = 0, w = (float)ex->pass_w, h = (float)ex->pass_h;
     if (ex->has_vp) {
-        float k = ex->pass_scale > 1 ? (float)ex->pass_scale : 1.0f;
+        float k = ex->pass_scale > 0 ? ex->pass_scale : 1.0f;
         x = ex->vp[0][0] * k, y = ex->vp[0][1] * k, w = ex->vp[0][2] * k, h = ex->vp[0][3] * k;
     }
     if (w < 1) w = 1;

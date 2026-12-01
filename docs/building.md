@@ -128,9 +128,20 @@ The Display tab:
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
 | Window mode | `PLUCKOMP_WINDOW_MODE` | `windowed` (default; a window of fixed size), `borderless` (a window over the whole monitor), `fullscreen` (exclusive, in the display mode closest to the resolution at the desktop's refresh rate); unset, `PLUCKOMP_FULLSCREEN=1` means borderless | on Apply |
-| Resolution | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own | on Apply |
+| Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. It does not change what the game renders at | on Apply |
+| Game resolution | `PLUCKOMP_GAME_RESOLUTION` | `native` (default; 1920x1080 docked, 1280x720 handheld), `window` (the window's drawable area), `1280x720` to `5120x2880`; by hand any `<w>x<h>`, held to 0.5 to 4 times the native height. The size of the game's frame; render targets of the game's screen size are made that much larger. The menu shows the frame size of `native` and `window` | on Apply |
+| 3D render scale | `PLUCKOMP_RENDER_SCALE` | `60`, `80`, `100` (default), `120`, `160`, `200`, `240`: at the native game resolution the field's 3D at 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800 and 3840x2160; by hand 25 to 400. Percent of the game's own 3D resolution (1600x900 docked in the field), on top of the game resolution; the menu shows the field's 3D size each value gives with the game resolution on its row | on Apply |
+| Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D render scale goes down, to half of the one above at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
 | FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
+
+The game resolution and the 3D render scale make the game's screen-sized render targets (2D, 16:9, at least 256
+wide) larger or smaller than the game creates them; viewports, scissors, copies and the shaders' texel coordinates
+follow (`runtime/vk_texture.c` render_scale_of, `runtime/gfx_res.c`). A target a shader stores into stays at the
+game's size, with every target of its size and format: the game writes its finished frame into the window image with a
+compute pass, so the final frame and the menus drawn over it stay at the native resolution, and the 3D picture and its
+effects are rendered at the chosen one and filtered down into it. The log names each such kind ("stay at the game's
+size").
 
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the

@@ -63,6 +63,16 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
+static const Choice game_res_choices[] = {
+    {"native", "NATIVE"}, {"window", "WINDOW"}, {"1280x720", "1280 X 720"}, {"1600x900", "1600 X 900"},
+    {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
+    {"3840x2160", "3840 X 2160"}, {"5120x2880", "5120 X 2880"},
+};
+// Docked at the native game resolution the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
+// 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800, 3840x2160.
+static const Choice render_scale_choices[] = {
+    {"60", "60%"}, {"80", "80%"}, {"100", "100%"}, {"120", "120%"}, {"160", "160%"}, {"200", "200%"}, {"240", "240%"},
+};
 static const Choice window_mode_choices[] = {
     {"windowed", "WINDOWED"}, {"borderless", "BORDERLESS"}, {"fullscreen", "FULLSCREEN"},
 };
@@ -80,9 +90,18 @@ static const Row display_rows[] = {
     {"PLUCKOMP_WINDOW_MODE", "WINDOW MODE", window_mode_choices, N(window_mode_choices),
      "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the resolution "
      "below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
-    {"PLUCKOMP_WINDOW_SIZE", "RESOLUTION", resolution_choices, N(resolution_choices),
-     "The window's size, or the monitor's mode in fullscreen (the closest it has). Borderless always uses the "
-     "monitor's own resolution. Takes effect on Apply.", 0, wsys_apply_display},
+    {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
+     "The window's size, or the monitor's mode in fullscreen. Borderless uses the monitor's. What the game renders "
+     "at is the next row. Takes effect on Apply.", 0, wsys_apply_display},
+    {"PLUCKOMP_GAME_RESOLUTION", "GAME RESOLUTION", game_res_choices, N(game_res_choices),
+     "The size of the game's frame. Native is the console's: 1920x1080 docked, 1280x720 handheld. Window: the "
+     "window's size. Takes effect on Apply.", 0, gfx_res_apply},
+    {"PLUCKOMP_RENDER_SCALE", "3D RENDER SCALE", render_scale_choices, N(render_scale_choices),
+     "The 3D scene against the game's own, 1600x900 in the field docked. The value shows the 3D size it gives. "
+     "Below 100% is faster, above sharper. Takes effect on Apply.", 0, gfx_res_apply},
+    {"PLUCKOMP_DYNAMIC_RES", "DYNAMIC RESOLUTION", overlay_choices, N(overlay_choices),
+     "On: when the GPU cannot keep the frame limit, the 3D render scale drops, to half at most, and rises again "
+     "when it can. Takes effect on Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
      "30 is the game's own fixed rate; above it the game's clock follows real time. Display: the monitor's rate. "
      "Unlimited: no cap. Takes effect on Apply.", 0},
@@ -153,12 +172,44 @@ static int shown_index(int tab, int row) {
     return p ? p - 1 : row_index(&tabs[tab].rows[row]);
 }
 
+// The value a setting's row shows: changed and not applied, else the one in use.
+static const char *shown_value(const char *key) {
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int k = 0; k < tabs[t].n; k++) {
+            const Row *r = &tabs[t].rows[k];
+            if (strcmp(r->key, key)) continue;
+            int i = shown_index(t, k);
+            return i >= 0 ? r->choices[i].value : row_value(r);
+        }
+    return cfg_value(key);
+}
+
 // The text a row shows for choice i (-1: the value in use, which the row does not list).
 static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     if (i < 0) {
         snprintf(buf, cap, "%s", row_value(r));
         for (char *p = buf; *p; p++)
             if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+        return buf;
+    }
+    // Native and window: the frame size they give
+    if (r->choices == game_res_choices && (!strcmp(r->choices[i].value, "native") || !strcmp(r->choices[i].value, "window"))) {
+        int fw, fh, w3, h3;
+        gfx_res_sizes(r->choices[i].value, 1, &fw, &fh, &w3, &h3);
+        snprintf(buf, cap, "%s %dX%d", r->choices[i].name, fw, fh);
+        return buf;
+    }
+    // 3D render scale: the field's 3D size with the game resolution shown on its row
+    if (r->choices == render_scale_choices) {
+        int fw, fh, w3, h3;
+        gfx_res_sizes(shown_value("PLUCKOMP_GAME_RESOLUTION"), gfx_res_scene_scale_of(r->choices[i].value), &fw, &fh, &w3, &h3);
+        snprintf(buf, cap, "%s %dX%d", r->choices[i].name, w3, h3);
+        return buf;
+    }
+    // Dynamic resolution on and applied: the 3D render scale it uses now
+    if (r->choices == overlay_choices && !strcmp(r->key, "PLUCKOMP_DYNAMIC_RES") && !strcmp(r->choices[i].value, "1") &&
+        cfg_bool("PLUCKOMP_DYNAMIC_RES")) {
+        snprintf(buf, cap, "ON, NOW %.0f%%", gfx_res_scene_scale() * 100);
         return buf;
     }
     if (r->choices == fps_choices && !strcmp(r->choices[i].value, "display")) {
@@ -350,7 +401,7 @@ static const struct { char c; uint8_t rows[7]; } glyphs[] = {
     {'<', {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02}}, {'>', {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08}},
     {',', {0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08}}, {'\'', {0x0C, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00}},
     {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}}, {'_', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F}},
-    {';', {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08}},
+    {';', {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08}}, {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
 };
 
 static const uint8_t *glyph(char c) {

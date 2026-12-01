@@ -68,6 +68,7 @@ typedef struct Tex {
     uint64_t use_seq;             // order of the last creation or take-back among all entries
     uint64_t rel_seq;             // while released: use_seq of the newest entry placed before this release; an entry
                                   // with a later use_seq on overlapping storage replaced this one's bytes
+    uint32_t rs_gen;              // rs_gen when its scale was last checked against the render scale (rescale_check)
 } Tex;
 
 // A slot keeps what vk_texture_by_id resolved for it, so a draw binding skips the key lookup and the address chain: the
@@ -360,6 +361,61 @@ static int shadow_scale(void) {
     return scale;
 }
 
+// ---- render scale
+// Screen-sized render targets are made larger (or smaller) than the game's by the render scale, as the shadow maps
+// above: render passes scale viewports and scissors, copies their regions, and shaders sample with normalised
+// coordinates. A shader that fetches texels by integer coordinates, asks a texture's size or reads the fragment
+// position gets them in the game's units through the support buffer's render scales (vk_exec_draw.c support_fill,
+// the translator's TexelFetchScale and TextureSizeUnscale, Ryujinx's resolution scaling). Pikmin 4 renders the 3D
+// scene at 1600x900 docked in the field and 1920x1080 at the title, and the window images at 1920x1080 (720p handheld).
+//
+// Two scales: the window images (NVN_TEXTURE_FLAGS_DISPLAY) take rs_out, the game's resolution against the console's;
+// every other screen-sized render target takes rs_out * rs_scene, the 3D render scale on top. Screen-sized: a 2D
+// render target (COMPRESSIBLE or DISPLAY) of 16:9 shape at least 256 wide, not CPU-mirrored, not video. Bloom chains
+// and the like below that stay at the game's size and sample the scaled images like any texture.
+//
+// A shader that stores into an image does so at the game's coordinates over a dispatch of the game's size, which no
+// fix-up can stretch: such an image goes back to the game's size (vk_texture_demote_locked) and its kind of texture
+// (size, format, flags) is never scaled again. The scales change at run time (the F1 menu, dynamic resolution): each
+// entry compares its scale on its next use (rescale_check) and gets a new image with its content blitted over.
+static float rs_out = 1, rs_scene = 1;   // tex_lock
+static uint32_t rs_gen = 1;              // bumped when a scale or the demoted kinds change
+static volatile int32_t rs_scaled;       // an image was ever made at a scale other than 1 (vk_texture_scaled_any)
+#define RS_BLACK_MAX 64
+static struct { uint32_t w, h, format, flags; } rs_black[RS_BLACK_MAX];   // demoted kinds
+static int nblack;
+
+static int rs_kind_black(const nvn_texdesc *d) {
+    for (int i = 0; i < nblack; i++)
+        if (rs_black[i].w == d->width && rs_black[i].h == d->height && rs_black[i].format == (uint32_t)d->format &&
+            rs_black[i].flags == d->flags)
+            return 1;
+    return 0;
+}
+
+// The render scale of a texture: 0 when it is not a screen-sized render target.
+static float render_scale_of(const nvn_texdesc *d, const TexVkFormat *f, int mirrored) {
+    if (mirrored || d->target != NVN_TEXTURE_TARGET_2D) return 0;
+    if (!(d->flags & (NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_DISPLAY))) return 0;
+    if (d->flags & (NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_SPARSE |
+                    NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))
+        return 0;
+    if (d->width < 256 || d->height < 72) return 0;
+    double r = (double)d->width / d->height;
+    if (r < 1.70 || r > 1.86) return 0;
+    if (!f->depth && !f->stencil && !(features_of(f->vk) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
+    if (rs_kind_black(d)) return 1;
+    float s = d->flags & NVN_TEXTURE_FLAGS_DISPLAY ? rs_out : rs_out * rs_scene;
+    uint32_t most = vk_ctx()->props.limits.maxImageDimension2D;
+    while (s > 1 && (d->width * s > most || d->height * s > most)) s *= 0.5f;
+    return s;
+}
+
+static uint32_t scaled_extent(uint32_t v, float s) {
+    double x = floor(v * (double)s + 0.5);
+    return x < 1 ? 1 : (uint32_t)x;
+}
+
 static int shadow_scale_of(const nvn_texdesc *d, const TexVkFormat *f, uint32_t samples, int mirrored) {
     int scale = shadow_scale();
     if (scale == 1 || mirrored || samples > 1 || d->format != NVN_FORMAT_DEPTH16 || !f->depth) return 1;
@@ -369,8 +425,9 @@ static int shadow_scale_of(const nvn_texdesc *d, const TexVkFormat *f, uint32_t 
     return d->width * (uint32_t)scale <= most ? scale : 1;
 }
 
-// defer_init: the caller records the image's first transition (init_image or alias_copy).
-static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
+// defer_init: the caller records the image's first transition (init_image or alias_copy). force > 0: made at that scale
+// with memory of its own (rescale).
+static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init, float force) {
     static volatile int32_t n_unmapped, n_unsupported, n_failed, n_unbound, n_thick;
     VkCtx *c = vk_ctx();
     const nvn_texdesc *d = &t->d;
@@ -396,8 +453,11 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     case NVN_TEXTURE_TARGET_CUBEMAP: case NVN_TEXTURE_TARGET_CUBEMAP_ARRAY: layers = L.layers; break;
     default: break;
     }
-    int scale = shadow_scale_of(d, &f, d->samples > 1 ? (uint32_t)d->samples : 1, tex_mirrored(t));
-    w *= (uint32_t)scale, h *= (uint32_t)scale;
+    float scale = (float)shadow_scale_of(d, &f, d->samples > 1 ? (uint32_t)d->samples : 1, tex_mirrored(t));
+    float rs = scale == 1 ? render_scale_of(d, &f, tex_mirrored(t)) : 0;
+    if (force > 0) scale = force;
+    else if (rs > 0) scale = rs;
+    if (scale != 1) w = scaled_extent(w, scale), h = scaled_extent(h, scale);
     uint32_t levels = umax(d->levels, 1), most = 1;
     for (uint32_t s = umax(umax(w, h), depth); s > 1; s >>= 1) most++;
     if (levels > most) levels = most;
@@ -467,7 +527,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     e->f = f;
     e->pub.addr = k->addr;
     VkImage img = VK_NULL_HANDLE;
-    if (scale == 1 && nvn_gpu_only(k->addr)) {   // storage in a physical or virtual pool: alias the pool memory (section 3.2)
+    if (scale == 1 && force <= 0 && nvn_gpu_only(k->addr)) {   // storage in a physical or virtual pool: alias the pool memory (section 3.2)
         if (vkCreateImage(c->device, &ci, NULL, &img) == VK_SUCCESS && !bind_pool_memory(c, e, img, L.size)) {
             vkDestroyImage(c->device, img, NULL);
             img = VK_NULL_HANDLE;
@@ -520,7 +580,12 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     p->bound = e->bound_to != NULL;
     p->block_views = (uint8_t)block_views;
     p->fb_usage = (uint8_t)fb_usage;
-    p->scale = (uint8_t)scale;
+    p->scale = scale;
+    e->rs_gen = rs_gen;
+    if (scale != 1 && rs > 0 && !rs_scaled) {
+        rs_scaled = 1;
+        rt_log("vk: render targets scaled: %ux%u (format %#x) made %ux%u", d->width, d->height, d->format, w, h);
+    }
 
     if (!defer_init) init_new(e);
     return e;
@@ -1377,6 +1442,78 @@ static int alias_copy(Tex *e, const Tex *src) {
     return 1;
 }
 
+// ---- rescaling (render scale above)
+// e gets a new image at scale s, its content blitted over (filtered for colour, nearest for depth; not at all for a
+// multisampled image or a format the device cannot blit); the old image goes once the submission being recorded is
+// done. During a replay the copy goes into its command buffer at the current op, else into the upload batch. 0 when it
+// cannot happen now: a target of the open pass (rescaled on a later use) or a failed creation.
+static int rescale(Tex *e, float s) {
+    static volatile int32_t n_logged;
+    if (vk_exec_pass_has_image(e->pub.image)) return 0;
+    Tex *n = create_tex(&e->t, &e->key, 1, s);
+    if (!n) return 0;
+    int reopen = 0;
+    VkCommandBuffer cb = vk_exec_inline_begin(&reopen);   // VK_NULL_HANDLE outside a replay
+    int upload = !cb;
+    if (upload) cb = vk_upload_begin();
+    VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
+                                .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                .image = n->pub.image,
+                                .subresourceRange = {n->pub.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
+    barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    vkCmdPipelineBarrier2(cb, &di);
+    VkFormatFeatureFlags ff = features_of(e->pub.format);
+    int ds = (e->pub.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
+    if (e->pub.samples <= 1 && (ff & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (ff & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+        uint32_t levels = e->pub.levels < n->pub.levels ? e->pub.levels : n->pub.levels;
+        for (uint32_t lv = 0; lv < levels; lv++) {
+            VkImageBlit bl = {.srcSubresource = {e->pub.aspect, lv, 0, e->pub.layers},
+                              .dstSubresource = {n->pub.aspect, lv, 0, n->pub.layers}};
+            bl.srcOffsets[1] = (VkOffset3D){(int32_t)mip(e->pub.width, lv), (int32_t)mip(e->pub.height, lv), 1};
+            bl.dstOffsets[1] = (VkOffset3D){(int32_t)mip(n->pub.width, lv), (int32_t)mip(n->pub.height, lv), 1};
+            vkCmdBlitImage(cb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, n->pub.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+                           ds || !(ff & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+        }
+    } else if (ds) {
+        VkClearDepthStencilValue zero = {0.0f, 0};
+        VkImageSubresourceRange rg = {n->pub.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        vkCmdClearDepthStencilImage(cb, n->pub.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rg);
+    }
+    barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, ALL_RW);
+    if (upload) vk_upload_end();
+    else vk_exec_inline_end(reopen);
+    if (plat_inc32(&n_logged) <= 32)
+        rt_log("vk: texture %#llx (%ux%u format %#x) rescaled %g -> %g: %ux%u", (unsigned long long)e->key.addr,
+               e->t.d.width, e->t.d.height, e->t.d.format, e->pub.scale, s, n->pub.width, n->pub.height);
+    VkImage old = e->pub.image;
+    VmaAllocation old_mem = e->alloc;
+    VkTexImage keep = e->pub;
+    e->pub = n->pub;
+    e->pub.addr = keep.addr, e->pub.mirrored = keep.mirrored, e->pub.gpu_owned = keep.gpu_owned;
+    e->alloc = n->alloc, e->bound_to = NULL;
+    e->rs_gen = rs_gen;
+    free(n);
+    vk_exec_image_gone(old);
+    vk_exec_image_replaced(old);
+    vk_defer_image(old, old_mem);
+    tex_gen_bump(e->key.addr);
+    if (s != 1) rs_scaled = 1;
+    return 1;
+}
+
+// On each use of an entry after the scales changed: a screen-sized render target whose scale is not the one it should
+// have now is rescaled. Only during a replay, so the copy lands between the commands that wrote the old image and
+// those that use the new one; a use elsewhere (the present of a window image) waits for the next replay's.
+static void rescale_check(Tex *e) {
+    if (e->rs_gen == rs_gen || e->released || !vk_exec_recording()) return;
+    float want = render_scale_of(&e->t.d, &e->f, e->pub.mirrored);
+    if (!(want > 0) || want == e->pub.scale || rescale(e, want)) e->rs_gen = rs_gen;
+}
+
 static void entry_live(Tex *e) {
     if (!e->released) return;
     takeback_n[e->pub.gpu_owned != 0][age_bucket(coarse_ms - e->rel_ms)]++;
@@ -1391,7 +1528,7 @@ static int alias_candidate(const TexKey *k, const tex_t *t, uint32_t pos) {
     return 0;
 }
 
-static Tex *entry_of(const tex_t *t) {
+static Tex *entry_find(const tex_t *t) {
     TexKey k;
     make_key(t, &k);
     Tex *e = nvn_hm_get(&by_key, &k);
@@ -1421,7 +1558,7 @@ static Tex *entry_of(const tex_t *t) {
             tex_alias = cfg_bool("PLUCKOMP_TEX_ALIAS");
             rt_log("vk: texture aliases: %s", tex_alias ? "a new image takes the live image's content" : "a new image starts empty");
         }
-        if (!(e = create_tex(t, &k, tex_alias))) return NULL;
+        if (!(e = create_tex(t, &k, tex_alias, 0))) return NULL;
         perf_count(PERF_CNT_TEX_NEW);
         dropped_check(&k);
         e->use_seq = ++use_counter;
@@ -1462,6 +1599,13 @@ static Tex *entry_of(const tex_t *t) {
     }
     entry_live(e);
     e->t = *t;
+    return e;
+}
+
+// The entry of t, at the scale it should have now (rescale_check).
+static Tex *entry_of(const tex_t *t) {
+    Tex *e = entry_find(t);
+    if (e) rescale_check(e);
     return e;
 }
 
@@ -1675,6 +1819,7 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
         view->dsmode = NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL;
         *has_view = 1;
     }
+    if (e) rescale_check(e);
     return e;
 }
 
@@ -1740,6 +1885,7 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
         __atomic_store_n(&sepoch[id], 0, __ATOMIC_RELAXED);
     }
     Tex *e = s->ce;
+    if (e) rescale_check(e);
     // Bindings of one submit share one check, answered from the submit's write-watch snapshot (guest writes during a
     // replay race the GPU read on hardware too). After one check an entry is either uploaded or never uploads (not
     // mirrored, GPU-owned or no CPU layout), so a slot that checked its entry in this submit has nothing left to do.
@@ -1943,6 +2089,9 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
     static volatile int32_t n_astc, n_ds;
     VkCtx *c = vk_ctx();
     VkImageAspectFlags aspect;
+    // The CPU reads or writes the game's texels: a render-scaled image goes back to the game's size first
+    if (e->pub.scale != 1) vk_texture_demote_locked(&e->pub);
+    if (e->pub.scale != 1) return 0;   // a larger shadow map
     if (!write) {
         TexRead t;
         if (!texels_read_record(e, g, r, &t)) return 0;
@@ -2638,4 +2787,47 @@ void vk_texture_shutdown(void) {
     rel_head = rel_tail = NULL;
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20), memset(sepoch, 0, sizeof *sepoch << 20);   // no slot is registered: tokens 0
     unlock();
+}
+
+// ---- render scale API (vk.h)
+void vk_texture_set_render_scale(float out, float scene) {
+    if (!(out > 0)) out = 1;
+    if (!(scene > 0)) scene = 1;
+    lock();
+    if (out != rs_out || scene != rs_scene) {
+        rt_log("vk: render scale: game resolution x%g, 3D x%g", out, scene);
+        rs_out = out, rs_scene = scene;
+        rs_gen++;
+    }
+    unlock();
+}
+
+void vk_texture_render_scale(float *out, float *scene) {
+    lock();
+    if (out) *out = rs_out;
+    if (scene) *scene = rs_scene;
+    unlock();
+}
+
+int vk_texture_scaled_any(void) { return __atomic_load_n(&rs_scaled, __ATOMIC_RELAXED) != 0; }
+
+const VkTexImage *vk_texture_demote_locked(const VkTexImage *img) {
+    Tex *e = (Tex *)img;   // pub is the first member
+    if (e->pub.scale == 1 || render_scale_of(&e->t.d, &e->f, e->pub.mirrored) <= 0) return img;   // not render-scaled
+    if (!rs_kind_black(&e->t.d) && nblack < RS_BLACK_MAX) {
+        const nvn_texdesc *d = &e->t.d;
+        rs_black[nblack++] = (typeof(rs_black[0])){d->width, d->height, (uint32_t)d->format, d->flags};
+        rt_log("vk: %ux%u textures of format %#x (flags %#x) stay at the game's size: a shader stores into them",
+               d->width, d->height, d->format, d->flags);
+        rs_gen++;
+    }
+    rescale(e, 1);
+    return img;
+}
+
+const VkTexImage *vk_texture_demote(const VkTexImage *img) {
+    lock();
+    img = vk_texture_demote_locked(img);
+    unlock();
+    return img;
 }

@@ -69,7 +69,9 @@ typedef struct {
     uint64_t idle_gaps, max_gap_ns;             // gaps over 0.5 ms; the longest
 } PerfGpu;
 extern void (*perf_gpu_stats)(PerfGpu *out);
-int perf_gpu_timing(void);                      // GPU timestamps wanted: PLUCKOMP_TRACE=perf
+int perf_gpu_timing(void);                      // GPU timestamps wanted: PLUCKOMP_TRACE=perf, or dynamic resolution
+void perf_gpu_timing_force(int on);             // gfx_res.c: timestamps wanted whatever the trace
+uint64_t perf_gpu_busy_take(void);              // GPU busy ns timed since the last call (perf_gpu_busy)
 void perf_gpu_busy(uint64_t ns);                // GPU busy time of a timed submission part (vk_sync.c, any thread)
 // cfg.c: PLUCKOMP_<name> (def when unset) as a switch: 0 for "0", 1 for anything else. RT_KNOB_ON(mode) tests it (TotK
 // Recomp's A/B blocks, which made 2 mean "on in the B blocks", are not ported).

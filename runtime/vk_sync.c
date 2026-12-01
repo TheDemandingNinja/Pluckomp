@@ -311,6 +311,7 @@ void vk_sync_start(void) {
                                       .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
                                       .queueFamilyIndex = c->gfx_family};
         if (vkCreateCommandPool(c->device, &pi, NULL, &cmd_pool) != VK_SUCCESS) rt_fatal("vk: submission command pool");
+        gfx_res_apply();   // the render scales before the first texture; it may turn the GPU timing on
         if (!ts_state && perf_gpu_timing()) ts_setup(c);
         perf_gpu_stats = gpu_stats;
         uint64_t now = 0;

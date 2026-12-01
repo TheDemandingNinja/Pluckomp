@@ -1031,6 +1031,11 @@ static int add_stage(Bindings *B, const GfxShader *s, uint32_t off) {
     }
     B->b[0].stageFlags |= bit;
     B->pb[0].stages |= bit;
+    // Render scale index of a texture or image (Ryujinx TexturePass.InsertTexelFetchScale): a texture's index in the
+    // stage's texture list; an image's index after the textures that are not arrays.
+    const GfxShaderRes *tr;
+    int ntex = gfx_shader_resources(s, GFX_RES_TEX, &tr), plain = 0;
+    for (int i = 0; i < ntex; i++) plain += tr[i].count <= 1;
     for (int k = 0; k < GFX_RES_KINDS; k++) {
         const GfxShaderRes *r;
         int n = gfx_shader_resources(s, k, &r);
@@ -1040,6 +1045,8 @@ static int add_stage(Bindings *B, const GfxShader *s, uint32_t off) {
             uint32_t binding = r[i].binding + off, count = r[i].count ? r[i].count : 1;
             B->b[B->n] = (VkDescriptorSetLayoutBinding){binding, t, count, bit, NULL};
             B->pb[B->n] = (VkPipeBinding){(uint16_t)binding, (uint8_t)stage, (uint8_t)k, t, (uint16_t)count, bit, &r[i]};
+            int si = k == GFX_RES_TEX ? i : k == GFX_RES_IMG ? plain + i : -1;
+            if (si >= 0 && si < 64 && count == 1 && (r[i].flags & 2)) B->pb[B->n].scale_slot = (uint8_t)(si + 1);
             B->n++;
         }
     }

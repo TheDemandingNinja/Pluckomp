@@ -367,7 +367,10 @@ static int build_swapchain(void) {
 // on the window thread, and the driver does not report the swapchain as out of date.
 static int create_swapchain(void) {
     plat_xchg32(&g_dirty, 0);
-    if (build_swapchain()) return 1;
+    if (build_swapchain()) {
+        gfx_res_apply();   // a game resolution that follows the window follows its new size
+        return 1;
+    }
     plat_xchg32(&g_dirty, 1);
     return 0;
 }

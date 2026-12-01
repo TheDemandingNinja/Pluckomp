@@ -49,7 +49,7 @@ typedef struct {
     uint32_t width, height, samples;     // extent of that level; with blocks, in blocks
     int32_t nvn_format;                  // NVNformat of the view (VkPipeState.color_fmt / depth_fmt)
     const VkTexImage *img;               // the image (fb_usage, fb_learned)
-    uint8_t scale;                       // VkTexImage.scale
+    float scale;                         // VkTexImage.scale
 } VkExecTarget;
 
 // PLUCKOMP_TRACE=gfx: replay counters of the current frame, logged and reset at each present (vk_exec_frame_log).
@@ -86,7 +86,7 @@ typedef struct VkExec {
     int rt_resolved;                   // color[] and depth hold this command buffer's images for rt
     VkExecTarget color[8], depth;        // resolved targets
     uint32_t pass_w, pass_h, pass_layers;            // render area and layer count of the open (or next) pass
-    uint32_t pass_scale;                             // its targets' VkTexImage.scale: game viewports and scissors
+    float pass_scale;                                // its targets' VkTexImage.scale: game viewports and scissors
                                                      // are multiplied by it
     int pass_noatt;                                   // the pass has no attachment: its size follows the draws (vk_exec_noatt_dims)
     VkFormat pass_color[8], pass_depth, pass_stencil; // attachment formats of the pass (VkPipelineRenderingCreateInfo);
@@ -208,6 +208,10 @@ void vk_exec_ub_perf(void);
 // when this thread is not recording a replay. vk_exec_inline_end begins the pass again when it was open.
 // vk_exec_inline_buffer: a device buffer for transfers, destroyed when the submission completes.
 VkCommandBuffer vk_exec_inline_begin(int *reopen);
+int vk_exec_recording(void);                 // this thread records a replay (vk_exec_inline_begin has a command buffer)
+int vk_exec_pass_has_image(VkImage image);   // the open pass of the recording context renders into image
+// vk_texture.c rescale: image was replaced by another; targets resolved to it are resolved again at the next pass
+void vk_exec_image_replaced(VkImage image);
 void vk_exec_inline_end(int reopen);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).

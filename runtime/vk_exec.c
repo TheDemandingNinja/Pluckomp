@@ -115,7 +115,7 @@ WEAK void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload) {
     rt_fatal("vk: op %s is not replayed yet", nvn_op_name(op));
 }
 
-enum { W_UNRENDERABLE, W_LEVEL, W_LAYER, W_VIEW_FORMAT, W_BLOCK_VIEW, W_BLOCK_LAYERS, W_CLEAR_TARGET, W_CLEAR_MASK, W_STENCIL_MASK, W_COUNT };
+enum { W_UNRENDERABLE, W_LEVEL, W_LAYER, W_VIEW_FORMAT, W_BLOCK_VIEW, W_BLOCK_LAYERS, W_CLEAR_TARGET, W_CLEAR_MASK, W_STENCIL_MASK, W_SCALE_MIX, W_COUNT };
 
 static void warn_once(int key, const char *fmt, ...) {
     static volatile int32_t seen[W_COUNT];
@@ -378,7 +378,7 @@ static void resolve_target(const tex_t *t, const view_t *v, int has_v, int depth
     }
     o->image = img->image;
     o->img = img;
-    o->scale = img->scale ? img->scale : 1;
+    o->scale = img->scale > 0 ? img->scale : 1;
     o->format = fmt;
     o->view_type = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     o->aspect = depth_slot ? img->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
@@ -416,7 +416,10 @@ static void resolve_rt_as(VkExec *ex, int peek) {
     memcpy(fmt0, ex->pipe.color_fmt, sizeof fmt0);
     const p_set_rt *r = &ex->rt;
     int n = r->n < 0 ? 0 : r->n > 8 ? 8 : r->n;
-    uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0, scale = 1;
+    int again = 0;
+resolve:;
+    uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
+    float scale = 0, low = 0;   // the largest and smallest target scale
     for (int i = 0; i < 8; i++) {
         VkExecTarget *t = &ex->color[i];
         resolve_target(i < n ? r->color[i] : NULL, &r->cview[i], i < n && r->has_cview[i], 0, t, peek ? ex : NULL);
@@ -428,6 +431,7 @@ static void resolve_rt_as(VkExec *ex, int peek) {
         if (t->layers < layers) layers = t->layers;
         if (!samples) samples = t->samples;
         if (t->scale > scale) scale = t->scale;
+        if (!low || t->scale < low) low = t->scale;
     }
     VkExecTarget *d = &ex->depth;
     resolve_target(r->depth, &r->dview, r->has_dview, 1, d, peek ? ex : NULL);
@@ -440,6 +444,7 @@ static void resolve_rt_as(VkExec *ex, int peek) {
         if (d->layers < layers) layers = d->layers;
         if (!samples) samples = d->samples;
         if (d->scale > scale) scale = d->scale;
+        if (!low || d->scale < low) low = d->scale;
     }
     ex->pass_noatt = w == UINT32_MAX;
     if (ex->pass_noatt) {
@@ -451,7 +456,18 @@ static void resolve_rt_as(VkExec *ex, int peek) {
                              ex->vp[0][1], ex->vp[0][2], ex->vp[0][3]);
     }
     ex->pass_w = w, ex->pass_h = h, ex->pass_layers = layers;
-    ex->pass_scale = ex->pass_noatt ? 1 : scale;
+    // Targets of one pass share a scale: vk_texture.c gives every screen-sized render target the same one. A target
+    // demoted to the game's size (a shader stores into its kind) takes the others of its pass with it, once; a pass
+    // that still mixes scales renders at the smallest, whose extent bounds the render area.
+    if (!peek && scale > low && low == 1 && !again) {
+        for (int i = 0; i < 8; i++)
+            if (ex->color[i].img && ex->color[i].scale != 1) vk_texture_demote(ex->color[i].img);
+        if (d->img && d->scale != 1) vk_texture_demote(d->img);
+        again = 1;
+        goto resolve;
+    }
+    if (!peek && scale > low && low > 0) warn_once(W_SCALE_MIX, "pass with targets at scales %g and %g: rendered at %g", low, scale, low);
+    ex->pass_scale = ex->pass_noatt || !(low > 0) ? 1 : low;
     ex->pass_ncolor = (uint32_t)n;
     ex->pass_samples = samples ? samples : 1;
     ex->pipe.samples = (uint8_t)ex->pass_samples;
@@ -716,6 +732,24 @@ void vk_exec_pass_end(VkExec *ex) {
     if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp);
 }
 
+int vk_exec_recording(void) { return x_cur && x_cur->cb; }
+
+int vk_exec_pass_has_image(VkImage image) {
+    VkExec *ex = x_cur;
+    if (!ex || !ex->in_pass || !image) return 0;
+    for (int i = 0; i < 8; i++)
+        if (ex->color[i].image == image) return 1;
+    return ex->depth.image == image;
+}
+
+void vk_exec_image_replaced(VkImage image) {
+    VkExec *ex = x_cur;
+    if (!ex || ex->in_pass || !image) return;
+    int hit = ex->depth.image == image;
+    for (int i = 0; i < 8; i++) hit |= ex->color[i].image == image;
+    if (hit) ex->rt_resolved = 0;
+}
+
 VkCommandBuffer vk_exec_inline_begin(int *reopen) {
     VkExec *ex = x_cur;
     *reopen = 0;
@@ -751,9 +785,9 @@ VkBuffer vk_exec_inline_buffer(VkDeviceSize size) {
 VkRect2D vk_exec_scissor(const VkExec *ex) {
     int64_t w = ex->pass_w, h = ex->pass_h;
     if (!ex->has_scissor) return (VkRect2D){{0, 0}, {(uint32_t)w, (uint32_t)h}};
-    int64_t k = ex->pass_scale > 1 ? ex->pass_scale : 1;
-    int64_t x0 = ex->scissor.x * k, y0 = ex->scissor.y * k;
-    int64_t x1 = x0 + (int64_t)ex->scissor.w * k, y1 = y0 + (int64_t)ex->scissor.h * k;
+    double k = ex->pass_scale > 0 ? ex->pass_scale : 1;   // a scaled pass: the game's scissor in host pixels
+    int64_t x0 = (int64_t)floor(ex->scissor.x * k), y0 = (int64_t)floor(ex->scissor.y * k);
+    int64_t x1 = (int64_t)ceil(((double)ex->scissor.x + ex->scissor.w) * k), y1 = (int64_t)ceil(((double)ex->scissor.y + ex->scissor.h) * k);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > w) x1 = w;

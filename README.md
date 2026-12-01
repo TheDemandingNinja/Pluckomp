@@ -33,14 +33,15 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Gamepad (face buttons by position, as on a Switch controller) and keyboard
 - Saves kept across runs and updates
 - Launcher that builds the game from your files, starts it and updates it from GitHub Releases
-- F1 menu with settings: window mode (windowed, borderless or exclusive fullscreen), window resolution, frame limit up
-  to 144 or unlimited, console mode, run in background, and an FPS overlay
+- F1 menu with settings: window mode (windowed, borderless or exclusive fullscreen), window size, game
+  resolution, 3D render scale, dynamic resolution, frame limit up to 144 or unlimited, console mode, run in
+  background, and an FPS overlay
 
 ## Planned features
 
 - Linux builds
 - NSZ / XCZ input
-- Rendering above the game's own resolution, and upscaling
+- The final frame and menus above the native resolution (they are drawn by a compute pass), and upscaling
 - Mouse controls, input remapping, rumble and gyro
 - More settings in the F1 menu
 - Mods in the formats emulator mods use (RomFS replacements, ExeFS patches)
