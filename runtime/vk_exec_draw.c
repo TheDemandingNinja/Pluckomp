@@ -1113,12 +1113,18 @@ static void answers_for(VkExec *ex, int st, const uint8_t *ctl, uint32_t mask, G
     if (st == NVN_STAGE_VS) vk_pipeline_answers(&ex->pipe, a, NULL);
     else if (st == NVN_STAGE_FS) vk_pipeline_answers(&ex->pipe, NULL, a);
     else if (st == NVN_STAGE_GS) {}
-    else
+    else {
         for (int k = 0; k < 3; k++) {
             uint32_t l;
             memcpy(&l, ctl + 0x748 + 4 * k, 4);
             a->local[k] = (uint16_t)(l ? l : 1);
         }
+        // Shared memory bytes, the word after the workgroup size. Without it the translator declares its default of
+        // 4096 bytes and accesses past that are lost: UE4's eye adaptation histogram (8192 bytes, 64 bins for each of
+        // its 32 threads) kept half its bins and the picture came out 20 to 30 levels too bright, and the capsule
+        // shadow shader (4120 bytes) lost its capsule counters at words 1028 and 1029.
+        memcpy(&a->shared_bytes, ctl + 0x754, 4);
+    }
     typeof(D->AC[0]) *c = &D->AC[st];
     // The generation and tokens are read before the lookups (one that creates an entry changes them) and unlocked: a
     // registration racing with them is ordered after this draw, and a slot stored under older ones is only looked up
