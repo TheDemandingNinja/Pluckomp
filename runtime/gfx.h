@@ -24,14 +24,14 @@ void gfx_vsync_bind(uint64_t system_event);                // nn::vi vsync event
 uint64_t gfx_vsync_ticks(void);                            // ticks since start
 uint64_t gfx_vsync_time_ns(uint64_t tick);                 // kern_now_ns() time of a tick (pacing)
 double gfx_window_refresh_hz(void);                        // refresh rate of the window's monitor; 0 unknown
-// gfx_res.c: the render scales from PLUCKOMP_GAME_RESOLUTION, PLUCKOMP_RENDER_SCALE and PLUCKOMP_DYNAMIC_RES
+// gfx_res.c: the render scales from the window's size, PLUCKOMP_RENDER_SCALE and PLUCKOMP_DYNAMIC_RES
 void gfx_res_apply(void);                                  // reads the settings (menu Apply, new swapchain, device start)
 void gfx_res_frame(void);                                  // once per present: dynamic resolution
 float gfx_res_scene_scale(void);                           // the 3D render scale in use (1 = the game's)
-float gfx_res_out_scale_of(const char *game_res);          // the scale of a PLUCKOMP_GAME_RESOLUTION value
 float gfx_res_scene_scale_of(const char *render_scale);    // the scale of a PLUCKOMP_RENDER_SCALE value
-// The frame size a game resolution gives and the field's 3D size with a 3D render scale on top (menu labels)
-void gfx_res_sizes(const char *game_res, float scene, int *frame_w, int *frame_h, int *w3d, int *h3d);
+// The frame size a resolution "<w>x<h>" (NULL: the window's) gives and the field's 3D size with a 3D render scale on
+// top (menu labels)
+void gfx_res_sizes(const char *res, float scene, int *frame_w, int *frame_h, int *w3d, int *h3d);
 int gfx_window_focused(void);
 uint64_t gfx_presents_shown(void);                         // gfx_present.c: presents queued since the start
 

@@ -63,12 +63,7 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
-static const Choice game_res_choices[] = {
-    {"native", "NATIVE"}, {"window", "WINDOW"}, {"1280x720", "1280 X 720"}, {"1600x900", "1600 X 900"},
-    {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
-    {"3840x2160", "3840 X 2160"}, {"5120x2880", "5120 X 2880"},
-};
-// Docked at the native game resolution the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
+// Docked at 1920x1080 the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
 // 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800, 3840x2160.
 static const Choice render_scale_choices[] = {
     {"60", "60%"}, {"80", "80%"}, {"100", "100%"}, {"120", "120%"}, {"160", "160%"}, {"200", "200%"}, {"240", "240%"},
@@ -90,12 +85,10 @@ static const Row display_rows[] = {
     {"PLUCKOMP_WINDOW_MODE", "WINDOW MODE", window_mode_choices, N(window_mode_choices),
      "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the resolution "
      "below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
-    {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
-     "The window's size, or the monitor's mode in fullscreen. Borderless uses the monitor's. What the game renders "
-     "at is the next row. Takes effect on Apply.", 0, wsys_apply_display},
-    {"PLUCKOMP_GAME_RESOLUTION", "GAME RESOLUTION", game_res_choices, N(game_res_choices),
-     "The size of the game's frame. Native is the console's: 1920x1080 docked, 1280x720 handheld. Window: the "
-     "window's size. Takes effect on Apply.", 0, gfx_res_apply},
+    // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
+    {"PLUCKOMP_WINDOW_SIZE", "RESOLUTION", resolution_choices, N(resolution_choices),
+     "The window's size and the game's: it renders at it. In fullscreen the monitor's mode. Borderless uses the "
+     "monitor's size. Takes effect on Apply.", 0, wsys_apply_display},
     {"PLUCKOMP_RENDER_SCALE", "3D RENDER SCALE", render_scale_choices, N(render_scale_choices),
      "The 3D scene against the game's own, 1600x900 in the field docked. The value shows the 3D size it gives. "
      "Below 100% is faster, above sharper. Takes effect on Apply.", 0, gfx_res_apply},
@@ -192,17 +185,13 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
             if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
         return buf;
     }
-    // Native and window: the frame size they give
-    if (r->choices == game_res_choices && (!strcmp(r->choices[i].value, "native") || !strcmp(r->choices[i].value, "window"))) {
-        int fw, fh, w3, h3;
-        gfx_res_sizes(r->choices[i].value, 1, &fw, &fh, &w3, &h3);
-        snprintf(buf, cap, "%s %dX%d", r->choices[i].name, fw, fh);
-        return buf;
-    }
-    // 3D render scale: the field's 3D size with the game resolution shown on its row
+    // 3D render scale: the field's 3D size at the resolution shown on its row (borderless: the window's, the monitor's
+    // once applied)
     if (r->choices == render_scale_choices) {
         int fw, fh, w3, h3;
-        gfx_res_sizes(shown_value("PLUCKOMP_GAME_RESOLUTION"), gfx_res_scene_scale_of(r->choices[i].value), &fw, &fh, &w3, &h3);
+        const char *res =
+            strcmp(shown_value("PLUCKOMP_WINDOW_MODE"), "borderless") ? shown_value("PLUCKOMP_WINDOW_SIZE") : NULL;
+        gfx_res_sizes(res, gfx_res_scene_scale_of(r->choices[i].value), &fw, &fh, &w3, &h3);
         snprintf(buf, cap, "%s %dX%d", r->choices[i].name, w3, h3);
         return buf;
     }

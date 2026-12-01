@@ -100,7 +100,7 @@ void gfx_window_request_restart(void) {
 // (exclusive: the display is given to the window, in the display mode closest to PLUCKOMP_WINDOW_SIZE at the
 // desktop's refresh rate). Unset or not one of
 // these, PLUCKOMP_FULLSCREEN=1 (the setting before it) means borderless. PLUCKOMP_WINDOW_SIZE=<w>x<h>: client area of
-// the window, or the fullscreen resolution (the swapchain follows the window; the game image is scaled to it).
+// the window, or the fullscreen resolution (the swapchain follows the window); the game renders at it (gfx_res.c).
 static const char *const window_mode_names[] = {"windowed", "borderless", "fullscreen"};
 
 const char *gfx_window_mode_name(int mode) {
@@ -368,7 +368,7 @@ static int build_swapchain(void) {
 static int create_swapchain(void) {
     plat_xchg32(&g_dirty, 0);
     if (build_swapchain()) {
-        gfx_res_apply();   // a game resolution that follows the window follows its new size
+        gfx_res_apply();   // the game resolution is the window's: it follows its new size
         return 1;
     }
     plat_xchg32(&g_dirty, 1);

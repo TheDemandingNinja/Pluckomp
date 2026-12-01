@@ -1,10 +1,11 @@
 // The game's rendering resolution (the F1 menu's Display tab): the scales vk_texture.c makes the game's render targets
 // at (vk_texture_set_render_scale).
 //
-// PLUCKOMP_GAME_RESOLUTION: the resolution the game renders its frame at, window images and UI included. "native" is
-// the console's (1920x1080 docked, 1280x720 handheld: PLUCKOMP_OPERATION_MODE), "window" follows the window's
-// drawable area, and <w>x<h> names one. Only the height counts: the scale is height / the console's height, the game's
-// images keep their 16:9 shape, and the present fits them into the window as before.
+// The game resolution is the window's: the game renders its frame at the window's drawable area (PLUCKOMP_WINDOW_SIZE
+// windowed, the display mode in fullscreen, the monitor's size borderless), against the console's (1920x1080 docked,
+// 1280x720 handheld: PLUCKOMP_OPERATION_MODE). Only the height counts: the scale is height / the console's height,
+// held to 0.5 to 4, the game's images keep their 16:9 shape, and the present fits them into the window as before.
+// Each new swapchain re-reads it (gfx_present.c), so it follows the window.
 //
 // PLUCKOMP_RENDER_SCALE: the 3D render scale, a percentage of the game's own 3D resolution on top of the game
 // resolution. Pikmin 4 renders the field at 1600x900 docked and upscales it to the 1920x1080 window image itself, so
@@ -45,17 +46,18 @@ static double win_busy_ns;
 
 static int console_height(void) { return strcmp(cfg_value("PLUCKOMP_OPERATION_MODE"), "handheld") ? 1080 : 720; }
 
-// The game resolution scale of a PLUCKOMP_GAME_RESOLUTION value.
-float gfx_res_out_scale_of(const char *v) {
+// The game resolution scale of a resolution "<w>x<h>", or of the window's drawable area for NULL. Before the window
+// has a size (the device starts first, or it is minimized) PLUCKOMP_WINDOW_SIZE stands in for it.
+static float out_scale_of(const char *res) {
     int w = 0, h = 0;
-    if (!strcmp(v, "window")) wsys_client_size(&w, &h);
-    else if (sscanf(v, "%dx%d", &w, &h) != 2) h = 0;   // "native", or unparsable
-    if (h <= 0) return 1;
+    if (!res) wsys_client_size(&w, &h);
+    else if (sscanf(res, "%dx%d", &w, &h) != 2) h = 0;
+    if (h <= 0) gfx_cfg_window_size(&w, &h);
     float s = (float)h / (float)console_height();
     return s < 0.5f ? 0.5f : s > 4 ? 4 : s;
 }
 
-static float out_scale(void) { return gfx_res_out_scale_of(cfg_value("PLUCKOMP_GAME_RESOLUTION")); }
+static float out_scale(void) { return out_scale_of(NULL); }
 
 // The 3D render scale of a PLUCKOMP_RENDER_SCALE value (a percentage).
 float gfx_res_scene_scale_of(const char *v) {
@@ -66,10 +68,11 @@ float gfx_res_scene_scale_of(const char *v) {
 
 static float scene_scale(void) { return gfx_res_scene_scale_of(cfg_value("PLUCKOMP_RENDER_SCALE")); }
 
-// The F1 menu's labels: the frame size of a game resolution value, and the field's 3D size with a 3D render scale on
-// top. The game renders the field at 1600x900 docked, a 1920x1080 frame; handheld at the same share of 1280x720.
-void gfx_res_sizes(const char *game_res, float scene, int *frame_w, int *frame_h, int *w3d, int *h3d) {
-    float out = gfx_res_out_scale_of(game_res), k = console_height() / 1080.0f;
+// The F1 menu's labels: the frame size of a resolution (NULL: the window's), and the field's 3D size with a 3D render
+// scale on top. The game renders the field at 1600x900 docked, a 1920x1080 frame; handheld at the same share of
+// 1280x720.
+void gfx_res_sizes(const char *res, float scene, int *frame_w, int *frame_h, int *w3d, int *h3d) {
+    float out = out_scale_of(res), k = console_height() / 1080.0f;
     *frame_w = (int)lroundf(1920 * k * out), *frame_h = (int)lroundf(1080 * k * out);
     *w3d = (int)lroundf(1600 * k * out * scene), *h3d = (int)lroundf(900 * k * out * scene);
 }
