@@ -52,7 +52,8 @@ and keeps saves under `build/profile` (`--profile DIR`). It writes its log to st
 the executable.
 
 - `pluckomp.exe --selftest` - layout, dispatch table and host functions, without game files
-- `pluckomp.exe --probe-loader` - load and relocate the modules, check the bindings
+- `pluckomp.exe --probe-loader` - load and relocate the modules, check the bindings, and run v2.0.0's setjmp site at
+  `main+0x8ca6d8` (issue 3) through a longjmp and back
 - `pluckomp.exe --boot` - run the game to its first NVN call and exit 0
 - `pluckomp.exe --frames N` - run the game to its Nth present and exit 0. A window opens; shaders are translated on
   first use (the translator must be built) and cached in `shader-cache/` next to the executable, pipelines in

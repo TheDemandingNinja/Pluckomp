@@ -12,9 +12,9 @@ After a call it reloads only X0-X18 and X30: AAPCS64 has the callee preserve X19
 hold what the Cpu holds. That holds as long as no callee returns with other values in them. In TotK Recomp, which
 this file comes from, no game module imports longjmp or the C++ unwinder. Pikmin 4's main does: it imports setjmp and
 longjmp (libpng's error path) and __cxa_begin_catch, __gxx_personality_v0 and _Unwind_Resume, and sdk carries the
-unwinder. The runtime (Milestone 3) has to give a second return from setjmp and a landing pad the callee-saved
-registers the guest would see; until it does, gen.py --no-callee-saved-trust reloads those registers after every
-call too.
+unwinder. A call of setjmp reloads every register on both of its returns (gen.py Emitter.function setjmp_call). The
+C++ exception path still needs a landing pad with the callee-saved registers the guest would see; until it has one,
+gen.py --no-callee-saved-trust reloads those registers after every call too.
 
 Only plain assignments write registers in the lifted C (`c->x[n] = ...`, `c->sp = ...`), and no code takes a
 register's address, so the rewrite is textual. A register counts as dirty from a write until the next spill on some

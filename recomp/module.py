@@ -11,7 +11,7 @@ from collections import OrderedDict
 import numpy as np
 
 from lifter import Insn, Lifter, Unsupported, hx
-from nso import DT_INIT, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, Nso, R_AARCH64_RELATIVE
+from nso import DT_INIT, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, Nso, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE
 
 LIFT_CACHE = 1 << 16  # lifted instructions kept per module; analyses revisit nearby addresses only
 
@@ -31,6 +31,10 @@ def _read_encoded(img, off, enc, pc_base):
     elif app == 0x30:  # datarel
         v += pc_base
     return v, size
+
+
+# Functions that return twice: a call of one gets a landing for its longjmp (recomp/gen.py Emitter.setjmp_call).
+SETJMP = frozenset({'setjmp', '_setjmp', '__setjmp', 'sigsetjmp', '__sigsetjmp'})
 
 
 class Module:
@@ -126,3 +130,23 @@ class Module:
             if typ == R_AARCH64_RELATIVE:
                 starts.add(self.base + add)
         return sorted(a for a in starts if self.in_text(a))
+
+    def setjmp_targets(self):
+        """Addresses a call of setjmp branches to: the module's own setjmp symbols, and the PLT stubs
+        (`adrp x16, P; ldr x17, [x16, #o]; add x16, x16, #o; br x17`) whose GOT slot P + o the import of one fills."""
+        n = self.nso
+        out = {self.base + v for name, _, shndx, v, _ in n.syms if name in SETJMP and shndx}
+        got = {self.base + off for off, typ, sym, _ in n.relocs
+               if typ == R_AARCH64_JUMP_SLOT and sym < len(n.syms) and n.syms[sym][0] in SETJMP}
+        if got:
+            w = self.words
+            i = np.flatnonzero(((w[:-3] & 0x9F00001F) == 0x90000010) & ((w[1:-2] & 0xFFC003FF) == 0xF9400211)
+                               & (w[3:] == 0xD61F0220))
+            for k in i.tolist():
+                a, x = self.lo + 4 * k, int(w[k])
+                imm = ((x >> 5) & 0x7FFFF) << 2 | ((x >> 29) & 3)
+                imm -= (imm & (1 << 20)) << 1
+                slot = (a & ~0xFFF) + (imm << 12) + ((int(w[k + 1]) >> 10) & 0xFFF) * 8
+                if slot in got:
+                    out.add(a)
+        return frozenset(a for a in out if self.in_text(a))

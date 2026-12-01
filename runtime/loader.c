@@ -718,6 +718,65 @@ static void check_got(void) {
     plat_aligned_free(c);
 }
 
+// The crash of issue 3: v2.0.0 main+0x8ca6d8 calls setjmp on an object and, when an array in the object is full,
+// longjmps out of itself and returns 0x40. The longjmp goes to the return address of the setjmp call, inside the
+// lifted function (runtime/dispatch.c rt_sj_land). Here it runs with a crafted object through main's PLT stubs and
+// the lifted sdk setjmp and longjmp: a full array takes the longjmp, an array with room gets one entry and returns 0.
+// The object: +0x138 key, +0x13c and +0x148 a slot index (0), +0x150 value, +0x158 0, +0x160 slots, +0x168 entries
+// of 0x18 bytes, +0x170 capacity, +0x178 count, +0x190 an int16 0 (main+0x875e98 returns 0 at once).
+#define SJ_FN 0x70008ca6d8ull
+#define SJ_CALL 0x70008ca6f4ull
+
+static uint64_t sj_site_call(Cpu *c, uint8_t *obj, uint64_t cap, uint64_t *slots, uint8_t *entries) {
+    memset(obj, 0, 0x200);
+    memset(slots, 0, 16);
+    memset(entries, 0, 0x60);
+    *(uint32_t *)(obj + 0x138) = 7;
+    *(uint64_t *)(obj + 0x150) = 0x1111222233334444ull;
+    *(uint64_t *)(obj + 0x160) = (uint64_t)(uintptr_t)slots;
+    *(uint64_t *)(obj + 0x168) = (uint64_t)(uintptr_t)entries;
+    *(uint64_t *)(obj + 0x170) = cap;
+    return rt_call(c, SJ_FN, 2, (uint64_t)(uintptr_t)obj, (uint64_t)0);
+}
+
+static void check_setjmp_site(void) {
+    uint64_t stub = ldr_plt_stub("main", "setjmp");
+    uint32_t bl = 0x94000000u | (uint32_t)(((stub - SJ_CALL) >> 2) & 0x3FFFFFF);
+    if (!stub || !rt_dispatch_lookup(SJ_FN) || LD32(SJ_CALL) != bl) {
+        printf("setjmp site: main+0x8ca6f4 is no setjmp call in this build, skipped\n");
+        return;
+    }
+    Cpu *c = plat_aligned_alloc(sizeof(Cpu), 64);
+    memset(c, 0, sizeof *c);
+    rt_fpcr_threshold(c);
+    uint8_t *stack = mem_kernel_alloc(0x10000, 16), *obj = mem_kernel_alloc(0x200, 16);
+    uint8_t *entries = mem_kernel_alloc(0x60, 16);
+    uint64_t *slots = mem_kernel_alloc(16, 16), top = (uint64_t)(uintptr_t)stack + 0x10000;
+    c->sp = top;
+    c->excl_addr = ~0ull;
+    c->x[19] = 0x1919;
+    c->x[28] = 0x2828;
+    uint64_t full[2];
+    for (int i = 0; i < 2; i++) full[i] = sj_site_call(c, obj, 0, slots, entries);   // the second arms it again
+    uint64_t full_count = *(uint64_t *)(obj + 0x178);
+    uint64_t room = sj_site_call(c, obj, 4, slots, entries);
+    uint64_t count = *(uint64_t *)(obj + 0x178);
+    printf("setjmp site: full array -> %#llx, %#llx (count %llu); room -> %#llx (count %llu, key %u, slot %s)\n",
+           (unsigned long long)full[0], (unsigned long long)full[1], (unsigned long long)full_count,
+           (unsigned long long)room, (unsigned long long)count, *(uint32_t *)entries,
+           slots[0] == (uint64_t)(uintptr_t)entries ? "linked" : "NOT LINKED");
+    CHECK(full[0] == 0x40 && full[1] == 0x40 && full_count == 0, "the longjmp out of a full array did not return 0x40");
+    CHECK(room == 0 && count == 1 && *(uint32_t *)entries == 7 && slots[0] == (uint64_t)(uintptr_t)entries,
+          "an array with room did not get its entry");
+    CHECK(c->sp == top && c->x[19] == 0x1919 && c->x[28] == 0x2828, "callee-saved registers or SP not kept");
+    free(c->setjmps);
+    plat_aligned_free(c);
+    mem_kernel_free(slots, 16);
+    mem_kernel_free(entries, 0x60);
+    mem_kernel_free(obj, 0x200);
+    mem_kernel_free(stack, 0x10000);
+}
+
 int probe_loader(void) {
     const RtConfig *cfg = rt_config();
     hostfn_add_override(PROBE_SYMBOL, probe_override);
@@ -781,6 +840,7 @@ int probe_loader(void) {
     printf("observers installed %d (%d linked)\n", oinstalled, olinked);
     printf("nnMain identity ok (%llu refs)\n", (unsigned long long)identity_refs);
     check_got();
+    check_setjmp_site();
     printf("probe-loader: %s (%d failures)\n", failures ? "FAILED" : "passed", failures);
     return failures ? 1 : 0;
 }

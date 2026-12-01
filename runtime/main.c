@@ -367,6 +367,79 @@ static double now_s(void) { return (double)plat_now_ns() / 1e9; }
 static volatile int host_probe_hits;
 static void host_probe(Cpu *c) { host_probe_hits++; c->x[0] = 42; }
 
+// setjmp in lifted code (runtime/dispatch.c rt_sj_arm and rt_sj_land). Host stand-ins for the sdk's setjmp and
+// longjmp keep x19-x30 and SP in the buffer and branch to the saved x30, as the lifted ones do; sj_caller makes the
+// call the way recomp/gen.py emits a call of setjmp, and sj_deep longjmps from frames further down.
+static uint64_t sj_setjmp, sj_longjmp, sj_ret;
+static volatile int sj_returns;
+
+static void sj_host_setjmp(Cpu *c) {
+    uint64_t *b = (uint64_t *)(uintptr_t)c->x[0];
+    for (int i = 0; i < 12; i++) b[i] = c->x[19 + i];
+    b[12] = c->sp;
+    c->x[0] = 0;
+}
+
+static void sj_host_longjmp(Cpu *c) {
+    uint64_t *b = (uint64_t *)(uintptr_t)c->x[0], v = c->x[1];
+    for (int i = 0; i < 12; i++) c->x[19 + i] = b[i];
+    c->sp = b[12];
+    c->x[0] = v ? v : 1;
+    c->pc = c->x[30];
+    rt_dispatch(c);
+    rt_fatal("selftest: longjmp to %#llx returned", (unsigned long long)c->x[30]);
+}
+
+static __attribute__((noinline)) void sj_deep(Cpu *c, uint64_t buf, int depth) {
+    uint64_t sp = c->sp;
+    c->sp -= 0x40;
+    if (depth) sj_deep(c, buf, depth - 1);
+    c->x[19] = 0xdead;
+    c->x[0] = buf;
+    c->x[1] = 5;
+    c->x[30] = sj_ret + 0x100;
+    c->pc = sj_longjmp;
+    rt_dispatch(c);
+    c->sp = sp;
+}
+
+static __attribute__((noinline)) void sj_caller(Cpu *c, uint64_t buf) {
+    RtSetjmp sj;
+    c->x[19] = 0x1919;
+    c->x[0] = buf;
+    c->x[30] = sj_ret;
+    rt_sj_arm(c, &sj, sj_ret);
+    if (RT_SJ_SAVE(&sj) == 0) {
+        c->pc = sj_setjmp;
+        rt_dispatch(c);
+    } else {
+        rt_sj_landed(c);
+    }
+    if (++sj_returns == 1) sj_deep(c, buf, 3);
+}
+
+static void check_setjmp(void) {
+    int before = failures;
+    uint64_t *buf = mem_kernel_alloc(0x100, 16), *stack = mem_kernel_alloc(0x1000, 16);
+    Cpu *c = plat_aligned_alloc(sizeof(Cpu), 64);
+    memset(c, 0, sizeof *c);
+    rt_fpcr_threshold(c);
+    sj_ret = (uint64_t)(uintptr_t)stack;   // no function starts there: rt_dispatch lands it or fails
+    c->sp = sj_ret + 0x1000;
+    for (int round = 0; round < 2; round++) {   // the second arms the same site again
+        sj_returns = 0;
+        sj_caller(c, (uint64_t)(uintptr_t)buf);
+        CHECK(sj_returns == 2 && c->x[0] == 5 && c->x[19] == 0x1919 && c->sp == sj_ret + 0x1000,
+              "setjmp round %d: %d returns, x0 %#llx, x19 %#llx", round, sj_returns, (unsigned long long)c->x[0],
+              (unsigned long long)c->x[19]);
+    }
+    free(c->setjmps);
+    plat_aligned_free(c);
+    mem_kernel_free(stack, 0x1000);
+    mem_kernel_free(buf, 0x100);
+    printf("setjmp: longjmp back into a lifted frame: %s\n", failures > before ? "FAIL" : "ok");
+}
+
 // The instruction set build_game.py --cpu compiled for: v3 (AVX2/FMA/BMI2, the default) or v2 (SSE4.2/POPCNT).
 #ifndef RT_CPU_LEVEL
 #define RT_CPU_LEVEL 3
@@ -512,7 +585,9 @@ static int selftest(void) {
 
     check_cpu();
     check_layout();
-    uint64_t probe = hostfn_register("<selftest probe>", host_probe);
+    sj_setjmp = hostfn_register("<selftest setjmp>", sj_host_setjmp);
+    sj_longjmp = hostfn_register("<selftest longjmp>", sj_host_longjmp);
+    uint64_t probe = hostfn_register("<selftest probe>", host_probe);   // the last: probe + 16 stays unregistered
 
     double t0 = now_s();
     hostfn_seal();
@@ -540,6 +615,7 @@ static int selftest(void) {
     mem_kernel_free(k1, 0x200);
     CHECK(mem_kernel_alloc(0x200, 16) == k1, "a freed kernel-region block is not reused");
     check_memory();
+    check_setjmp();
 
     float used, total, proc;
     plat_mem_info(&used, &total, &proc);

@@ -19,8 +19,9 @@
   spin-wait and hook machinery; noted in `THIRD_PARTY_NOTICES.md`
 - [x] Lift every function in `main`, `subsdk0` and `sdk` of v2.0.0
 - [x] Differential tests against Unicorn pass on Pikmin 4's own code (`tests/diff/`)
-- [ ] Callee-saved registers across setjmp / longjmp and C++ exceptions, which Pikmin 4's `main` uses
-  (recomp/regs.py; needs the runtime of Milestone 3)
+- [x] setjmp / longjmp: a call of setjmp gets a host jump point in its frame, and rt_dispatch lands the longjmp
+  there (runtime/cpu.h RtSetjmp; issue 3)
+- [ ] Callee-saved registers across C++ exceptions, which Pikmin 4's `main` uses (recomp/regs.py)
 
 ## Milestone 3 - Boot
 

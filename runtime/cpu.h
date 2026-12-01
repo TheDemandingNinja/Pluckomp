@@ -19,7 +19,7 @@ typedef struct __attribute__((aligned(16))) Cpu {
     uint64_t fpcr;           // 320: guest FPCR/FPSR (portable FP/SIMD lowering only; the asm path uses the host's)
     uint64_t fpsr;           // 328
     uint64_t excl_val_hi;    // 336: upper half of a 128-bit exclusive pair (LDXP/LDAXP of two X registers)
-    uint64_t _pad0;          // 344
+    void *setjmps;           // 344: armed setjmp call sites (runtime/dispatch.c rt_sj_arm), NULL before the first
     float fp_th_s[4];        // 352: FP result check threshold, every lane (rt_fpcr_threshold, runtime/simd_fp.h FOKT)
     double fp_th_d[2];       // 368
     __uint128_t fp_arg[3];   // 384: operands of a vector FP op handed to its slow path (runtime/simd_fp.h FN(vredo))
@@ -35,8 +35,31 @@ _Static_assert(offsetof(Cpu, fpsr) == 328, "fpsr");
 _Static_assert(offsetof(Cpu, fp_th_s) == 352 && offsetof(Cpu, fp_th_d) == 368, "fp_th");
 _Static_assert(offsetof(Cpu, fp_arg) == 384, "fp_arg");
 _Static_assert(offsetof(Cpu, v) == 512, "v");
+_Static_assert(offsetof(Cpu, setjmps) == 344, "setjmps");
 
 typedef void (*GuestFn)(Cpu *);
+
+// setjmp in lifted code. A guest longjmp restores the callee-saved registers and SP into the Cpu and branches to the
+// return address of the setjmp call, which lies inside a lifted function: no function starts there. recomp/gen.py
+// therefore emits each call of setjmp as
+//     rt_sj_arm(c, &sj, ret); if (RT_SJ_SAVE(&sj) == 0) <call setjmp>; else rt_sj_landed(c); <reload every register>
+// with sj in the calling function's frame, which is still running when the longjmp comes. rt_dispatch, finding no
+// function at the longjmp's target, looks for an armed site with that return address and the Cpu's SP and jumps back
+// into its frame (runtime/dispatch.c rt_sj_land). rt_sj_landed marks the second return for recomp/vlocals.py, which
+// reloads the V registers there; without V locals it does nothing.
+typedef struct RtSetjmp {
+    _Alignas(16) unsigned char jmp[256];   // PlatJmp (runtime/platform/platform.h)
+} RtSetjmp;
+void rt_sj_arm(Cpu *c, RtSetjmp *s, uint64_t ret);
+static inline void rt_sj_landed(Cpu *c) { (void)c; }
+#ifdef _WIN32
+// runtime/platform/win32.c plat_jmp_save
+int rt_sj_save(RtSetjmp *s) __asm__("plat_jmp_save") __attribute__((returns_twice, nothrow));
+#define RT_SJ_SAVE(s) rt_sj_save(s)
+#else
+#include <setjmp.h>
+#define RT_SJ_SAVE(s) setjmp(*(jmp_buf *)(void *)(s)->jmp)
+#endif
 
 // ---- runtime services (runtime/*.c)
 void rt_dispatch(Cpu *c);                 // call function at c->pc

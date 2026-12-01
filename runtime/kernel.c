@@ -1480,6 +1480,7 @@ static void thr_free(RtThread *t) {   // holding G; t has exited and its handle 
         }
     mem_kernel_free(t->tlr, TLR_SIZE + THREAD_OBJ_SIZE);
     mem_kernel_free(t->tls, TLS_SIZE);
+    free(t->cpu->setjmps);   // runtime/dispatch.c rt_sj_arm
     plat_aligned_free(t->cpu);
     free(t);
 }
@@ -2291,6 +2292,7 @@ void kern_fiber_initialize(Cpu *c) {
     } else if (f->host) {
         plat_fiber_free(f->host);
     }
+    if (f->addr) free(f->cpu->setjmps);   // a fiber initialised again (runtime/dispatch.c rt_sj_arm)
     memset(f->cpu, 0, sizeof *f->cpu);
     rt_fpcr_threshold(f->cpu);
     f->cpu->excl_addr = ~0ull;

@@ -180,6 +180,52 @@ GuestFn rt_dispatch_lookup(uint64_t pc) {
     return g_ready ? host_lookup(pc) : NULL;
 }
 
+// Armed setjmp call sites of one Cpu (runtime/cpu.h RtSetjmp), oldest first. The table holds no pointer into a host
+// frame other than the jump buffer, which is only used for a landing, so frames that returned since leave nothing
+// that is followed: their entries are dropped when a site deeper or equal on the guest stack arms, or when a landing
+// unwinds past them.
+#define SJ_MAX 32
+typedef struct { uint32_t n; struct { uint64_t ret, sp; RtSetjmp *s; } e[SJ_MAX]; } SjTable;
+_Static_assert(sizeof(PlatJmp) <= sizeof(((RtSetjmp *)0)->jmp), "RtSetjmp holds a PlatJmp");
+
+void rt_sj_arm(Cpu *c, RtSetjmp *s, uint64_t ret) {
+    SjTable *t = c->setjmps;
+    if (!t) {
+        t = calloc(1, sizeof *t);
+        if (!t) rt_fatal("setjmp: out of memory");
+        c->setjmps = t;
+    }
+    // Sites below the caller's SP belong to frames that have returned; the same site at the same SP is armed again.
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < t->n; i++)
+        if (t->e[i].sp > c->sp || (t->e[i].sp == c->sp && t->e[i].ret != ret)) t->e[n++] = t->e[i];
+    if (n == SJ_MAX) {   // the oldest goes: the outermost frame, whose longjmp is the least likely to come
+        memmove(&t->e[0], &t->e[1], (SJ_MAX - 1) * sizeof t->e[0]);
+        n--;
+    }
+    t->e[n].ret = ret;
+    t->e[n].sp = c->sp;
+    t->e[n].s = s;
+    t->n = n + 1;
+}
+
+// A longjmp to the return address of an armed setjmp call: back into the frame of the function that made it, whose
+// second return (rt_sj_landed) reloads its registers from the Cpu the guest longjmp has set. The frames in between
+// are left without unwinding, as plat_jmp_go does for ExitThread.
+static void rt_sj_land(Cpu *c) {
+    SjTable *t = c->setjmps;
+    if (!t) return;
+    for (uint32_t i = t->n; i-- > 0;) {
+        if (t->e[i].ret != c->pc || t->e[i].sp != c->sp) continue;
+        RtSetjmp *s = t->e[i].s;
+        uint32_t n = 0;
+        for (uint32_t k = 0; k < t->n; k++)
+            if (t->e[k].sp >= c->sp) t->e[n++] = t->e[k];
+        t->n = n;
+        plat_jmp_go((PlatJmp *)(void *)s->jmp);
+    }
+}
+
 __attribute__((noinline, noreturn, cold)) static void dispatch_fail(Cpu *c) {
     char at[64], lr[64];
     uint64_t pc = c->pc;
@@ -194,7 +240,10 @@ __attribute__((noinline, noreturn, cold)) static void dispatch_fail(Cpu *c) {
 // Host functions, and the fatal error. A separate tail call keeps the fast path below free of a stack frame.
 __attribute__((noinline)) static void dispatch_slow(Cpu *c) {
     GuestFn f = g_ready ? host_lookup(c->pc) : NULL;
-    if (!f) dispatch_fail(c);
+    if (!f) {
+        rt_sj_land(c);   // returns when c->pc is no armed setjmp site
+        dispatch_fail(c);
+    }
     __attribute__((musttail)) return f(c);
 }
 

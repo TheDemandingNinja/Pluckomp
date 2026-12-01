@@ -37,7 +37,10 @@ over in design. The game-specific half (patches, version tables, renderer quirks
 - Every emitted file carries `GENERATED_MARKER` so the content guard keeps it out of git.
 - Differential tests against Unicorn (`tests/diff/`, test-only, never linked into the game).
 - Unlike TotK, Pikmin 4's `main` imports `setjmp` / `longjmp` and the C++ exception runtime; generated code trusts
-  AAPCS64 callee-saved registers across calls (`recomp/regs.py`), which the runtime must uphold for those paths.
+  AAPCS64 callee-saved registers across calls (`recomp/regs.py`), which the runtime must uphold for those paths. A
+  call of setjmp arms a host jump point in the calling function's frame and reloads every register after it; a
+  longjmp to its return address, where no function starts, lands there through `rt_dispatch` (`runtime/cpu.h`
+  `RtSetjmp`). C++ exceptions are not handled yet.
 
 ### 3. Host (`runtime/`)
 

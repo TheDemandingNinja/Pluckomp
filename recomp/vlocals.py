@@ -57,6 +57,9 @@ PLAIN = '\n    const unsigned VMASK = 0; u128 *const vr = c->v; unsigned vd_ = 0
 
 FN = re.compile(r'^(?:static )?void (?:f|fb)_[0-9a-f]+\(Cpu \*c\) \{$', re.M)
 CALL = re.compile(r'\b(?:f|fb)_[0-9a-f]+\(c\);|\brt_dispatch\(c\);|\brt_(?:svc|udf|brk)\(c,[^;]*;')
+# The second return of a setjmp call (recomp/gen.py Emitter.function setjmp_call): the guest longjmp left every V
+# register in c->v, and the locals hold whatever they held before.
+LANDED = re.compile(r'\brt_sj_landed\(c\);')
 RET = re.compile(r'(?:__attribute__\(\(musttail\)\)\s*)?\breturn\b[^;]*;')
 RET_BLOCK = re.compile(r'(\{ [^{}]*?(?:__attribute__\(\(musttail\)\) )?return\b[^;]*; \})')
 LANE = re.compile(r'\(\((\w+) \*\)&c->v\[')
@@ -215,6 +218,9 @@ def rewrite_one(body, k, trust, stats):
     store = ''.join(f'VSYNC_OUT_D({r}); ' for r in sorted(written))
     stats['v_local_functions'] += 1
     stats['v_local_registers'] += len(local)
+
+    land = '{ ' + load + 'vd_ = 0; }'
+    body = LANDED.sub(lambda m: land, body)
 
     def at_ret(m):
         stats['v_exit_syncs'] += 1

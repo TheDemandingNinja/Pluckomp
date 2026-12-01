@@ -255,6 +255,7 @@ class Emitter:
         self.kept = regs.CALLEE_SAVED if callee_saved else frozenset()   # not reloaded after a call
         self.v_locals = v_locals   # recomp/vlocals.py: V registers per function in C locals (0: all in c->v)
         self.v_trust = v_trust     # with v_locals: V8-V15 are not reloaded after a call
+        self.setjmp = mod.setjmp_targets()   # recomp/module.py: a call there returns twice
         self.stats = Counter()
         self.unsupported = Counter()
 
@@ -395,6 +396,27 @@ class Emitter:
             self.stats['external_calls'] += 1
             return f'c->x[30] = {hx(a + 4)}; {spill}c->pc = {hx(t)}; rt_dispatch(c);{reload_call}'
 
+        # A call of setjmp (runtime/cpu.h RtSetjmp): the jump buffer in this frame is armed with the return address,
+        # a longjmp comes back through RT_SJ_SAVE's second return, and every register is reloaded from the Cpu on
+        # both paths, since the guest longjmp has set the callee-saved ones. A function whose body is fb_<entry>
+        # leaves its frame on every redispatch, so its calls stay plain and a longjmp to them still fails.
+        jmpbufs = []
+
+        def setjmp_call(t, a):
+            if not local:
+                self.stats['setjmp_calls_plain'] += 1
+                return call(t, a)
+            self.stats['setjmp_calls'] += 1
+            v = f'sj_{a + 4:x}'
+            jmpbufs.append(f'    RtSetjmp {v};')
+            if t in starts:
+                refs.add(t)
+                callee = f'{fname(t)}(c);'
+            else:
+                callee = f'{{ c->pc = {hx(t)}; rt_dispatch(c); }}'
+            return (f'c->x[30] = {hx(a + 4)}; {spill}rt_sj_arm(c, &{v}, {hx(a + 4)}); '
+                    f'if (RT_SJ_SAVE(&{v}) == 0) {callee} else rt_sj_landed(c);{reload}')
+
         def op(i, code):
             code = fx(i, code)
             return f'{spill}{code}{reload}' if regs.ESCAPE.search(code) else code
@@ -422,7 +444,7 @@ class Emitter:
                 j = jump(ins.target, i)
                 emit(i, '    ' + j if k == 'b' else f'    if ({fx(i, ins.cond)}) {{ {j} }}')
             elif k == 'bl':
-                emit(i, '    ' + call(ins.target, a))
+                emit(i, '    ' + (setjmp_call if ins.target in self.setjmp else call)(ins.target, a))
             elif k == 'blr':
                 emit(i, f'    c->pc = {ins.target}; c->x[30] = {hx(a + 4)}; {spill}rt_dispatch(c);{reload_call}')
             elif k == 'br':
@@ -461,6 +483,7 @@ class Emitter:
         else:
             out += [line for _, line in body]
         out.append('}')
+        out[1:1] = jmpbufs   # local is set: out[0] opens f_<entry>
         if self.v_locals:
             out = vlocals.rewrite('\n'.join(out), self.v_locals, self.v_trust, self.stats).split('\n')
         self.stats['functions'] += 1
