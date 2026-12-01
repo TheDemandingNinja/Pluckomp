@@ -1168,7 +1168,10 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
         const char *sep = "";
         o += sprintf(o, ",\"tex\":{");
         for (int i = 0; i < 32; i++)
-            if (a->tex_type[i] && a->tex_type[i] < COUNT(tex_names)) o += sprintf(o, "%s\"%d\":\"%s\"", sep, i, tex_names[a->tex_type[i]]), sep = ",";
+            if ((a->tex_type[i] & ~GFX_TEX_STENCIL) && (a->tex_type[i] & ~GFX_TEX_STENCIL) < COUNT(tex_names))
+                o += sprintf(o, "%s\"%d\":\"%s%s\"", sep, i, tex_names[a->tex_type[i] & ~GFX_TEX_STENCIL],
+                             a->tex_type[i] & GFX_TEX_STENCIL ? "_stencil" : ""),
+                    sep = ",";   // _stencil: the translator declares a usampler (Program.cs QueryTextureIsStencil)
         sep = "";
         o += sprintf(o, "},\"img\":{");
         for (int i = 0; i < 32; i++)

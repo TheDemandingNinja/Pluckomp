@@ -59,12 +59,18 @@ static class Xlate
         public int QueryTextureArrayLengthFromPool() => 32;
 
         string Get(string table, int slot) => _job[table] is JsonObject t && t[slot.ToString()] is JsonNode n ? (n is JsonObject o ? (string)o["type"] : (string)n) : null;
+        // The c2 texture slot of a handle. A handle packed from two c2 words (TextureHandleType.SeparateSamplerHandle) may
+        // name the sampler word first, and the word in the texture range is the texture, as the runtime tells them apart
+        // (gfx_shader.c packed_handle). UE4's blob shadow and haze shaders read their stencil texture through such
+        // handles (0x1017015E: sampler at c2 +0x578, texture at +0x170).
         int TexSlot(int handle, int cbufSlot)
         {
-            (int off0, _, _) = TextureHandle.UnpackOffsets(handle);
-            int bytes = off0 * 4;
-            return (cbufSlot < 0 || (cbufSlot & 0xffff) == 2) && bytes >= TexBase && bytes < SampBase && (bytes - TexBase) % 8 == 0 ? (bytes - TexBase) / 8 : -1;
+            if (cbufSlot >= 0 && (cbufSlot & 0xffff) != 2) return -1;
+            (int off0, int off1, TextureHandleType type) = TextureHandle.UnpackOffsets(handle);
+            int slot = SlotAt(off0 * 4);
+            return slot < 0 && type == TextureHandleType.SeparateSamplerHandle ? SlotAt(off1 * 4) : slot;
         }
+        static int SlotAt(int bytes) => bytes >= TexBase && bytes < SampBase && (bytes - TexBase) % 8 == 0 ? (bytes - TexBase) / 8 : -1;
         public SamplerType QuerySamplerType(int handle, int cbufSlot = -1)
         {
             int slot = TexSlot(handle, cbufSlot);
@@ -72,6 +78,7 @@ static class Xlate
             string t = slot >= 0 ? Get("tex", slot) ?? Get("img", slot) : null;
             if (t == null) { Notes.Add($"texture handle {handle:X} (bank {cbufSlot}, slot {slot}) has no type, taken as 2D"); return SamplerType.Texture2D; }
             if (t.EndsWith("_depth")) t = t.Substring(0, t.Length - 6);   // depth-format texture: same sampler type here; the host binds a depth view
+            if (t.EndsWith("_stencil")) t = t.Substring(0, t.Length - 8); // stencil plane: same sampler type, unsigned texels (QueryTextureIsStencil)
             return t switch
             {
                 "1d" => SamplerType.Texture1D, "1darray" => SamplerType.Texture1D | SamplerType.Array,
@@ -80,6 +87,14 @@ static class Xlate
                 "3d" => SamplerType.Texture3D, "cube" => SamplerType.TextureCube, "cubearray" => SamplerType.TextureCube | SamplerType.Array,
                 _ => SamplerType.Texture2D,
             };
+        }
+        // A "_stencil" answer is a depth-stencil texture sampled through its stencil plane: the host binds an integer view,
+        // so the translator declares a usampler and bitcasts its texels (patch 0018-stencil-plane-textures).
+        public bool QueryTextureIsStencil(int handle, int cbufSlot = -1)
+        {
+            int slot = TexSlot(handle, cbufSlot);
+            if (slot >= 0) TexQueried.Add(slot);   // the answer selects the translation, so the slot's type is part of its key
+            return slot >= 0 && Get("tex", slot) is string t && t.EndsWith("_stencil");
         }
         public TextureFormat QueryTextureFormat(int handle, int cbufSlot = -1)
         {

@@ -168,6 +168,9 @@ static void make_key(const tex_t *t, TexKey *k) {
     memset(k, 0, sizeof *k);
     k->addr = (uintptr_t)t->mem;
     k->d = t->d;
+    // A descriptor that samples the stencil plane (TextureBuilderSetDepthStencilMode) names the same storage as the
+    // depth target: it shares the target's image, and slot_resolve selects the plane with a view instead.
+    k->d.stencil_mode = 0;
     k->has_layout = t->has_layout;
     memcpy(k->layout, t->layout, 8);
 }
@@ -1658,6 +1661,15 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
             view->set_swizzle = 1;
             *has_view = 1;
         }
+    }
+    // The descriptor's depth-stencil mode, as the swizzle above: the stencil plane is picked on the texture
+    // (TextureBuilderSetDepthStencilMode), and a view's own TextureViewSetDepthStencilMode takes precedence.
+    // vk_exec_draw.c vk_exec_view_aspect reads it from the view.
+    if (e && s->t.d.stencil_mode && !(*has_view && view->set_dsmode)) {
+        if (!*has_view) memset(view, 0, sizeof *view);
+        view->set_dsmode = 1;
+        view->dsmode = NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL;
+        *has_view = 1;
     }
     return e;
 }

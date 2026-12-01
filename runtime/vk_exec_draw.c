@@ -845,9 +845,9 @@ static VkComponentSwizzle swz_of(uint8_t s) {
     }
 }
 
-// A view in STENCIL mode samples the stencil plane (TextureViewSetDepthStencilMode); otherwise depth wins. The
-// translator declares every sampled image float and the shader takes the raw bits, as for integer formats (nxnative
-// nvn_mtl.m).
+// A view in STENCIL mode samples the stencil plane (TextureViewSetDepthStencilMode, or the texture's own
+// TextureBuilderSetDepthStencilMode, which vk_texture.c slot_resolve turns into such a view); otherwise depth wins. A
+// stencil view is declared a usampler (type_of_handle's GFX_TEX_STENCIL) and the shader takes the raw bits.
 VkImageAspectFlags vk_exec_view_aspect(const VkTexImage *img, const view_t *v, int hv) {
     if (hv && v->set_dsmode && v->dsmode == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL && (img->aspect & VK_IMAGE_ASPECT_STENCIL_BIT))
         return VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -912,6 +912,12 @@ static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, 
                     sw[i] = img->chan[sw[i] - NVN_TEXTURE_SWIZZLE_R];
             }
     }
+    // Vulkan returns stencil in R and leaves G, B, A undefined; Maxwell returns it in every component, and UE4 reads it
+    // from .y (STENCIL_COMPONENT_SWIZZLE). R goes everywhere here; the translator also broadcasts the X component of a
+    // stencil plane (patch 0018), since a driver need not apply a view's swizzle to a stencil aspect.
+    if (aspect == VK_IMAGE_ASPECT_STENCIL_BIT)
+        for (int i = 0; i < 4; i++)
+            if (sw[i] >= NVN_TEXTURE_SWIZZLE_R && sw[i] <= NVN_TEXTURE_SWIZZLE_A) sw[i] = NVN_TEXTURE_SWIZZLE_R;
     uint32_t swz = (uint32_t)sw[0] | (uint32_t)sw[1] << 8 | (uint32_t)sw[2] << 16 | (uint32_t)sw[3] << 24;
     ViewKey k = {img->image, img->format, vt, aspect, l0, nl, y0, ny, swz};
     if (!view_of.klen) nvn_hm_init(&view_of, sizeof(ViewKey)), nvn_hm_init(&views_by_image, sizeof(VkImage));
@@ -1099,11 +1105,15 @@ static int wt_find(uint64_t serial, int st, const GfxShader **s) {
     return __atomic_load_n(&set[w].key, __ATOMIC_ACQUIRE) == k;
 }
 
-static uint8_t type_of_handle(uint64_t h) {   // texture lock held
+// GFX_TEX_* of handle h; with `sampled`, plus GFX_TEX_STENCIL when it samples a stencil plane (an integer view the
+// translator must declare as a usampler). Texture lock held.
+static uint8_t type_of_handle(uint64_t h, int sampled) {
     view_t v;
     int hv;
     const VkTexImage *img = h ? vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv) : NULL;
-    return img ? (uint8_t)gfx_type_of(img, &v, hv) : 0;
+    if (!img) return 0;
+    int stencil = sampled && vk_exec_view_aspect(img, &v, hv) == VK_IMAGE_ASPECT_STENCIL_BIT;
+    return (uint8_t)(gfx_type_of(img, &v, hv) | (stencil ? GFX_TEX_STENCIL : 0));
 }
 
 // The answers of stage st for the slots in mask; the types of other slots stay zero.
@@ -1138,9 +1148,9 @@ static void answers_for(VkExec *ex, int st, const uint8_t *ctl, uint32_t mask, G
         int imiss = c->img[slot] != hi || !c->itok[slot] || slot_moves(ex, hi) || !slot_still(&c->igen[slot], c->itok[slot], hi, gen);
         uint64_t tt = tmiss ? token_of(h) : 0, it = imiss ? token_of(hi) : 0;
         if ((tmiss || imiss || check) && !locked) vk_texture_lock(), locked = 1, D->BS.ac_miss++;
-        if (tmiss) c->tt[slot] = type_of_handle(h), c->tex[slot] = h, c->ttok[slot] = tt, c->tgen[slot] = gen;
-        if (imiss) c->it[slot] = type_of_handle(hi), c->img[slot] = hi, c->itok[slot] = it, c->igen[slot] = gen;
-        if (check && (type_of_handle(h) != c->tt[slot] || type_of_handle(hi) != c->it[slot]))   // PLUCKOMP_SHADER_MEMO=check
+        if (tmiss) c->tt[slot] = type_of_handle(h, 1), c->tex[slot] = h, c->ttok[slot] = tt, c->tgen[slot] = gen;
+        if (imiss) c->it[slot] = type_of_handle(hi, 0), c->img[slot] = hi, c->itok[slot] = it, c->igen[slot] = gen;
+        if (check && (type_of_handle(h, 1) != c->tt[slot] || type_of_handle(hi, 0) != c->it[slot]))   // PLUCKOMP_SHADER_MEMO=check
             rt_fatal("vk_exec: kept texture types of stage %d slot %d differ from a lookup", st, slot);
         a->tex_type[slot] = c->tt[slot], a->img_type[slot] = c->it[slot];
     }
@@ -1748,10 +1758,10 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
         if (!storage && !separate) {
             // A depth texture sampled without a compare reads one texel on the Switch, whatever the sampler's filter:
-            // blending neighbouring depths puts reconstructed positions in mid-air at object edges (shadow masks).
+            // blending neighbouring depths puts reconstructed positions in mid-air at object edges (shadow masks). A
+            // stencil view is an integer view, which Vulkan only samples with nearest filtering.
             int sid = (int)(h >> 20 & 0xfff);
-            int point = img && (img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && !(r->type & 0x400) &&
-                        vk_exec_view_aspect(img, &v, hv) != VK_IMAGE_ASPECT_STENCIL_BIT;
+            int point = img && (img->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && !(r->type & 0x400);
             samp = point ? vk_sampler_point_by_id_locked(sid) : vk_sampler_by_id_locked(sid);
         }
     }
