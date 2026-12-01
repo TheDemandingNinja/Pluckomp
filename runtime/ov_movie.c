@@ -25,10 +25,11 @@
 // Decoding runs on one host worker thread per decoder (libvpx adds its own tile threads), never on the game's threads:
 // SendInputBufferForDecode queues the input and returns. Events the worker owes (input free, format changed, error) are
 // signalled at the next entry call or present, whichever comes first.
-// Pacing: decoded frames are handed over when their presentation time is due, counted from the first frame (movie_tick,
-// at every present on the presenting guest thread), at most one per present; a frame due within half a present from
-// now counts as due (track_period). When the game falls behind, a frame more than 1.5 periods late is dropped if the
-// next one is due too. PLUCKOMP_MOVIE_PACE=0 hands every decoded frame over at the next present.
+// Pacing: decoded frames are handed over when their presentation time is due, counted from the first frame, or from
+// the first after the times went back when a movie loops (movie_tick, at every present on the presenting guest
+// thread), at most one per present; a frame due within half a present from now counts as due (track_period). When the
+// game falls behind, a frame more than 1.5 periods late is dropped if the next one is due too. PLUCKOMP_MOVIE_PACE=0
+// hands every decoded frame over at the next present.
 // Status values as TotK Recomp names them.
 #include <emmintrin.h>
 #include <stdint.h>
@@ -102,6 +103,8 @@ typedef struct {
     unsigned owed;                           // events to signal on the next guest thread (bit per MOVIE_EV_*)
     uint64_t t0;                             // host time of the first frame handed over (pacing)
     int64_t pts0;                            // its presentation time (us)
+    int64_t last_time, last_step;            // presentation time of the last frame handed over, and the step to it (us)
+    uint64_t last_due;                       // host time that frame was due (ns); 0 before the first
     MovieStats st;
     PlatMutex mu;
     PlatCond work, idle;
@@ -377,6 +380,7 @@ static void reset_queues(Movie *m) {
     m->npending = m->nready = m->ndecoded = 0;
     m->eos_in = 0;
     m->t0 = 0;
+    m->last_due = 0;
 }
 static void release_codec(Movie *m) {   // m->mu held, worker quiesced
     if (m->vpx_live) {
@@ -426,8 +430,23 @@ static void release_due(Movie *m, uint64_t now) {
         m->owed |= 1u << MOVIE_EV_OUTPUT;
         return;
     }
+    // A looping movie starts its times again without a Flush: the title movie (MOV_Title_Outdoor.webm) goes from
+    // 58.303 s back to 1.403 s. Counted from the first loop's anchor, every frame of the next one was overdue: the drop
+    // below emptied the queue and the rest were handed over one per present as fast as they decoded, so the title
+    // background ran fast until the game's own player had skipped ahead, and then waited for its clock. The count starts
+    // again at a time before the last one handed over, one step (the last frame's duration) after that frame was due.
+    if (m->last_due && !(m->decoded[0].flags & MOVIE_FLAG_EOS) && m->decoded[0].time < m->last_time) {
+        int64_t step = m->last_step > 0 && m->last_step <= 200000 ? m->last_step : 0;
+        uint64_t t0 = m->last_due + (uint64_t)step * 1000;
+        if (m->t0 != t0 || m->pts0 != m->decoded[0].time)   // once per restart: the same until this frame is handed
+            rt_log("movie: times start again (%lld us after %lld us); pacing counts from this frame",
+                   (long long)m->decoded[0].time, (long long)m->last_time);
+        m->t0 = t0;
+        m->pts0 = m->decoded[0].time;
+    }
+    // The drop stops where the times go back: frames past that point are paced from a new start.
     while (m->ndecoded > 1 && m->t0 && !(m->decoded[0].flags & MOVIE_FLAG_EOS) &&
-           !(m->decoded[1].flags & MOVIE_FLAG_EOS)) {
+           !(m->decoded[1].flags & MOVIE_FLAG_EOS) && m->decoded[1].time > m->decoded[0].time) {
         uint64_t due = due_at(m, &m->decoded[0]), next = due_at(m, &m->decoded[1]);
         if (now < next || now - due <= (next - due) * 3 / 2) break;
         m->out_held[m->decoded[0].index] = 0;
@@ -436,15 +455,22 @@ static void release_due(Movie *m, uint64_t now) {
         plat_cond_signal(&m->work);
     }
     Ready d = m->decoded[0];
+    uint64_t due = 0;
     if (!(d.flags & MOVIE_FLAG_EOS)) {
         if (!m->t0) {
             m->t0 = now;
             m->pts0 = d.time;
         }
-        if (now + g_period_ns / 2 < due_at(m, &d)) return;
+        due = due_at(m, &d);
+        if (now + g_period_ns / 2 < due) return;
     }
     memmove(m->decoded, m->decoded + 1, (size_t)--m->ndecoded * sizeof *m->decoded);
     m->ready[m->nready++] = d;
+    if (!(d.flags & MOVIE_FLAG_EOS)) {
+        m->last_step = m->last_due ? d.time - m->last_time : 0;
+        m->last_time = d.time;
+        m->last_due = due;
+    }
     m->st.handed++;
     m->owed |= 1u << MOVIE_EV_OUTPUT;
 }
