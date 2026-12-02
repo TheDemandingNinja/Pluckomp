@@ -47,7 +47,14 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import numpy as np
+# numpy's OpenBLAS starts a thread per CPU on import and commits a buffer for each one. The generator uses no BLAS,
+# and every emit worker imports numpy again (spawn), so on a 32-CPU machine 23 workers committed many GiB for
+# nothing and failed with "OpenBLAS error: Memory allocation still failed" once the Windows commit limit was reached
+# (issue 7). Set before the import, and inherited by the workers.
+for _var in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS'):
+    os.environ.setdefault(_var, '1')
+
+import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -782,14 +789,16 @@ MEM_SHARE = 0.8  # of the free memory the workers may take, the rest is for the 
 
 
 def available_ram():
-    """Bytes of memory the machine can still give to new processes, or None when unknown."""
+    """Bytes of memory the machine can still give to new processes, or None when unknown. On Windows it is the
+    smaller of the free physical memory and what is left of the commit limit (RAM plus page file): with a full
+    system drive the page file cannot grow, and a process that commits past the limit fails although RAM is free."""
     if sys.platform == 'win32':
         class MemStatus(ctypes.Structure):
             _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong)] + \
                        [(n, ctypes.c_ulonglong) for n in ('total', 'avail', 'tpf', 'apf', 'tv', 'av', 'aev')]
         st = MemStatus()
         st.dwLength = ctypes.sizeof(st)
-        return st.avail if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)) else None
+        return min(st.avail, st.apf) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)) else None
     try:
         return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
     except (ValueError, OSError, AttributeError):
