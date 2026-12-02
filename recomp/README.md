@@ -15,8 +15,9 @@ The ARM64-to-C generator, adapted from [TotK Recomp](https://github.com/valentde
 | `vlocals.py` | V registers in function locals |
 | `module.py`, `nso.py` | NSO loading, function seeds |
 | `layout.py` | Module bases, shared by the generator and the runtime |
+| `patches.py` | Single game instructions lifted as other C: fixes inside game code the runtime cannot reroute |
 
-Left out from TotK Recomp: its code patch tables, exlaunch plugins, spin-wait gates and function-entry hooks. They
-can come back when Pikmin 4 needs them.
+Left out from TotK Recomp: its code patch tables (`patches.py` is our own, much smaller), exlaunch plugins, spin-wait
+gates and function-entry hooks. They can come back when Pikmin 4 needs them.
 
 Run: `python recomp/gen.py` (docs/building.md). Tests: `tests/diff/` against Unicorn.

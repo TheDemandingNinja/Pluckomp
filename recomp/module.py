@@ -10,6 +10,7 @@ from collections import OrderedDict
 
 import numpy as np
 
+import patches
 from lifter import Insn, Lifter, Unsupported, hx
 from nso import DT_INIT, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, Nso, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE
 
@@ -75,7 +76,7 @@ class Module:
             self._cache.move_to_end(a)
             return ins
         try:
-            ins = self.lifter.lift(self.word(a), a)
+            ins = patches.patched(self, a, self.word(a)) or self.lifter.lift(self.word(a), a)
         except Unsupported as e:
             ins = Insn('trap', f'rt_udf(c, {hx(a)}); /* {e} */')
         self._cache[a] = ins

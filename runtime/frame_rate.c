@@ -30,6 +30,12 @@
 // At 30 FixedDeltaTime goes back to the value it had. If it does not read 1/30 the first time, or either flag is set,
 // it is left alone.
 //
+// Game code that steps by a fixed 1/30 s per frame, which the runtime cannot reach, is lifted to call
+// rt_frame_step_bits instead (recomp/patches.py): the Pikmin's stuck checks and move target, issue 9. While the
+// engine's fixed rate is on the step is 1/30 as the game had it; above 30 it is FApp::DeltaTime, which the engine set
+// from the clock at the start of this frame, held to 1/240..1/10 s. The caller's scale multiplies it (-0.5 for the
+// game's -1/60).
+//
 // Threads: frame_rate_present runs on the presenting thread; the engine reads the flag on the game thread at the
 // start of its next frame. The limit is read from cfg each present, so a change in the menu applies at once.
 #include <math.h>
@@ -75,6 +81,22 @@ static void app_fixed_dt_follow(int fixed) {
         return;
     double dt = *(const volatile double *)(uintptr_t)(app_base + APP_DT);
     *fdt = fixed || !(dt > 0) ? app_fixed_dt : dt;
+}
+
+uint32_t rt_frame_step_bits(float scale) {
+    float step = 1.0f / 30;
+    if (engine_state > 0 && app_state > 0) {
+        uint64_t e = *(volatile uint64_t *)(uintptr_t)engine_slot;
+        if (e && !(*(const volatile uint8_t *)(uintptr_t)(e + ENGINE_FLAGS) & ENGINE_FIXED_BIT)) {
+            double dt = *(const volatile double *)(uintptr_t)(app_base + APP_DT);
+            if (dt > 0)
+                step = (float)(dt < 1.0 / LIMIT_MAX_HZ ? 1.0 / LIMIT_MAX_HZ : dt > 0.1 ? 0.1 : dt);
+        }
+    }
+    step *= scale;
+    uint32_t bits;
+    memcpy(&bits, &step, 4);
+    return bits;
 }
 
 void frame_rate_install(void) {

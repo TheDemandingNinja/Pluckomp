@@ -67,6 +67,7 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc);
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) __attribute__((noreturn));
 void rt_udf(Cpu *c, uint64_t pc) __attribute__((noreturn));
 uint64_t rt_ticks(void);
+uint32_t rt_frame_step_bits(float scale); // runtime/frame_rate.c: scale * the frame's step in s as float bits
 
 // The FP fast paths of runtime/simd_fp.h test FPCR.RMode and the result in one compare: a result is good when its
 // magnitude differs from c->fp_th_*. In round-to-nearest the threshold is the smallest normal, so NaN and +-smallest

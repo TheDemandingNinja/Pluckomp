@@ -62,6 +62,7 @@ sys.path.insert(0, str(ROOT / 'recomp'))
 
 import flags  # noqa: E402
 import jumptables  # noqa: E402
+import patches  # noqa: E402
 import regs  # noqa: E402
 import vlocals  # noqa: E402
 from check_content import GENERATED_MARKER  # noqa: E402
@@ -699,8 +700,10 @@ def _key(*parts):
 
 def generator_key(opts):
     """Key of everything the chunk text depends on besides the module: the generator's sources (recomp/*.py), the
-    marker in each header, the Emitter options, the Python version that runs them."""
-    srcs = [[p.name, _sha256(p.read_bytes())] for p in sorted((ROOT / 'recomp').glob('*.py'))]
+    marker in each header, the Emitter options, the Python version that runs them. recomp/patches.py is left out: its
+    patches go into the key of each chunk they touch (chunk_key)."""
+    srcs = [[p.name, _sha256(p.read_bytes())] for p in sorted((ROOT / 'recomp').glob('*.py'))
+            if p.name != 'patches.py']   # in chunk_key, for the chunks it touches
     return _key('gen', CACHE_VERSION, list(sys.version_info[:2]), GENERATED_MARKER, sorted(opts.items()), srcs)
 
 
@@ -710,10 +713,10 @@ def module_key(gen_key, name, path, base, abs_starts):
     return _key(gen_key, name, _sha256(Path(path).read_bytes()), base, _sha256(abs_starts.tobytes()))
 
 
-def chunk_key(mod_key, number, fns):
-    """Key of one chunk: its module, number (in its header) and functions. Every input of the chunk text that is not
-    in generator_key or module_key must be added here."""
-    return _key(mod_key, number, fns)
+def chunk_key(mod_key, number, fns, patched):
+    """Key of one chunk: its module, number (in its header), functions and the recomp/patches.py patches inside them.
+    Every input of the chunk text that is not in generator_key or module_key must be added here."""
+    return _key(mod_key, number, fns, patched)
 
 
 def _entry_check(file, entry):
@@ -891,7 +894,7 @@ def main():
         mkey = module_key(gen_key, name, path, base, abs_starts)
         for number, (i0, i1) in enumerate(chunks):
             fns = list(zip(abs_starts[i0:i1].tolist(), ends[i0:i1].tolist()))
-            key = chunk_key(mkey, number, fns)
+            key = chunk_key(mkey, number, fns, patches.chunk_patches(name, base, fns))
             tasks.append((int(est[i0:i1].sum()), (name, number, str(moddir / f'{name}_{number:04d}.c'), fns, key)))
         paths[name] = (str(path), base)
         starts_abs[name] = abs_starts
