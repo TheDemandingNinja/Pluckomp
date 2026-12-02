@@ -64,6 +64,10 @@ the executable.
 - `PLUCKOMP_VK_VALIDATION=1` - the Khronos validation layer, when installed; `PLUCKOMP_TRACE=gfx` adds a line per frame
   with its submits, passes, draws recorded of those seen, clears, copies and dispatches; `PLUCKOMP_TRACE=perf` the
   frame timing every 60 presents
+- `PLUCKOMP_SWKBD_ANSWER=<text>|<cancel>|<initial>` - answer the game's software keyboard (naming the player)
+  without opening the keyboard panel
+- `PLUCKOMP_OSK_TEST=N` - at present N, open the keyboard panel with a sample request (as for the player's name) and
+  log the answer
 - `PLUCKOMP_TRACE=svc,host,ipc,fs,gfx` - log every SVC, host-function call, IPC request, file open, or the first call
   of each NVN proc
 

@@ -23,6 +23,7 @@
 #include "gfx_wsys.h"
 #include "input.h"
 #include "menu.h"
+#include "osk.h"
 #include "vk.h"
 #include "platform/platform.h"
 
@@ -52,6 +53,18 @@ static void run_on_window(void (*fn)(void *arg), void *arg) {
     SDL_Event e = {.user = {.type = g_ev_base + EV_RUN, .data1 = &r}};
     if (!SDL_PushEvent(&e)) rt_fatal("gfx: cannot reach the window thread (%s)", SDL_GetError());
     plat_event_wait(&r.done);
+}
+
+int wsys_run(void (*fn)(void *arg), void *arg) {
+    if (!__atomic_load_n(&g_win, __ATOMIC_ACQUIRE)) return 0;
+    run_on_window(fn, arg);
+    return 1;
+}
+
+void wsys_text_input(int on) {
+    if (!g_win) return;
+    if (on ? !SDL_StartTextInput(g_win) : !SDL_StopTextInput(g_win))
+        rt_log("gfx: SDL text input could not be turned %s (%s)", on ? "on" : "off", SDL_GetError());
 }
 
 static void post(int ev) {
@@ -153,7 +166,8 @@ static void handle(const SDL_Event *e) {
         return;
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
-    if (!menu_sdl_event(e)) input_sdl_event(e);   // the F1 menu first: while open it takes the keys and buttons
+    // The software keyboard first, then the F1 menu: while open each takes the keys and buttons
+    if (!osk_sdl_event(e) && !menu_sdl_event(e)) input_sdl_event(e);
     if (!g_win) return;
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:

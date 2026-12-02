@@ -23,6 +23,7 @@
 #include "gfx_wsys.h"
 #include "host.h"
 #include "menu.h"
+#include "osk.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "vk.h"
@@ -155,9 +156,9 @@ static VmaAllocation g_cap_alloc;
 static uint8_t *g_cap_ptr;
 static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
-// The F1 menu's panel and the FPS overlay (menu.c), painted on the CPU: a staging buffer for each per frame slot, free
+// The F1 menu's panel and the FPS overlay (menu.c) and the software keyboard (osk.c), painted on the CPU: a staging buffer for each per frame slot, free
 // once its fence is waited.
-enum { PANEL_MENU, PANEL_FPS, PANELS };
+enum { PANEL_MENU, PANEL_FPS, PANEL_OSK, PANELS };
 static VkBuffer g_menu_buf[PANELS][FRAMES];
 static VmaAllocation g_menu_alloc[PANELS][FRAMES];
 static uint8_t *g_menu_ptr[PANELS][FRAMES];
@@ -427,8 +428,8 @@ static void copy_panel(VkCommandBuffer cb, VkImage dst, int k, unsigned slot, in
     vkCmdCopyBufferToImage(cb, g_menu_buf[k][slot], dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
 }
 
-// The FPS overlay in the top left corner, then the F1 menu's panel over the middle of swapchain image dst, after the
-// game picture (TRANSFER_DST layout).
+// The FPS overlay in the top left corner, then the F1 menu's panel and the software keyboard's over the middle of
+// swapchain image dst, after the game picture (TRANSFER_DST layout).
 static void draw_menu(VkCommandBuffer cb, VkImage dst, unsigned slot) {
     int x, y, mw, mh, sw = (int)g_sc_ext.width, sh = (int)g_sc_ext.height;
     int bgra = g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB;
@@ -439,6 +440,10 @@ static void draw_menu(VkCommandBuffer cb, VkImage dst, unsigned slot) {
     if (menu_layout(sw, sh, &mw, &mh) && ensure_menu_buffer(PANEL_MENU, slot, (VkDeviceSize)mw * mh * 4)) {
         menu_paint(g_menu_ptr[PANEL_MENU][slot], mw, mh, bgra);
         copy_panel(cb, dst, PANEL_MENU, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh);
+    }
+    if (osk_layout(sw, sh, &mw, &mh) && ensure_menu_buffer(PANEL_OSK, slot, (VkDeviceSize)mw * mh * 4)) {
+        osk_paint(g_menu_ptr[PANEL_OSK][slot], mw, mh, bgra);
+        copy_panel(cb, dst, PANEL_OSK, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh);
     }
 }
 

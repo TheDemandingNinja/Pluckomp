@@ -20,6 +20,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "menu.h"
+#include "osk.h"
 #include "input.h"
 #include "nvn.h"
 #include "platform/platform.h"
@@ -203,6 +204,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     __atomic_store_n(&presents, n, __ATOMIC_RELAXED);
     input_frame(n);
     menu_test_frame(n);
+    osk_test_frame(n);
     menu_fps_frame();
     const RtConfig *cfg = rt_config();
     uint64_t want = cfg->frames;

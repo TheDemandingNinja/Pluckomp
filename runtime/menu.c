@@ -19,7 +19,7 @@
 // top left corner with the game's presents per second and the mean frame time, open menu or not.
 //
 // Threads: the window thread owns the state (menu_sdl_event); the present reads it from atomics and paints the panel
-// on the CPU (menu_paint) with a 5x7 font of our own, scaled by whole pixels with the window's height. gfx_present.c
+// on the CPU (menu_paint) with ui_paint.c's 5x7 font, scaled by whole pixels with the window's height. gfx_present.c
 // copies it into the swapchain image after the game picture. Values are read from cfg on each paint.
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +34,7 @@
 #include "input.h"
 #include "menu.h"
 #include "platform/platform.h"
+#include "ui_paint.h"
 
 // ---- the main screen
 enum { ITEM_RESUME, ITEM_SETTINGS, ITEM_QUIT, ITEM_COUNT };
@@ -364,45 +365,9 @@ int menu_sdl_event(const SDL_Event *e) {
     return 0;
 }
 
-// ---- the font: 5x7 glyphs, a row per byte, the leftmost pixel in bit 4
-static const struct { char c; uint8_t rows[7]; } glyphs[] = {
-    {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}}, {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
-    {'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}}, {'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
-    {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}}, {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
-    {'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}}, {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
-    {'I', {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}}, {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}},
-    {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}}, {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
-    {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}}, {'N', {0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11}},
-    {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}}, {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
-    {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}}, {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
-    {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}}, {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
-    {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}}, {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
-    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A}}, {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
-    {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}}, {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
-    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}}, {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
-    {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}}, {'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},
-    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}}, {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
-    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}}, {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
-    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}}, {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
-    {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}}, {':', {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00}},
-    {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}}, {'/', {0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x00}},
-    {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}}, {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
-    {'<', {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02}}, {'>', {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08}},
-    {',', {0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08}}, {'\'', {0x0C, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00}},
-    {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}}, {'_', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F}},
-    {';', {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08}}, {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
-};
-
-static const uint8_t *glyph(char c) {
-    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-    for (size_t i = 0; i < sizeof glyphs / sizeof *glyphs; i++)
-        if (glyphs[i].c == c) return glyphs[i].rows;
-    return NULL;   // a space, or a character the font lacks
-}
-
 // ---- the panels, in units of `scale` pixels
-#define ADV 6            // a character's advance
-#define REF_H 270        // the window height one unit is one pixel at
+#define ADV UI_ADV
+#define REF_H UI_REF_H
 // main screen
 #define MAIN_W 120
 #define TITLE_Y 8
@@ -432,37 +397,7 @@ static const uint8_t *glyph(char c) {
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? SET_W : MAIN_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN_H; }
 
-typedef struct { uint8_t r, g, b; } Rgb;
-static const Rgb C_BG = {18, 22, 26}, C_BORDER = {116, 190, 86}, C_TITLE = {150, 220, 110}, C_TEXT = {235, 238, 240},
-                 C_DIM = {130, 138, 146}, C_SEL = {58, 104, 46}, C_TAB = {34, 44, 40}, C_WARN = {236, 196, 96},
-                 C_PEND = {120, 196, 255};   // a value changed and not applied
-
-typedef struct { uint8_t *px; int w, h, scale, bgra, pw; } Canvas;
-
-static void fill(const Canvas *cv, int x, int y, int w, int h, Rgb c) {   // in units
-    int x0 = x * cv->scale, y0 = y * cv->scale, x1 = (x + w) * cv->scale, y1 = (y + h) * cv->scale;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > cv->w) x1 = cv->w;
-    if (y1 > cv->h) y1 = cv->h;
-    uint8_t p[4] = {cv->bgra ? c.b : c.r, c.g, cv->bgra ? c.r : c.b, 255};
-    for (int yy = y0; yy < y1; yy++)
-        for (int xx = x0; xx < x1; xx++) memcpy(cv->px + ((size_t)yy * cv->w + xx) * 4, p, 4);
-}
-
-static int text_w(const char *s) { return (int)strlen(s) * ADV - 1; }
-
-static void text_at(const Canvas *cv, int x, int y, const char *s, Rgb c) {
-    for (; *s; s++, x += ADV) {
-        const uint8_t *g = glyph(*s);
-        if (!g) continue;
-        for (int row = 0; row < 7; row++)
-            for (int col = 0; col < 5; col++)
-                if (g[row] & (0x10 >> col)) fill(cv, x + col, y + row, 1, 1, c);
-    }
-}
-
-static void text(const Canvas *cv, int y, const char *s, Rgb c) { text_at(cv, (cv->pw - text_w(s)) / 2, y, s, c); }
+static void text(const Canvas *cv, int y, const char *s, Rgb c) { ui_text_at(cv, (cv->pw - ui_text_w(s)) / 2, y, s, c); }
 
 // Up to `lines` lines of s, broken at spaces to fit w units, from (x, y).
 static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const char *s, Rgb c) {
@@ -476,7 +411,7 @@ static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const ch
         }
         char line[128];
         snprintf(line, sizeof line, "%.*s", n < (int)sizeof line ? n : (int)sizeof line - 1, s);
-        text_at(cv, x, y, line, c);
+        ui_text_at(cv, x, y, line, c);
         s += n;
         while (*s == ' ') s++;
     }
@@ -654,8 +589,8 @@ void menu_fps_paint(uint8_t *dst, int w, int h, int bgra) {
     Canvas cv = {dst, w, h, fps_scale, bgra, FPS_W};
     char buf[32];
     fps_text(buf, sizeof buf);
-    fill(&cv, 0, 0, FPS_W, FPS_H, C_BG);
-    text_at(&cv, FPS_PAD, FPS_PAD, buf, C_TITLE);
+    ui_fill(&cv, 0, 0, FPS_W, FPS_H, C_BG);
+    ui_text_at(&cv, FPS_PAD, FPS_PAD, buf, C_TITLE);
 }
 
 // ---- painting
@@ -674,10 +609,10 @@ int menu_layout(int sw, int sh, int *w, int *h) {
 static void paint_main(const Canvas *cv) {
     int sel = ld(&g_sel);
     text(cv, TITLE_Y, "PLUCKOMP", C_TITLE);
-    fill(cv, MARGIN, RULE_Y, MAIN_W - 2 * MARGIN, 1, C_DIM);
+    ui_fill(cv, MARGIN, RULE_Y, MAIN_W - 2 * MARGIN, 1, C_DIM);
     for (int i = 0; i < ITEM_COUNT; i++) {
         int y = ITEMS_Y + i * ITEM_H;
-        if (i == sel) fill(cv, MARGIN, y, MAIN_W - 2 * MARGIN, ITEM_H - 2, C_SEL);
+        if (i == sel) ui_fill(cv, MARGIN, y, MAIN_W - 2 * MARGIN, ITEM_H - 2, C_SEL);
         text(cv, y + 3, item_text[i], C_TEXT);
     }
     text(cv, FOOT_Y, "F1 TO CLOSE", C_DIM);
@@ -689,29 +624,29 @@ static void paint_settings(const Canvas *cv) {
     text(cv, TITLE_Y, "SETTINGS", C_TITLE);
     for (int i = 0; i < TAB_COUNT; i++) {
         int x = MARGIN + i * (TAB_W + 2);
-        fill(cv, x, TABS_Y, TAB_W, TAB_H, i == tab ? C_SEL : C_TAB);
-        if (i == tab) fill(cv, x, TABS_Y + TAB_H - 1, TAB_W, 1, C_BORDER);
-        text_at(cv, x + (TAB_W - text_w(tabs[i].name)) / 2, TABS_Y + 3, tabs[i].name, i == tab ? C_TEXT : C_DIM);
+        ui_fill(cv, x, TABS_Y, TAB_W, TAB_H, i == tab ? C_SEL : C_TAB);
+        if (i == tab) ui_fill(cv, x, TABS_Y + TAB_H - 1, TAB_W, 1, C_BORDER);
+        ui_text_at(cv, x + (TAB_W - ui_text_w(tabs[i].name)) / 2, TABS_Y + 3, tabs[i].name, i == tab ? C_TEXT : C_DIM);
     }
-    if (TAB_COUNT > 1) text_at(cv, SET_W - MARGIN - text_w("Q / E"), TABS_Y + 3, "Q / E", C_DIM);
-    fill(cv, MARGIN, TABS_Y + TAB_H + 2, SET_W - 2 * MARGIN, 1, C_DIM);
+    if (TAB_COUNT > 1) ui_text_at(cv, SET_W - MARGIN - ui_text_w("Q / E"), TABS_Y + 3, "Q / E", C_DIM);
+    ui_fill(cv, MARGIN, TABS_Y + TAB_H + 2, SET_W - 2 * MARGIN, 1, C_DIM);
     int vx = SET_W - MARGIN - VALUE_W;
     for (int i = 0; i < t->n; i++) {
         const Row *r = &t->rows[i];
         int y = ROWS_Y + i * ROW_H;
-        if (i == sel) fill(cv, MARGIN, y, SET_W - 2 * MARGIN, ROW_H - 2, C_SEL);
-        text_at(cv, MARGIN + 4, y + 3, r->label, C_TEXT);
+        if (i == sel) ui_fill(cv, MARGIN, y, SET_W - 2 * MARGIN, ROW_H - 2, C_SEL);
+        ui_text_at(cv, MARGIN + 4, y + 3, r->label, C_TEXT);
         char buf[48];
         int idx = shown_index(tab, i);
         const char *v = row_text(r, idx, buf, sizeof buf);
         Rgb vc = ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) ? C_WARN : C_TITLE;
-        text_at(cv, vx + (VALUE_W - text_w(v)) / 2, y + 3, v, vc);
+        ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, vc);
         if (i == sel) {
-            text_at(cv, vx + 2, y + 3, "<", idx > 0 || idx < 0 ? C_TEXT : C_DIM);
-            text_at(cv, vx + VALUE_W - 7, y + 3, ">", idx < r->n - 1 ? C_TEXT : C_DIM);
+            ui_text_at(cv, vx + 2, y + 3, "<", idx > 0 || idx < 0 ? C_TEXT : C_DIM);
+            ui_text_at(cv, vx + VALUE_W - 7, y + 3, ">", idx < r->n - 1 ? C_TEXT : C_DIM);
         }
     }
-    fill(cv, MARGIN, DESC_Y - 3, SET_W - 2 * MARGIN, 1, C_DIM);
+    ui_fill(cv, MARGIN, DESC_Y - 3, SET_W - 2 * MARGIN, 1, C_DIM);
     if (sel < t->n) {
         const Row *r = &t->rows[sel];
         if (cfg_from_env(r->key)) {
@@ -730,17 +665,17 @@ static void paint_settings(const Canvas *cv) {
                   "Back to the main screen. Changed values not applied are dropped.", C_DIM);
     }
     int pending = any_pending();
-    if (sel == t->n) fill(cv, APPLY_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
-    if (sel > t->n) fill(cv, BACK_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
-    text_at(cv, APPLY_X + (BACK_W - text_w("APPLY")) / 2, BACK_Y + 3, "APPLY", pending ? C_PEND : C_DIM);
-    text_at(cv, BACK_X + (BACK_W - text_w("BACK")) / 2, BACK_Y + 3, "BACK", C_TEXT);
+    if (sel == t->n) ui_fill(cv, APPLY_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
+    if (sel > t->n) ui_fill(cv, BACK_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
+    ui_text_at(cv, APPLY_X + (BACK_W - ui_text_w("APPLY")) / 2, BACK_Y + 3, "APPLY", pending ? C_PEND : C_DIM);
+    ui_text_at(cv, BACK_X + (BACK_W - ui_text_w("BACK")) / 2, BACK_Y + 3, "BACK", C_TEXT);
 }
 
 void menu_paint(uint8_t *dst, int w, int h, int bgra) {
     int W = panel_w(paint_screen), H = panel_h(paint_screen);
     Canvas cv = {dst, w, h, w / W, bgra, W};
-    fill(&cv, 0, 0, W, H, C_BORDER);
-    fill(&cv, 1, 1, W - 2, H - 2, C_BG);
+    ui_fill(&cv, 0, 0, W, H, C_BORDER);
+    ui_fill(&cv, 1, 1, W - 2, H - 2, C_BG);
     if (paint_screen == SCREEN_SETTINGS) paint_settings(&cv);
     else paint_main(&cv);
 }
