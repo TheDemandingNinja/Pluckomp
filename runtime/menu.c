@@ -4,6 +4,10 @@
 // effect; Back, or closing the menu, drops values not applied. Each row says whether Apply puts it in effect at once
 // or it is used at the next start.
 //
+// With `debug_menu = 1` in settings.ini (debug_warp.c, set by hand only) a third tab, Debug, holds action rows: they
+// act at once on Enter or a click, need no Apply and save nothing. Both screens then show a DEBUG mark in their top
+// right corner, so screenshots tell such a run apart.
+//
 // F1 opens and closes it. While it is open the game gets no keyboard or gamepad input: opening it lets go of every
 // key and button the game saw held (input_release), and closing it reads the gamepad again. The game keeps running
 // behind it.
@@ -28,6 +32,7 @@
 #include <SDL3/SDL.h>
 
 #include "cfg.h"
+#include "debug.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
@@ -42,6 +47,13 @@ static const char *const item_text[ITEM_COUNT] = {"RESUME", "SETTINGS", "QUIT GA
 
 // ---- the settings
 typedef struct { const char *value, *name; } Choice;
+// An action row (the Debug tab): no setting behind it. text gives the value column, step (may be NULL) is Left /
+// Right, pick is Enter, A or a click on the value.
+typedef struct {
+    const char *(*text)(char *buf, size_t cap);
+    void (*step)(int d);
+    void (*pick)(void);
+} Action;
 typedef struct {
     const char *key;          // the cfg name
     const char *label;
@@ -50,6 +62,7 @@ typedef struct {
     const char *desc;         // wrapped to the panel
     int restart;              // read once: applies at the next start
     void (*apply)(void);      // window thread, after Apply saved the value: puts it in effect; NULL when read where used
+    const Action *act;        // an action row: key, choices and n are unused
 } Row;
 
 static const Choice fps_choices[] = {
@@ -104,9 +117,50 @@ static const Row display_rows[] = {
      "effect on Apply.", 0},
 };
 
+// ---- the Debug tab (debug_warp.c); shown only when settings.ini turns it on
+static int warp_sel;   // window thread: the destination the Warp row shows
+static const char *unlock_text(char *buf, size_t cap) { (void)buf; (void)cap; return debug_unlock() ? "ON" : "OFF"; }
+static void unlock_step(int d) { debug_set_unlock(d > 0); }
+static void unlock_pick(void) { debug_set_unlock(!debug_unlock()); }
+static const char *warp_text(char *buf, size_t cap) { return debug_warp_text(warp_sel, buf, cap); }
+static void warp_step(int d) {
+    int n = debug_warp_count();
+    if (n) warp_sel = (warp_sel + d + n) % n;
+}
+static void warp_pick(void) {
+    if (!debug_warp_count()) return;
+    debug_warp(warp_sel);
+    rt_log("menu: warp to %s", debug_warp_label(warp_sel));
+}
+static const char *save_text(char *buf, size_t cap) { return debug_pos_text(DEBUG_POS_SAVE, buf, cap); }
+static const char *return_text(char *buf, size_t cap) { return debug_pos_text(DEBUG_POS_RETURN, buf, cap); }
+static const char *up_text(char *buf, size_t cap) { return debug_pos_text(DEBUG_POS_UP, buf, cap); }
+static void save_pick(void) { debug_pos(DEBUG_POS_SAVE); }
+static void return_pick(void) { debug_pos(DEBUG_POS_RETURN); }
+static void up_pick(void) { debug_pos(DEBUG_POS_UP); }
+static const Action unlock_act = {unlock_text, unlock_step, unlock_pick}, warp_act = {warp_text, warp_step, warp_pick},
+                    save_act = {save_text, NULL, save_pick}, return_act = {return_text, NULL, return_pick},
+                    up_act = {up_text, NULL, up_pick};
+
+static const Row debug_rows[] = {
+    {"", "UNLOCK AREAS", NULL, 0,
+     "On: every area's first base camp counts as found in the loaded save, so the area select offers it. A save the "
+     "game writes while on keeps that; Off puts back what it changed.", 0, NULL, &unlock_act},
+    {"", "WARP", NULL, 0,
+     "Left / Right pick a map, Enter goes there by the game's own level move, as through a cave entrance. Where the "
+     "level has no entrance (the prologue) Unreal's OpenLevel, which may lead elsewhere.", 0, NULL, &warp_act},
+    {"", "SAVE POSITION", NULL, 0, "Enter keeps the player's position and facing.", 0, NULL, &save_act},
+    {"", "RETURN TO SAVED", NULL, 0, "Enter puts the player back at the saved position.", 0, NULL, &return_act},
+    {"", "MOVE UP", NULL, 0, "Enter lifts the player 3 m, out of a wall or floor they are stuck in.", 0, NULL, &up_act},
+};
+
 typedef struct { const char *name; const Row *rows; int n; } Tab;
-static const Tab tabs[] = {{"GAME", game_rows, N(game_rows)}, {"DISPLAY", display_rows, N(display_rows)}};
-#define TAB_COUNT N(tabs)
+static const Tab tabs[] = {
+    {"GAME", game_rows, N(game_rows)}, {"DISPLAY", display_rows, N(display_rows)}, {"DEBUG", debug_rows, N(debug_rows)},
+};
+#define TAB_MAX N(tabs)
+#define TAB_COUNT tab_count()
+static int tab_count(void) { return TAB_MAX - !debug_menu_on(); }   // Debug, the last, only when turned on
 #define ROWS_MAX 8                      // the most rows a tab has; the panel's height is fixed for every tab
 
 // ---- state, written on the window thread
@@ -114,7 +168,7 @@ enum { SCREEN_MAIN, SCREEN_SETTINGS };
 // g_row: a row of the tab, then the tab's row count for Apply and one more for Back.
 static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row;
 // The values changed and not applied: the choice's index plus one, 0 for none.
-static volatile int32_t g_pending[TAB_COUNT][ROWS_MAX];
+static volatile int32_t g_pending[TAB_MAX][ROWS_MAX];
 static int stick_dir, stick_x;   // window thread: the left stick's last step on each axis (-1, 0, 1), one per push
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
@@ -225,7 +279,7 @@ static void step(int tab, int row, int d, int wrap) {
 
 // Saves every changed value, then runs each distinct apply hook once (the window mode and the resolution share one).
 static void apply_all(void) {
-    void (*hooks[TAB_COUNT * ROWS_MAX])(void);
+    void (*hooks[TAB_MAX * ROWS_MAX])(void);
     int nh = 0, n = 0;
     for (int t = 0; t < TAB_COUNT; t++)
         for (int k = 0; k < tabs[t].n; k++) {
@@ -273,7 +327,11 @@ static void back(void) {
 static void change(int d, int wrap) {
     if (ld(&g_screen) != SCREEN_SETTINGS) return;
     int tab = ld(&g_tab), r = ld(&g_row), n = tabs[tab].n;
-    if (r < n) step(tab, r, d, wrap);
+    const Action *a = r < n ? tabs[tab].rows[r].act : NULL;
+    if (a) {
+        if (wrap) a->pick();
+        else if (a->step) a->step(d);
+    } else if (r < n) step(tab, r, d, wrap);
     else if (!wrap) st(&g_row, d < 0 ? n : n + 1);
 }
 
@@ -426,12 +484,12 @@ static int panel_scale(int screen, int sw, int sh) {
 
 // ---- the mouse
 typedef enum { HIT_NONE, HIT_ITEM, HIT_TAB, HIT_ROW, HIT_APPLY, HIT_BACK } HitKind;
-typedef struct { HitKind kind; int index, minus; } Hit;   // minus: on a row's "<"
+typedef struct { HitKind kind; int index, minus, plus; } Hit;   // minus / plus: on a row's "<" / ">"
 
 // What is under the mouse at window position (x, y) in window units. The panel sits in the middle of the window's
 // pixels as gfx_present.c draw_menu places it (the swapchain follows the window's size in pixels).
 static Hit hit_at(SDL_Window *win, float x, float y) {
-    Hit h = {HIT_NONE, -1, 0};
+    Hit h = {HIT_NONE, -1, 0, 0};
     int pw = 0, ph = 0, screen = ld(&g_screen);
     if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return h;
     int s = panel_scale(screen, pw, ph);
@@ -444,23 +502,25 @@ static Hit hit_at(SDL_Window *win, float x, float y) {
     if (screen == SCREEN_MAIN) {
         for (int i = 0; i < ITEM_COUNT; i++) {
             float top = ITEMS_Y + i * ITEM_H;
-            if (v >= top && v < top + ITEM_H - 2) return (Hit){HIT_ITEM, i, 0};
+            if (v >= top && v < top + ITEM_H - 2) return (Hit){HIT_ITEM, i, 0, 0};
         }
         return h;
     }
     if (v >= TABS_Y && v < TABS_Y + TAB_H) {
         int i = (int)((u - MARGIN) / (TAB_W + 2));
-        if (i >= 0 && i < TAB_COUNT && u - MARGIN - i * (TAB_W + 2) < TAB_W) return (Hit){HIT_TAB, i, 0};
+        if (i >= 0 && i < TAB_COUNT && u - MARGIN - i * (TAB_W + 2) < TAB_W) return (Hit){HIT_TAB, i, 0, 0};
         return h;
     }
     const Tab *t = &tabs[ld(&g_tab)];
     for (int i = 0; i < t->n; i++) {
         float top = ROWS_Y + i * ROW_H;
-        if (v >= top && v < top + ROW_H - 2) return (Hit){HIT_ROW, i, u >= W - MARGIN - VALUE_W && u < W - MARGIN - VALUE_W + 12};
+        if (v >= top && v < top + ROW_H - 2)
+            return (Hit){HIT_ROW, i, u >= W - MARGIN - VALUE_W && u < W - MARGIN - VALUE_W + 12,
+                         u >= W - MARGIN - 12 && u < W - MARGIN};
     }
     if (v >= BACK_Y && v < BACK_Y + ITEM_H - 2) {
-        if (u >= APPLY_X && u < APPLY_X + BACK_W) return (Hit){HIT_APPLY, 0, 0};
-        if (u >= BACK_X && u < BACK_X + BACK_W) return (Hit){HIT_BACK, 0, 0};
+        if (u >= APPLY_X && u < APPLY_X + BACK_W) return (Hit){HIT_APPLY, 0, 0, 0};
+        if (u >= BACK_X && u < BACK_X + BACK_W) return (Hit){HIT_BACK, 0, 0, 0};
     }
     return h;
 }
@@ -487,7 +547,8 @@ static void mouse(const SDL_Event *e) {
         break;
     case HIT_ROW:
         st(&g_row, h.index);
-        if (click) change(right || h.minus ? -1 : 1, !right && !h.minus);
+        // a click on "<" or ">" steps without wrapping round (on an action row it does not pick)
+        if (click) change(right || h.minus ? -1 : 1, !right && !h.minus && !h.plus);
         if (wheel && e->wheel.y != 0) change(e->wheel.y > 0 ? 1 : -1, 0);
         break;
     case HIT_APPLY:
@@ -606,8 +667,14 @@ int menu_layout(int sw, int sh, int *w, int *h) {
     return 1;
 }
 
+// The DEBUG mark in a panel's top right corner while settings.ini turns the Debug tab on
+static void debug_mark(const Canvas *cv, int w) {
+    if (debug_menu_on()) ui_text_at(cv, w - 4 - ui_text_w("DEBUG"), 3, "DEBUG", C_WARN);
+}
+
 static void paint_main(const Canvas *cv) {
     int sel = ld(&g_sel);
+    debug_mark(cv, MAIN_W);
     text(cv, TITLE_Y, "PLUCKOMP", C_TITLE);
     ui_fill(cv, MARGIN, RULE_Y, MAIN_W - 2 * MARGIN, 1, C_DIM);
     for (int i = 0; i < ITEM_COUNT; i++) {
@@ -622,6 +689,7 @@ static void paint_settings(const Canvas *cv) {
     int tab = ld(&g_tab), sel = ld(&g_row);
     const Tab *t = &tabs[tab];
     text(cv, TITLE_Y, "SETTINGS", C_TITLE);
+    debug_mark(cv, SET_W);
     for (int i = 0; i < TAB_COUNT; i++) {
         int x = MARGIN + i * (TAB_W + 2);
         ui_fill(cv, x, TABS_Y, TAB_W, TAB_H, i == tab ? C_SEL : C_TAB);
@@ -637,6 +705,15 @@ static void paint_settings(const Canvas *cv) {
         if (i == sel) ui_fill(cv, MARGIN, y, SET_W - 2 * MARGIN, ROW_H - 2, C_SEL);
         ui_text_at(cv, MARGIN + 4, y + 3, r->label, C_TEXT);
         char buf[48];
+        if (r->act) {
+            const char *v = r->act->text(buf, sizeof buf);
+            ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, C_TITLE);
+            if (i == sel && r->act->step) {
+                ui_text_at(cv, vx + 2, y + 3, "<", C_TEXT);
+                ui_text_at(cv, vx + VALUE_W - 7, y + 3, ">", C_TEXT);
+            }
+            continue;
+        }
         int idx = shown_index(tab, i);
         const char *v = row_text(r, idx, buf, sizeof buf);
         Rgb vc = ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) ? C_WARN : C_TITLE;
@@ -649,7 +726,7 @@ static void paint_settings(const Canvas *cv) {
     ui_fill(cv, MARGIN, DESC_Y - 3, SET_W - 2 * MARGIN, 1, C_DIM);
     if (sel < t->n) {
         const Row *r = &t->rows[sel];
-        if (cfg_from_env(r->key)) {
+        if (!r->act && cfg_from_env(r->key)) {
             char note[160];
             snprintf(note, sizeof note, "%s is set in the environment, which wins over this menu.", r->key);
             text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, note, C_WARN);

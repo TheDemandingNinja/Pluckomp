@@ -4,10 +4,14 @@
 
 // A setting's value: the environment's, else settings.ini's; NULL when unset or empty. Safe from any thread.
 const char *cfg_get(const char *name);
+// The value settings.ini holds, the environment aside; NULL when the file does not set it. For switches that only a
+// hand edit of the file may turn on (debug_warp.c debug_menu_on).
+const char *cfg_file_get(const char *name);
 // main.c, once the profile is known: reads <profile>/settings.ini, where cfg_set writes.
 void cfg_load(const char *profile);
 // Sets name (PLUCKOMP_NAME, NAME or name) in settings.ini and rewrites the file; "" or NULL removes it, so the default
-// applies again. An environment variable of the same name still wins. 1 when kept and written.
+// applies again. An environment variable of the same name still wins. 1 when kept and written; 0 for
+// PLUCKOMP_DEBUG_MENU, which only the player sets.
 int cfg_set(const char *name, const char *value);
 // 1 when the environment sets name, so cfg_set does not change what the game sees.
 int cfg_from_env(const char *name);

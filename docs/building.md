@@ -155,6 +155,12 @@ presents and expect the default 30. Cutscenes keep their speed: the game's seque
 `PLUCKOMP_MENU_TEST=N` opens the menu at present N and saves each page as `menu-test-<page>.png` (in
 `PLUCKOMP_MENU_TEST_DIR`, default the working directory), 10 presents apart, and closes it 30 presents later.
 
+The F1 menu has a hidden Debug tab for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
+`debug_menu = 1` typed into `settings.ini` in the profile turns it on, read at start; nothing else does, and the menu
+never writes it. The log then says `debug: menu enabled by settings.ini` and the menu shows DEBUG in its corner.
+Unlock changes the loaded save (a game save made while it is on keeps it). `PLUCKOMP_DEBUG_TEST=<present>:<action>,...`
+runs its actions headless (`save`, `return`, `up`, `unlock`, `unlock0`, `warp=<label>`) once the tab is on.
+
 An input script (`--input-script FILE`) holds buttons on given presents. One entry per line, `#` starts a comment:
 
 ```

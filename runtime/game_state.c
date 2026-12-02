@@ -10,6 +10,7 @@
 // The offsets are v2.0.0's; for another build the names string is not where it is looked for and nothing is installed.
 #include <string.h>
 
+#include "debug.h"
 #include "dispatch.h"
 #include "host.h"
 
@@ -36,6 +37,7 @@ static void seq_update(Cpu *c) {
 }
 
 void game_state_install(void) {
+    debug_install();   // the F1 menu's DEBUG tab: nothing unless settings.ini turns it on
     const RtLoaded *m = ldr_module(0);
     if (strcmp(m->name, "main") || SEQ_NAMES + 512 > m->size) return;
     const char *p = (const char *)(uintptr_t)(m->base + SEQ_NAMES);

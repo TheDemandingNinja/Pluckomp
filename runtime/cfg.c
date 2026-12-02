@@ -2,7 +2,8 @@
 // runtime/cfg.c's metas table @ afae80c (MIT).
 //
 // settings.ini holds one `name = value` per line (the PLUCKOMP_ prefix optional, any case; # starts a comment). The
-// F1 menu's Settings screen writes it through cfg_set, which rewrites the whole file. An environment variable wins
+// F1 menu's Settings screen writes it through cfg_set, which rewrites the whole file, keeping every line it read
+// (debug_menu too, which cfg_set itself refuses to set). An environment variable wins
 // over the file. Values read before main.c calls cfg_load (memory.c, the timer) see the environment only.
 //
 // Threads: cfg_get may run on any thread while the window thread calls cfg_set. A value string is never freed or
@@ -138,6 +139,7 @@ void cfg_load(const char *profile) {
 int cfg_set(const char *name, const char *value) {
     char full[64];
     if (!full_name(name, strlen(name), full, sizeof full)) return 0;
+    if (!strcmp(full, "PLUCKOMP_DEBUG_MENU")) return 0;   // only the player writes it, by hand (debug_warp.c)
     if (!value) value = "";
     plat_mutex_lock(&file_lock);
     int ok = file_put(full, value);
@@ -175,6 +177,8 @@ const char *cfg_get(const char *name) {
     if (v && *v) return v;
     return file_get(name);
 }
+
+const char *cfg_file_get(const char *name) { return file_get(name); }
 
 const char *cfg_value(const char *name) {
     const char *v = cfg_get(name);
