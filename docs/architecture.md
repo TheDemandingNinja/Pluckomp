@@ -166,12 +166,16 @@ The launcher's folder:
 | `launcher.toml` | settings: the game files and keys file paths, the update source |
 | `current.txt` | the version in use |
 | `versions/<version>/` | a release's code as shipped; the current and the previous one are kept |
-| `toolchain/<id>/` | the toolchain |
+| `toolchain/<id 16>/` | the toolchain, by the first 16 characters of its id |
 | `work/src/` | the code the game is built from, synced from `versions/<version>/` |
 | `work/extract/`, `work/generated/`, `work/build/` | extracted, generated and compiled game files |
 | `game/` | `pluckomp.exe`, its DLLs and the translator; beside them `shader-cache/`, the pipeline caches and `logs/` |
 | `profile/` | saves |
 | `logs/` | `launcher.log` and the log of the last install or update |
+
+The toolchain's deepest file is Windows' MAX_PATH limit for the folder: Python and Clang open files with no long path
+support unless the player has turned it on. The install refuses a folder path over 100 characters (`INSTALL_DIR_MAX`
+in installer/src/launcher.h), and unzip refuses an archive whose deepest file would pass 259.
 
 `work/src/` exists so that the paths Ninja and the generator see stay the same from one version to the next: the sync
 rewrites only files whose content changed, so an update recompiles what it changed and no more (an update that only

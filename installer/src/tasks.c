@@ -273,7 +273,15 @@ static void remove_old_files(const char *dir) {
     SDL_free(list);
 }
 
-// Keeps the current and previous versions and the toolchains they name.
+// The toolchain's folder is toolchain/<the first 16 characters of its id>, like the name of its zip. The whole id is
+// 64 characters, and with it the toolchain's deepest file passed Windows' MAX_PATH from a 58-character launcher folder
+// (issue 5); toolchain.id inside still holds the whole id, which ensure_toolchain checks.
+#define TC_NAME_CAP 17
+
+static void tc_name(char *out, const char *id) { str_copy(out, TC_NAME_CAP, id); }
+
+// Keeps the current and previous versions and the toolchains they name: their folders by the short name, and by the
+// whole id until ensure_toolchain renames them.
 static void cleanup_versions(void) {
     char cur[64], prev[64];
     read_current(cur, sizeof cur, prev, sizeof prev);
@@ -300,7 +308,13 @@ static void cleanup_versions(void) {
     list = SDL_GlobDirectory(P("toolchain"), "*", 0, &n);
     for (int i = 0; list && keep_tc[0][0] && i < n; i++) {
         if (strchr(list[i], '/') || strchr(list[i], '\\')) continue;
-        if (!strcmp(list[i], keep_tc[0]) || !strcmp(list[i], keep_tc[1])) continue;
+        int keep = 0;
+        for (int k = 0; k < 2 && !keep; k++) {
+            char name[TC_NAME_CAP];
+            tc_name(name, keep_tc[k]);
+            keep = keep_tc[k][0] && (!strcmp(list[i], keep_tc[k]) || !strcmp(list[i], name));
+        }
+        if (keep) continue;
         launcher_log("removing toolchain/%s", list[i]);
         remove_tree(P("toolchain/%s", list[i]));
     }
@@ -436,8 +450,15 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
         json_free(j);
         return fail("versions/%s/toolchain.json is missing or damaged; unzip the release again", ver);
     }
-    str_copy(tc, cap, P("toolchain/%s", id));
-    char *have = read_file(P("toolchain/%s/toolchain.id", id), NULL);
+    char name[TC_NAME_CAP];
+    tc_name(name, id);
+    str_copy(tc, cap, P("toolchain/%s", name));
+    // Launchers up to 0.1.7 named the folder by the whole id. Rename such a folder rather than unpack it again.
+    if (strcmp(name, id) && !dir_exists(tc) && dir_exists(P("toolchain/%s", id))) {
+        if (plat_rename(P("toolchain/%s", id), tc)) launcher_log("cannot rename toolchain/%s to %s", id, name);
+        else launcher_log("renamed toolchain/%s to %s", id, name);
+    }
+    char *have = read_file(P("toolchain/%s/toolchain.id", name), NULL);
     int ok = have && !strncmp(have, id, strlen(id));
     free(have);
     if (ok) {
@@ -471,7 +492,7 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
         ui_log("unpacking the toolchain");
         if (unzip(zip, partial, zip_progress, err, sizeof err)) rc = fail("%s", err);
         else {
-            char *got = read_file(P("toolchain/%s.partial/toolchain.id", id), NULL);
+            char *got = read_file(P("toolchain/%s.partial/toolchain.id", name), NULL);
             if (!got || strncmp(got, id, strlen(id))) rc = fail("%s holds another toolchain", asset);
             else if (remove_tree(tc), plat_rename(partial, tc)) rc = fail("cannot rename %s", partial);
             free(got);
@@ -646,6 +667,12 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
 
 static int preflight(const Game *g) {
     const Settings *s = &g_settings;
+    size_t dir_len = utf16_len(g_dir);
+    if (dir_len > INSTALL_DIR_MAX)
+        return fail("the launcher's folder path is %zu characters long, and the install takes at most %d, because "
+                    "Windows opens no file whose path is longer than %d. Move the launcher's folder to a shorter path, "
+                    "such as C:\\Pluckomp, and try again",
+                    dir_len, INSTALL_DIR_MAX, WIN_PATH_MAX);
     if (!s->base[0]) return fail("choose your base game file (NSP or XCI) first");
     if (!s->keys[0]) return fail("choose your keys file first");
     if (!file_exists(s->base)) return fail("the base game file is not there: %s", s->base);

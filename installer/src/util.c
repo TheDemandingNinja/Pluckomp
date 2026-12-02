@@ -50,6 +50,17 @@ void path_join(char *dst, size_t cap, const char *a, const char *b) {
     str_copy(dst, cap, tmp);
 }
 
+// UTF-16 code units in a UTF-8 string: one per lead byte, two for the four-byte sequences (surrogate pairs). Windows
+// measures MAX_PATH in these, and a folder with accented letters has more bytes than units.
+size_t utf16_len(const char *utf8) {
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)utf8; *p; p++) {
+        if ((*p & 0xC0) == 0x80) continue;
+        n += *p >= 0xF0 ? 2 : 1;
+    }
+    return n;
+}
+
 int version_cmp(const char *a, const char *b) {
     if (*a == 'v') a++;
     if (*b == 'v') b++;
@@ -520,9 +531,29 @@ int unzip(const char *zip, const char *dir, void (*progress)(uint64_t, uint64_t)
         goto done;
     }
     uint64_t total = 0, done_bytes = 0;
+    uint32_t longest = 0, longest_pos = 0;
     for (uint32_t i = 0, pos = 0; i < entries && pos + 46 <= cd_size; i++) {
         total += rd32(cd + pos + 24);
+        uint32_t nlen = rd16(cd + pos + 28);
+        if (nlen > longest && pos + 46 + nlen <= cd_size) longest = nlen, longest_pos = pos;
         pos += 46 + rd16(cd + pos + 28) + rd16(cd + pos + 30) + rd16(cd + pos + 32);
+    }
+    // Windows opens no file whose path is longer than WIN_PATH_MAX, so refuse before writing anything: an archive cut
+    // off halfway says nothing about why. Issue 5 was a 65-character install folder, which put the toolchain's
+    // deepest file at 261.
+    if (longest) {
+        char name[PATH_CAP], target[PATH_CAP];
+        uint32_t n = longest < sizeof name ? longest : (uint32_t)sizeof name - 1;
+        memcpy(name, cd + longest_pos + 46, n);
+        name[n] = 0;
+        path_join(target, sizeof target, dir, name);
+        size_t len = utf16_len(target);
+        if (len > WIN_PATH_MAX) {
+            ZERR("the folder is too deep for Windows: %s would be %zu characters long, and Windows allows %d. Move the "
+                 "launcher's folder to a shorter path, such as C:\\Pluckomp, and try again",
+                 target, len, WIN_PATH_MAX);
+            goto done;
+        }
     }
     static uint8_t in[1 << 16], out[1 << 16];
     for (uint32_t i = 0, pos = 0; i < entries && !rc; i++) {

@@ -16,6 +16,13 @@
 
 #define PATH_CAP 1024
 #define MAX_UPDATES 8
+// Windows' MAX_PATH less the terminating NUL: the longest path a program without long path support can open, and
+// the toolchain's Python and Clang open files without it unless the player has turned long paths on.
+#define WIN_PATH_MAX 259
+// The longest launcher folder the install takes. The deepest path an install makes is the folder, then
+// /toolchain/<id 16>.partial/ (36 characters) and the toolchain's deepest file (118 for the 07c1e954 toolchain), so
+// 105 would fit; 100 leaves room for a few more characters in later toolchains.
+#define INSTALL_DIR_MAX 100
 
 // ---- util.c: strings, files, SHA-256, JSON, zip
 
@@ -29,6 +36,7 @@ void buf_free(Buf *b);
 
 size_t str_copy(char *dst, size_t cap, const char *src);
 void path_join(char *dst, size_t cap, const char *a, const char *b);   // a + "/" + b
+size_t utf16_len(const char *utf8);                                     // the length Windows counts for a path
 int version_cmp(const char *a, const char *b);                          // dotted numbers, an optional leading v
 
 int file_exists(const char *path);
