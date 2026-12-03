@@ -17,7 +17,7 @@ x86-64 application for Windows and Linux, with a Vulkan renderer ([docs/architec
 
 ## Status
 
-Pre-alpha, for testers. The latest tester build is [0.1.7](../../releases/latest) (Windows only): the game boots,
+Pre-alpha, for testers. The latest tester build is [0.1.8](../../releases/latest) (Windows only): the game boots,
 and the title, the intro movie with its music, the opening cutscenes and the first level play with sound, a gamepad or
 the keyboard. Saves carry across runs, and the launcher updates the game in place. Much is unfinished;
 [docs/roadmap.md](docs/roadmap.md) lists what works and what comes next.
