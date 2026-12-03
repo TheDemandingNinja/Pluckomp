@@ -465,6 +465,21 @@ static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     else vk_mem_gpu_wrote(&m, size), note_gpu_write(ex, p->src, size);
 }
 
+// The format without its sRGB transfer: an sRGB format and its UNORM twin hold the same bits per texel.
+static VkFormat unorm_twin(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK: return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case VK_FORMAT_BC2_SRGB_BLOCK: return VK_FORMAT_BC2_UNORM_BLOCK;
+    case VK_FORMAT_BC3_SRGB_BLOCK: return VK_FORMAT_BC3_UNORM_BLOCK;
+    case VK_FORMAT_BC7_SRGB_BLOCK: return VK_FORMAT_BC7_UNORM_BLOCK;
+    default: return f;
+    }
+}
+
 static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     Sub s, d;
     if (!sub_resolve(p->src, &p->sv, p->has_sv, &p->sr, 1, &s)) return;
@@ -472,6 +487,12 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     d.nz = s.nz;
     int same_size = s.w == d.w && s.h == d.h;
     int same_format = s.img->format == d.img->format;
+    // Between an sRGB format and its UNORM twin the texels go across unconverted, as between equal formats.
+    // vkCmdBlitImage would encode or decode them: Pikmin 4 copies its BGRA8 picture of the field into a BGRA8 sRGB
+    // texture as a full-screen menu (the Onion's Call/Return, the Lab) opens, and shows that texture while the field
+    // is not drawn around the menu's opening and closing. Through a blit those frames came out sRGB-encoded twice,
+    // washed out (issue 10). vkCmdCopyImage copies size-compatible formats as raw texel blocks.
+    int same_bits = same_format || unorm_twin(s.img->format) == unorm_twin(d.img->format);
     if (s.img->samples != d.img->samples && !(s.img->samples > 1 && d.img->samples == 1 && same_size && same_format)) {
         warn_once(W_COPY, "texture copy between %u and %u samples: skipped", s.img->samples, d.img->samples);
         return;
@@ -486,7 +507,7 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     if (s.img->samples > 1 && d.img->samples == 1) {
         VkImageResolve rv = {sl, sub_offset(&s), dl, sub_offset(&d), sub_extent(&s)};
         vkCmdResolveImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
-    } else if (same_size && same_format) {
+    } else if (same_size && same_bits) {
         VkImageCopy cp = {sl, sub_offset(&s), dl, sub_offset(&d), sub_extent(&s)};
         vkCmdCopyImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
     } else {   // scaled or converting copy: nearest, or linear when asked for (colour only)

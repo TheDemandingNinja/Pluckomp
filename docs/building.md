@@ -60,6 +60,9 @@ the executable.
   `pipeline-cache.bin` and `pipeline-keys.bin`
 - `--null-gfx` - the null graphics back end: no GPU and no window, presents are logged
 - `--shot PATH` - with `--frames N`, save the Nth presented picture as a PNG
+- `PLUCKOMP_SHOTS=FIRST-LAST[/STEP]` - save every STEP-th present from FIRST through LAST as `shot-<present>.png` in
+  `PLUCKOMP_SHOTS_DIR` (default the working directory), to follow a change over frames; each shot waits for the GPU,
+  so the run slows while it lasts
 - `--input-script FILE` - press controller buttons on given presents, for headless runs (see Input)
 - `PLUCKOMP_VK_VALIDATION=1` - the Khronos validation layer, when installed; `PLUCKOMP_TRACE=gfx` adds a line per frame
   with its submits, passes, draws recorded of those seen, clears, copies and dispatches; `PLUCKOMP_TRACE=perf` the

@@ -16,6 +16,7 @@
 #include <string.h>
 #include <zlib.h>
 
+#include "cfg.h"
 #include "fs.h"
 #include "gfx.h"
 #include "host.h"
@@ -196,6 +197,29 @@ static void save_shot(const tex_t *t, const char *path) {
     rt_logf("boot: shot %s (%ux%u)\n", path, w, h);
 }
 
+// PLUCKOMP_SHOTS=<first>-<last>[/<step>]: debug, every step-th present from first through last saved as
+// shot-<present>.png in PLUCKOMP_SHOTS_DIR (default the working directory), for following a change over frames (the
+// washed-out frames around a menu, issue 10). Each shot waits for the GPU, so the run slows while it lasts.
+static void shots_frame(const tex_t *t, uint64_t n) {
+    static int init;
+    static uint64_t first, last, step = 1;
+    if (!init) {
+        init = 1;
+        const char *e = cfg_get("PLUCKOMP_SHOTS");
+        if (e && sscanf(e, "%llu-%llu/%llu", (unsigned long long *)&first, (unsigned long long *)&last,
+                        (unsigned long long *)&step) >= 2 && step)
+            rt_logf("boot: shots of presents %llu-%llu every %llu\n", (unsigned long long)first,
+                    (unsigned long long)last, (unsigned long long)step);
+        else
+            first = last = 0;
+    }
+    if (!first || n < first || n > last || (n - first) % step) return;
+    const char *dir = cfg_get("PLUCKOMP_SHOTS_DIR");
+    char path[1024];
+    snprintf(path, sizeof path, "%s%sshot-%06llu.png", dir ? dir : "", dir ? "/" : "", (unsigned long long)n);
+    save_shot(t, path);
+}
+
 static volatile uint64_t presents;
 uint64_t rt_presents(void) { return __atomic_load_n(&presents, __ATOMIC_RELAXED); }
 
@@ -206,6 +230,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     menu_test_frame(n);
     osk_test_frame(n);
     menu_fps_frame();
+    shots_frame(t, n);
     const RtConfig *cfg = rt_config();
     uint64_t want = cfg->frames;
     if (!want || n < want) return;
