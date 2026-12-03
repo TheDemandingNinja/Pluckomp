@@ -178,3 +178,13 @@ Input into the connected controller, audio output, saves; first tester build thr
   version 0.1.7's `gfx_res.c`; the toolchain zip is 0.1.6's (`2c3f48bb31e410c6`, same SHA-256)
 - [ ] Update an installed 0.1.6 to the published 0.1.7: the save, the settings and the shader cache kept, and the new
   Display tab rows read from `profile/settings.ini`
+- [x] 0.1.8 (`docs/releases/0.1.8.md`): the software keyboard panel and the host profanity filter (the naming crash of
+  issue 8), Pikmin movement above 30 fps (issue 9), sRGB copies without a second encode (issue 10), the one Resolution
+  row, the looping title movie, the generator's single OpenBLAS thread (issue 7), the shorter toolchain folder (issue
+  5) and the hidden Debug tab. Built by the release workflow from tag `v0.1.8` and published as the latest release.
+  The launcher zip matches `SHA256SUMS` and `release.json` and carries version 0.1.8's `osk.c`, `swkbd.c`,
+  `debug_warp.c`, `vk_exec_xfer.c`, `patches.py` and `gen.py`; the toolchain zip is 0.1.7's (`2c3f48bb31e410c6`,
+  same SHA-256)
+- [ ] Update an installed 0.1.7 to the published 0.1.8: the save, the settings and the shader cache kept, every chunk
+  lifted again, the toolchain folder renamed to its 16-character id instead of unpacked, and the window size kept in
+  the Resolution row
