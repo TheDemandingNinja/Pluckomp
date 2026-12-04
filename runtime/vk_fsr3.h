@@ -28,6 +28,8 @@ typedef struct {
     int reset;                  // no usable history (a cut, a new size, the first frame)
     float sharpness;            // FSR 3.1's own sharpening (RCAS) on its output, 0..1; 0 leaves the pass out
     uint64_t fence;             // the submission's timeline value (VkExec.fence)
+    // Views of color, depth (depth aspect), mv and out: DLSS (vk_dlss.c) reads the same frame and takes views
+    VkImageView color_view, depth_view, mv_view, out_view;
 } Fsr3Frame;
 
 // Records FSR 3.1 into cb (every image in VK_IMAGE_LAYOUT_GENERAL, left so; no render pass open). The context is made

@@ -161,7 +161,8 @@ static void bind_pass(VkCommandBuffer cb, VkPipeline p, VkImageView in, VkImageV
     vkCmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc);
 }
 
-int vk_fsr_on(void) { return !strcmp(cfg_value("PLUCKOMP_UPSCALER"), "fsr"); }
+// FSR 1 is picked, or stands in for a temporal upscaler that failed (DLSS on a GPU without it, for one)
+int vk_fsr_on(void) { return !strcmp(cfg_value("PLUCKOMP_UPSCALER"), "fsr") || vk_scene_failed(); }
 
 int vk_fsr_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageView src_view, uint32_t sw, uint32_t sh,
                    const float rect[4], VkImage dst, const int out[4]) {

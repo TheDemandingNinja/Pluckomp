@@ -77,8 +77,10 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
-// PLUCKOMP_UPSCALER and PLUCKOMP_FSR_SHARPNESS (vk_fsr.c, vk_scene.c), read at each frame's upscale
-static const Choice upscaler_choices[] = {{"fsr", "FSR 1"}, {"fsr3", "FSR 3.1"}, {"game", "BILINEAR (GAME)"}};
+// PLUCKOMP_UPSCALER and PLUCKOMP_FSR_SHARPNESS (vk_fsr.c, vk_scene.c, vk_dlss.c), read at each frame's upscale
+static const Choice upscaler_choices[] = {
+    {"fsr", "FSR 1"}, {"fsr3", "FSR 3.1"}, {"dlss", "DLSS"}, {"game", "BILINEAR (GAME)"},
+};
 static const Choice sharpness_choices[] = {
     {"0", "0 (OFF)"}, {"20", "20"}, {"40", "40"}, {"60", "60"}, {"80", "80"}, {"100", "100"},
 };
@@ -122,7 +124,8 @@ static const Row display_rows[] = {
     {"PLUCKOMP_UPSCALER", "UPSCALER", upscaler_choices, N(upscaler_choices),
      "How the 3D scene is scaled up to the window. FSR 1: AMD's edge-aware upscale, sharper. FSR 3.1 "
      "(experimental): AMD's temporal upscale, which also smooths edges over frames; moving creatures can leave "
-     "trails. Bilinear: the game's own, softer. Takes effect on Apply.", 0},
+     "trails. DLSS (experimental): NVIDIA's, on RTX GPUs with nvngx_dlss.dll beside the game; FSR 1 stands in "
+     "without them. Bilinear: the game's own, softer. Takes effect on Apply.", 0},
     {"PLUCKOMP_FSR_SHARPNESS", "FSR SHARPNESS", sharpness_choices, N(sharpness_choices),
      "How much FSR sharpens the upscaled 3D scene. 0 turns its sharpening pass off. Takes effect on Apply.", 0},
     {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
@@ -286,10 +289,12 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
 }
 
 // Why a row has no effect with the values the menu shows (changes not yet applied included), NULL when it has one.
-// Such a row is drawn dimmed and its value does not step: FSR sharpness with the bilinear upscaler.
+// Such a row is drawn dimmed and its value does not step: FSR sharpness with the bilinear upscaler or DLSS.
 static const char *row_unused(const Row *r) {
-    if (strcmp(r->key, "PLUCKOMP_FSR_SHARPNESS") || strcmp(shown_value("PLUCKOMP_UPSCALER"), "game")) return NULL;
-    return "Not used: the upscaler is bilinear.";
+    if (strcmp(r->key, "PLUCKOMP_FSR_SHARPNESS")) return NULL;
+    const char *u = shown_value("PLUCKOMP_UPSCALER");
+    return !strcmp(u, "game") ? "Not used: the upscaler is bilinear."
+           : !strcmp(u, "dlss") ? "Not used: DLSS does not sharpen." : NULL;
 }
 
 // Steps the row's shown value by d, stopping at the ends; wrap: Enter and A go round to the first value after the

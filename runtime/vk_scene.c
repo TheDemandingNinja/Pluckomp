@@ -1,5 +1,6 @@
-// AMD FSR 3.1 in place of the game's upscale of its 3D picture (PLUCKOMP_UPSCALER=fsr3): what the temporal upscaler
-// needs from Pikmin 4's frame, which has no temporal anti-aliasing of its own.
+// A temporal upscaler in place of the game's upscale of its 3D picture: AMD FSR 3.1 (PLUCKOMP_UPSCALER=fsr3) or NVIDIA
+// DLSS (dlss). What they need from Pikmin 4's frame, which has no temporal anti-aliasing of its own; both take the same
+// inputs.
 //
 // The frame, as measured in the field (PLUCKOMP_PASS_PROBE, 1600x900 docked): a depth pre-pass into the scene depth
 // (D32F, the size of the 3D picture), shadow maps (D16, 2:1), a screen-space shadow mask, the forward-lit scene and the
@@ -17,8 +18,8 @@
 //   Last frame's WorldToClip times the inverse of this frame's takes each pixel back into last frame's window.
 // - Motion vectors: a compute pass (shaders/scene_mv.comp) reprojects the scene depth with that matrix. Moving objects
 //   carry the camera's motion only.
-// - FSR 3.1 (vk_fsr3.cpp) reads the picture, the depth and the motion vectors and writes an RGBA16F image of the
-//   draw's viewport size, which a blit puts into the window image in place of the game's draw.
+// - FSR 3.1 (vk_fsr3.cpp) or DLSS (vk_dlss.c) reads the picture, the depth and the motion vectors and writes an RGBA16F
+//   image of the draw's viewport size, which a blit puts into the window image in place of the game's draw.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,7 @@
 #include "platform/platform.h"
 #include "scene_mv_spv.h"
 #include "vk.h"
+#include "vk_dlss.h"
 #include "vk_fsr3.h"
 #include "vk_rec.h"
 
@@ -64,6 +66,7 @@ static struct {
     int prev_ok;            // prev_w2c is last frame's (it was upscaled here)
     uint64_t last_ns;
     uint32_t last_w, last_h, last_ow, last_oh;
+    int last_engine;        // the engine of the last upscale: another one starts a new history
     uint32_t phase;         // jitter sequence index
     uint64_t done, missed;  // frames upscaled; upscales that found no camera
 
@@ -80,7 +83,27 @@ static struct {
     int logged;
 } S;
 
-int vk_scene_on(void) { return !strcmp(cfg_value("PLUCKOMP_UPSCALER"), "fsr3") && !fsr3_failed(); }
+enum { ENGINE_NONE, ENGINE_FSR3, ENGINE_DLSS };
+
+// The temporal upscaler the setting picks (read at each upscale: the menu switches it live)
+static int engine(void) {
+    const char *v = cfg_value("PLUCKOMP_UPSCALER");
+    return !strcmp(v, "fsr3") ? ENGINE_FSR3 : !strcmp(v, "dlss") ? ENGINE_DLSS : ENGINE_NONE;
+}
+
+static const char *engine_name(int e) { return e == ENGINE_DLSS ? "DLSS" : "FSR 3.1"; }
+
+static int engine_failed(int e) { return e == ENGINE_DLSS ? dlss_failed() : fsr3_failed(); }
+
+int vk_scene_on(void) {
+    int e = engine();
+    return e != ENGINE_NONE && !engine_failed(e);
+}
+
+int vk_scene_failed(void) {
+    int e = engine();
+    return e != ENGINE_NONE && engine_failed(e);
+}
 
 static float halton(uint32_t i, uint32_t b) {
     float f = 1, r = 0;
@@ -118,7 +141,8 @@ void vk_scene_frame_end(void) {
     S.prev_ok = up;
     S.upscaled = 0, S.seen = 0, S.frame++;
     if (up) {
-        // FSR 3.1's phase count: 8 times the square of the scale (ffxFsr3UpscalerGetJitterPhaseCount)
+        // FSR 3.1's phase count: 8 times the square of the scale (ffxFsr3UpscalerGetJitterPhaseCount); DLSS asks
+        // for at least as many
         float k = S.last_w ? (float)S.last_ow / (float)S.last_w : 1.0f;
         uint32_t n = (uint32_t)ceilf(8.0f * k * k);
         if (n < 8) n = 8;
@@ -157,7 +181,7 @@ static int init(VkCtx *c) {
         vkCreatePipelineLayout(c->device, &li, NULL, &S.layout) != VK_SUCCESS ||
         vkCreateSampler(c->device, &si, NULL, &S.sampler) != VK_SUCCESS ||
         vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) {
-        rt_log("vk: FSR 3.1 off: its motion vector pass could not be created");
+        rt_log("vk: the temporal upscaler is off: its motion vector pass could not be created");
         return 0;
     }
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -168,7 +192,7 @@ static int init(VkCtx *c) {
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) {
         S.mv = VK_NULL_HANDLE;
-        rt_log("vk: FSR 3.1 off: its motion vector pass could not be created");
+        rt_log("vk: the temporal upscaler is off: its motion vector pass could not be created");
         return 0;
     }
     return S.ok = 1;
@@ -304,11 +328,13 @@ static void reprojection(float out[16]) {
     for (int i = 0; i < 16; i++) out[i] = (float)r[i];
 }
 
-int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkFormat src_format, uint32_t sw, uint32_t sh,
-                     const float rect[4], VkImage dst, const int out[4]) {
+int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageView src_view, VkFormat src_format,
+                     uint32_t sw, uint32_t sh, const float rect[4], VkImage dst, const int out[4]) {
     uint32_t ow = (uint32_t)out[2], oh = (uint32_t)out[3], w = (uint32_t)lroundf(rect[2]), h = (uint32_t)lroundf(rect[3]);
     if (!vk_scene_on() || rect[0] != 0 || rect[1] != 0 || !w || !h || w > ow || h > oh) return 0;
     VkCtx *c = vk_ctx();
+    int eng = engine();
+    const char *name = engine_name(eng);
     plat_mutex_lock(&lock);
     if (!S.tried) init(c);
     // The first frame (or one after the scene changed size) is not jittered and has no camera: it is upscaled without
@@ -321,8 +347,8 @@ int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkFormat s
         // Jitter from the next frame on, when the scene is found then; a jittered frame without it stops the jitter
         S.upscaled = S.ok && !size_changed && !S.jitter;
         if (S.ok && !have && !size_changed && S.logged < 4)
-            S.logged++, rt_log("vk: FSR 3.1: no scene depth and camera this frame (%ux%u picture); the game's upscale "
-                               "draws it", sw, sh);
+            S.logged++, rt_log("vk: %s: no scene depth and camera this frame (%ux%u picture); the game's upscale "
+                               "draws it", name, sw, sh);
         plat_mutex_unlock(&lock);
         return 0;
     }
@@ -356,10 +382,10 @@ int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkFormat s
     vkCmdPushConstants(cb, S.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
     barrier_all(cb);
-    // FSR 3.1
+    // FSR 3.1 or DLSS
     uint64_t now = kern_now_ns();
     // (the scene's size follows the game's dynamic resolution, which FSR 3.1 takes frame by frame)
-    int reset = !S.prev_ok || S.last_ow != ow || S.last_oh != oh;
+    int reset = !S.prev_ok || S.last_ow != ow || S.last_oh != oh || S.last_engine != eng;
     // The camera: ViewToClip of UE4's reversed infinite perspective holds 1/tan(fov/2) on its diagonal and the near
     // plane in row 3, column 2
     float near_z = S.v2c[14] > 0 ? S.v2c[14] : 10.0f, fov = S.v2c[5] > 0 ? 2.0f * atanf(1.0f / S.v2c[5]) : 1.0f;
@@ -369,14 +395,15 @@ int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkFormat s
                    .depth_format = S.depth_format, .dw = S.dw, .dh = S.dh, .mv = S.mvimg.img, .out = S.out.img,
                    .w = w, .h = h, .ow = ow, .oh = oh, .jx = S.jx, .jy = S.jy, .near_z = near_z, .far_z = 1e8f,
                    .fov_y = fov, .dt_ms = S.last_ns && now > S.last_ns ? (float)((now - S.last_ns) / 1e6) : 33.3f,
-                   .reset = reset, .sharpness = (float)sharp / 100.0f, .fence = fence};
+                   .reset = reset, .sharpness = (float)sharp / 100.0f, .fence = fence, .color_view = src_view,
+                   .depth_view = S.depth_view, .mv_view = S.mvimg.view, .out_view = S.out.view};
     if (reset || S.logged < 8) {
         if (S.logged < 8) S.logged++;
-        rt_log("vk: FSR 3.1 upscales the 3D picture %ux%u to %ux%u%s (frame %llu, near %g, fov %.1f deg, jitter %.3f "
-               "%.3f)", w, h, ow, oh, reset ? ", history reset" : "", (unsigned long long)S.frame, near_z,
+        rt_log("vk: %s upscales the 3D picture %ux%u to %ux%u%s (frame %llu, near %g, fov %.1f deg, jitter %.3f "
+               "%.3f)", name, w, h, ow, oh, reset ? ", history reset" : "", (unsigned long long)S.frame, near_z,
                fov * 57.29578f, S.jx, S.jy);
     }
-    if (!fsr3_dispatch(cb, &f)) {
+    if (!(eng == ENGINE_DLSS ? dlss_dispatch(cb, &f) : fsr3_dispatch(cb, &f))) {
         plat_mutex_unlock(&lock);
         return 0;
     }
@@ -387,12 +414,12 @@ int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkFormat s
                           .dstOffsets = {{out[0], out[1], 0}, {out[0] + (int)ow, out[1] + (int)oh, 1}}};
     vkCmdBlitImage(cb, S.out.img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &region, VK_FILTER_NEAREST);
     barrier_all(cb);
-    S.last_ns = now, S.last_w = w, S.last_h = h, S.last_ow = ow, S.last_oh = oh;
+    S.last_ns = now, S.last_engine = eng, S.last_w = w, S.last_h = h, S.last_ow = ow, S.last_oh = oh;
     S.upscaled = 1;
     // Every 600 upscaled frames (20 s at 30 fps): how it went
     if (++S.done % 600 == 0)
-        rt_log("vk: FSR 3.1: %llu frames upscaled, %llu without the scene's camera; now %ux%u -> %ux%u, near %g, fov "
-               "%.1f deg", (unsigned long long)S.done, (unsigned long long)S.missed, w, h, ow, oh, near_z, fov * 57.29578f);
+        rt_log("vk: %s: %llu frames upscaled, %llu without the scene's camera; now %ux%u -> %ux%u, near %g, fov "
+               "%.1f deg", name, (unsigned long long)S.done, (unsigned long long)S.missed, w, h, ow, oh, near_z, fov * 57.29578f);
     plat_mutex_unlock(&lock);
     return 1;
 }
@@ -401,6 +428,7 @@ void vk_scene_release(void) {
     VkCtx *c = vk_ctx();
     if (!c || !S.tried) return;
     fsr3_release();
+    dlss_release();
     img_free(c, &S.mvimg), img_free(c, &S.out);
     if (S.depth_view) vkDestroyImageView(c->device, S.depth_view, NULL);
     if (S.mv) vkDestroyPipeline(c->device, S.mv, NULL);

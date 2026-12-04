@@ -3400,7 +3400,7 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     // Not larger: the game's sample is a copy (FSR 3.1 still runs there: it anti-aliases at the same size)
     if (out[2] < rect[2] || out[3] < rect[3] || (!fsr3 && out[2] <= rect[2] && out[3] <= rect[3])) return 0;
     vk_exec_pass_end(ex);
-    if (fsr3 ? !vk_scene_upscale(ex->cb, ex->fence, src, src_format, sw, sh, rect, ex->color[0].image, out)
+    if (fsr3 ? !vk_scene_upscale(ex->cb, ex->fence, src, view, src_format, sw, sh, rect, ex->color[0].image, out)
              : !vk_fsr_upscale(ex->cb, ex->fence, src, view, sw, sh, rect, ex->color[0].image, out)) {
         ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;   // the game's draw goes on in a new pass
         vk_exec_pass_begin(ex);

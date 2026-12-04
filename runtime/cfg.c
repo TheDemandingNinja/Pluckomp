@@ -34,6 +34,7 @@ static const struct { const char *name, *def; } defaults[] = {
     // Rendering resolution (gfx_res.c, vk_texture.c render_scale_of)
     {"PLUCKOMP_RENDER_SCALE", "100"}, {"PLUCKOMP_DYNAMIC_RES", "0"},
     {"PLUCKOMP_UPSCALER", "fsr"}, {"PLUCKOMP_FSR_SHARPNESS", "80"},   // vk_fsr.c
+    {"PLUCKOMP_DLSS_PRESET", "default"},   // vk_dlss.c
     // Vulkan device and memory (vk_device.c, vk_caps.c, vk_memory.c)
     {"PLUCKOMP_VK_VALIDATION", "0"}, {"PLUCKOMP_VK_SUBGROUP_PIN", "1"}, {"PLUCKOMP_MEMORY", "auto"},
     {"PLUCKOMP_VMA_BLOCK_MIB", "64"}, {"PLUCKOMP_TEX_BLOCK_MIB", "64"}, {"PLUCKOMP_FIX_ZERO", "1"},
