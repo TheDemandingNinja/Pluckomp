@@ -194,3 +194,11 @@ Input into the connected controller, audio output, saves; first tester build thr
   `vk_texture.c`; the toolchain zip is 0.1.8's (`2c3f48bb31e410c6`, same SHA-256)
 - [ ] Update an installed 0.1.8 to the published 0.1.9: the save, the settings and the shader cache kept, and the
   window size kept in the Window size row
+- [x] 0.2.0 (`docs/releases/0.2.0.md`), the first alpha: FSR 1 upscaling of the 3D scene with the Upscaler and FSR
+  sharpness rows, experimental FSR 3.1 and DLSS, the launcher's Settings panel with Download DLSS, and clean dumps
+  that differ only in unused files and merged base game files accepted. Built by the release workflow from tag
+  `v0.2.0` and published as the latest release. The launcher zip matches `SHA256SUMS` and `release.json` and carries
+  version 0.2.0's `vk_fsr.c`, `vk_fsr3.cpp`, `vk_dlss.c` and `vk_scene.c`; the toolchain zip is 0.1.9's
+  (`2c3f48bb31e410c6`, same SHA-256)
+- [ ] Update an installed 0.1.9 to the published 0.2.0: the save, the settings and the shader cache kept, a 3D render
+  scale saved by an older version ignored, and the upscaler rows read from `profile/settings.ini`
