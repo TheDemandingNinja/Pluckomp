@@ -135,19 +135,21 @@ The Display tab:
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
 | Window mode | `PLUCKOMP_WINDOW_MODE` | `windowed` (default; a window of fixed size), `borderless` (a window over the whole monitor), `fullscreen` (exclusive, in the display mode closest to the resolution at the desktop's refresh rate); unset, `PLUCKOMP_FULLSCREEN=1` means borderless | on Apply |
-| Resolution | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. The game renders its frame at the window's size: render targets of the game's screen size are made that much larger or smaller than the console's 1920x1080 docked (1280x720 handheld), held to 0.5 to 4 times its height | on Apply |
-| 3D render scale | `PLUCKOMP_RENDER_SCALE` | `60`, `80`, `100` (default), `120`, `160`, `200`, `240`: at 1920x1080 docked the field's 3D at 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800 and 3840x2160; by hand 25 to 400. Percent of the game's own 3D resolution (1600x900 docked in the field), on top of the resolution; the menu shows the field's 3D size each value gives with the resolution on its row | on Apply |
+| Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. Only the window: the game's frame, menus and HUD stay at the console's 1920x1080 docked (1280x720 handheld) and are scaled to fit, and the 3D follows the 3D render scale alone | on Apply |
+| 3D render scale | `PLUCKOMP_RENDER_SCALE` | `60`, `80`, `100` (default, shown as the game's), `120`, `160`, `200`, `240`: the field's 3D at 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800 and 3840x2160 docked; by hand 25 to 400. Percent of the game's own 3D resolution (1600x900 docked in the field), whatever the window size; the menu shows the field's 3D size each value gives | on Apply |
 | Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D render scale goes down, to half of the one above at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
+| VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen | on Apply (a new swapchain) |
+| Aspect ratio | `PLUCKOMP_ASPECT` | `fit` (default: the 16:9 picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
 | FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
 
-The resolution and the 3D render scale make the game's screen-sized render targets (2D, 16:9, at least 256
-wide) larger or smaller than the game creates them; viewports, scissors, copies and the shaders' texel coordinates
-follow (`runtime/vk_texture.c` render_scale_of, `runtime/gfx_res.c`). A target a shader stores into stays at the
-game's size, with every target of its size and format: the game writes its finished frame into the window image with a
-compute pass, so the final frame and the menus drawn over it stay at the native resolution, and the 3D picture and its
-effects are rendered at the chosen one and filtered down into it. The log names each such kind ("stay at the game's
-size").
+The 3D render scale makes the game's screen-sized render targets (2D, 16:9, at least 256 wide) larger or smaller than
+the game creates them; viewports, scissors, copies and the shaders' texel coordinates follow (`runtime/vk_texture.c`
+render_scale_of, `runtime/gfx_res.c`). A target a shader stores into stays at the game's size, with every target of its
+size and format: the game writes its finished frame into the window image with a compute pass, so the final frame and
+the menus drawn over it stay at the native resolution, and the 3D picture and its effects are rendered at the chosen
+scale and filtered down into it. The log names each such kind ("stay at the game's size"). The window's size does not
+scale anything: until the final frame can follow it, that would only multiply the 3D render scale.
 
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the

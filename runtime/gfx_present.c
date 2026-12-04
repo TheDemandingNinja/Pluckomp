@@ -369,7 +369,7 @@ static int build_swapchain(void) {
 static int create_swapchain(void) {
     plat_xchg32(&g_dirty, 0);
     if (build_swapchain()) {
-        gfx_res_apply();   // the game resolution is the window's: it follows its new size
+        gfx_res_apply();   // the render scale is set by the first swapchain at the latest (the window's size no longer changes it)
         return 1;
     }
     plat_xchg32(&g_dirty, 1);

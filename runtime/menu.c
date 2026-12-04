@@ -77,14 +77,22 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
-// Docked at 1920x1080 the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
+// Docked the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
 // 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800, 3840x2160.
 static const Choice render_scale_choices[] = {
-    {"60", "60%"}, {"80", "80%"}, {"100", "100%"}, {"120", "120%"}, {"160", "160%"}, {"200", "200%"}, {"240", "240%"},
+    {"60", "60%"}, {"80", "80%"}, {"100", "100% (GAME)"}, {"120", "120%"}, {"160", "160%"}, {"200", "200%"},
+    {"240", "240%"},
 };
 static const Choice window_mode_choices[] = {
     {"windowed", "WINDOWED"}, {"borderless", "BORDERLESS"}, {"fullscreen", "FULLSCREEN"},
 };
+// PLUCKOMP_VK_PRESENT (gfx_present.c pick_present_mode): the swapchain's present mode
+static const Choice vsync_choices[] = {{"mailbox", "FAST"}, {"fifo", "ON"}, {"immediate", "OFF"}};
+// PLUCKOMP_ASPECT (gfx_present.c gfx_fit_rect), read at each present
+static const Choice aspect_choices[] = {{"fit", "16:9 FIT"}, {"stretch", "STRETCH"}};
+
+// The present mode is picked when the swapchain is made: the next present makes a new one.
+static void apply_vsync(void) { gfx_window_mark_dirty(); }
 #define N(a) (int)(sizeof a / sizeof *a)
 
 static const Row game_rows[] = {
@@ -97,21 +105,27 @@ static const Row game_rows[] = {
 
 static const Row display_rows[] = {
     {"PLUCKOMP_WINDOW_MODE", "WINDOW MODE", window_mode_choices, N(window_mode_choices),
-     "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the resolution "
-     "below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
-    // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
-    {"PLUCKOMP_WINDOW_SIZE", "RESOLUTION", resolution_choices, N(resolution_choices),
-     "The window's size and the game's: it renders at it. In fullscreen the monitor's mode. Borderless uses the "
-     "monitor's size. Takes effect on Apply.", 0, wsys_apply_display},
+     "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the window "
+     "size below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
+    // Only the window's size: the game's rendering does not follow it (gfx_res.c)
+    {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
+     "The window's size, or the monitor's mode in fullscreen. Menus stay at 1080p, scaled to fit; the 3D render "
+     "scale sets the 3D. Takes effect on Apply.", 0, wsys_apply_display},
     {"PLUCKOMP_RENDER_SCALE", "3D RENDER SCALE", render_scale_choices, N(render_scale_choices),
-     "The 3D scene against the game's own, 1600x900 in the field docked. The value shows the 3D size it gives. "
-     "Below 100% is faster, above sharper. Takes effect on Apply.", 0, gfx_res_apply},
+     "The 3D scene against the game's own 1600x900, whatever the window size. Below 100% is faster, above "
+     "sharper. Takes effect on Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_DYNAMIC_RES", "DYNAMIC RESOLUTION", overlay_choices, N(overlay_choices),
      "On: when the GPU cannot keep the frame limit, the 3D render scale drops, to half at most, and rises again "
      "when it can. Takes effect on Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
      "30 is the game's own fixed rate; above it the game's clock follows real time. Display: the monitor's rate. "
      "Unlimited: no cap. Takes effect on Apply.", 0},
+    {"PLUCKOMP_VK_PRESENT", "VSYNC", vsync_choices, N(vsync_choices),
+     "Fast: no tearing or waiting, extra frames dropped. On: waits for the monitor. Off: no waiting, may tear. "
+     "Takes effect on Apply.", 0, apply_vsync},
+    {"PLUCKOMP_ASPECT", "ASPECT RATIO", aspect_choices, N(aspect_choices),
+     "16:9 fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
+     "window. Takes effect on Apply.", 0},
     {"PLUCKOMP_FPS_OVERLAY", "FPS OVERLAY", overlay_choices, N(overlay_choices),
      "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Takes "
      "effect on Apply.", 0},
@@ -220,17 +234,6 @@ static int shown_index(int tab, int row) {
     return p ? p - 1 : row_index(&tabs[tab].rows[row]);
 }
 
-// The value a setting's row shows: changed and not applied, else the one in use.
-static const char *shown_value(const char *key) {
-    for (int t = 0; t < TAB_COUNT; t++)
-        for (int k = 0; k < tabs[t].n; k++) {
-            const Row *r = &tabs[t].rows[k];
-            if (strcmp(r->key, key)) continue;
-            int i = shown_index(t, k);
-            return i >= 0 ? r->choices[i].value : row_value(r);
-        }
-    return cfg_value(key);
-}
 
 // The text a row shows for choice i (-1: the value in use, which the row does not list).
 static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
@@ -240,15 +243,23 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
             if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
         return buf;
     }
-    // 3D render scale: the field's 3D size at the resolution shown on its row (borderless: the window's, the monitor's
-    // once applied)
+    // 3D render scale: the field's 3D size it gives
     if (r->choices == render_scale_choices) {
-        int fw, fh, w3, h3;
-        const char *res =
-            strcmp(shown_value("PLUCKOMP_WINDOW_MODE"), "borderless") ? shown_value("PLUCKOMP_WINDOW_SIZE") : NULL;
-        gfx_res_sizes(res, gfx_res_scene_scale_of(r->choices[i].value), &fw, &fh, &w3, &h3);
+        int w3, h3;
+        gfx_res_size_3d(gfx_res_scene_scale_of(r->choices[i].value), &w3, &h3);
         snprintf(buf, cap, "%s %dX%d", r->choices[i].name, w3, h3);
         return buf;
+    }
+    // VSync applied but the driver offers another mode: the one the swapchain got (pick_present_mode falls back to fifo)
+    if (r->choices == vsync_choices && !strcmp(r->choices[i].value, cfg_value(r->key))) {
+        const char *got = gfx_window_present_mode();
+        if (*got && strcmp(got, r->choices[i].value)) {
+            for (int k = 0; k < r->n; k++)
+                if (!strcmp(r->choices[k].value, got)) {
+                    snprintf(buf, cap, "%s (GOT %s)", r->choices[i].name, r->choices[k].name);
+                    return buf;
+                }
+        }
     }
     // Dynamic resolution on and applied: the 3D render scale it uses now
     if (r->choices == overlay_choices && !strcmp(r->key, "PLUCKOMP_DYNAMIC_RES") && !strcmp(r->choices[i].value, "1") &&

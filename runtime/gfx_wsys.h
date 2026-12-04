@@ -20,6 +20,7 @@ enum { WINDOW_MODE_WINDOWED, WINDOW_MODE_BORDERLESS, WINDOW_MODE_FULLSCREEN };
 int gfx_cfg_window_mode(void);             // PLUCKOMP_WINDOW_MODE (or the older PLUCKOMP_FULLSCREEN): a WINDOW_MODE_*
 const char *gfx_window_mode_name(int mode);   // the PLUCKOMP_WINDOW_MODE value of a WINDOW_MODE_*
 void gfx_cfg_window_size(int *w, int *h);  // PLUCKOMP_WINDOW_SIZE, the default when unparsable or out of range
+const char *gfx_window_present_mode(void); // the PLUCKOMP_VK_PRESENT value of the mode the swapchain got; "" before one
 void gfx_window_request_close(void);       // gfx_window_sdl.c: the window thread closes the window (gfx_window_closed)
 unsigned gfx_window_dpi(void);             // gfx_window_sdl.c: the display scale as a DPI, 96 at 100%
 int wsys_run(void (*fn)(void *arg), void *arg);   // runs fn on the window thread and waits for it; 0 (fn not run)
