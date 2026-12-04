@@ -188,3 +188,10 @@ Input into the connected controller, audio output, saves; first tester build thr
 - [ ] Update an installed 0.1.7 to the published 0.1.8: the save, the settings and the shader cache kept, every chunk
   lifted again, the toolchain folder renamed to its 16-character id instead of unpacked, and the window size kept in
   the Resolution row
+- [x] 0.1.9 (`docs/releases/0.1.9.md`): the game's frame, menus and HUD at the window's resolution, the Display tab's
+  row descriptions and the Window size row, the VSync and Aspect ratio rows, and frame rates above 30 fps marked
+  experimental. Built by the release workflow from tag `v0.1.9` and published as the latest release. The launcher zip
+  matches `SHA256SUMS` and `release.json` and carries version 0.1.9's `gfx_res.c`, `menu.c`, `vk_exec_xfer.c` and
+  `vk_texture.c`; the toolchain zip is 0.1.8's (`2c3f48bb31e410c6`, same SHA-256)
+- [ ] Update an installed 0.1.8 to the published 0.1.9: the save, the settings and the shader cache kept, and the
+  window size kept in the Window size row
