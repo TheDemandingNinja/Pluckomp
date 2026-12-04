@@ -17,10 +17,15 @@ x86-64 application for Windows and Linux, with a Vulkan renderer ([docs/architec
 
 ## Status
 
-Pre-alpha, for testers. The latest tester build is [0.1.8](../../releases/latest) (Windows only): the game boots,
+Pre-alpha, for testers. The latest tester build is [0.1.9](../../releases/latest) (Windows only): the game boots,
 and the title, the intro movie with its music, the opening cutscenes and the first level play with sound, a gamepad or
 the keyboard. Saves carry across runs, and the launcher updates the game in place. Much is unfinished;
 [docs/roadmap.md](docs/roadmap.md) lists what works and what comes next.
+
+> [!WARNING]
+> **Frame rates above 30 fps are experimental and glitchy.** *Pikmin 4* runs at 30 fps on the Switch, and parts
+> of the game still assume it: expect wrong movement, animation or timing with the frame limit set higher. Keep it at
+> 30 for the most faithful play.
 
 Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -35,8 +40,8 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Launcher that builds the game from your files, starts it and updates it from GitHub Releases
 - The game, its menus and HUD rendered at the window's resolution
 - F1 menu with settings: window mode (windowed, borderless or exclusive fullscreen), window size, 3D render
-  scale, dynamic resolution, frame limit up to 144 or unlimited, VSync, aspect ratio, console mode, run in
-  background, and an FPS overlay
+  scale, dynamic resolution, frame limit up to 144 or unlimited (above 30 is experimental), VSync, aspect ratio,
+  console mode, run in background, and an FPS overlay
 
 ## Planned features
 
