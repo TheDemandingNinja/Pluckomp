@@ -1,5 +1,5 @@
-// launcher.toml: the paths of the player's game files and keys file, and where updates come from. The keys file is
-// only ever passed on as a path; the launcher does not open it.
+// launcher.toml: the paths of the player's game files and keys file, where updates come from and whether to fetch
+// NVIDIA's DLSS library. The keys file is only ever passed on as a path; the launcher does not open it.
 //
 // A small TOML subset: [sections], key = 'literal' / "basic" strings, and one-line arrays of them. That is all the
 // launcher writes; anything else in the file is ignored.
@@ -72,6 +72,9 @@ void settings_load(Settings *s, const char *path) {
         else if (!strcmp(full, "game.keys")) str_copy(s->keys, sizeof s->keys, val);
         else if (!strcmp(full, "update.api") && *val) str_copy(s->api, sizeof s->api, val);
         else if (!strcmp(full, "update.repo") && *val) str_copy(s->repo, sizeof s->repo, val);
+        else if (!strcmp(full, "upscaler.dlss") && (!strcmp(val, "yes") || !strcmp(val, "no")))
+            str_copy(s->dlss, sizeof s->dlss, val);
+        else if (!strcmp(full, "upscaler.dlss_url")) str_copy(s->dlss_url, sizeof s->dlss_url, val);
     }
     free(text);
 }
@@ -109,6 +112,17 @@ int settings_save(const Settings *s, const char *path) {
     buf_printf(&b, "\nrepo = ");
     put_str(&b, s->repo);
     buf_printf(&b, "\n");
+    if (s->dlss[0] || s->dlss_url[0]) {
+        buf_printf(&b, "\n[upscaler]\n# NVIDIA DLSS: 'yes' once downloaded in Settings; Install, Update and Play fetch "
+                       "nvngx_dlss.dll again if it is gone.\ndlss = ");
+        put_str(&b, s->dlss);
+        buf_printf(&b, "\n");
+        if (s->dlss_url[0]) {
+            buf_printf(&b, "dlss_url = ");
+            put_str(&b, s->dlss_url);
+            buf_printf(&b, "\n");
+        }
+    }
     int rc = write_file_atomic(path, b.s, b.n);
     buf_free(&b);
     return rc;

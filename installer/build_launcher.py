@@ -38,7 +38,7 @@ def main() -> None:
            "-D_WIN32_WINNT=0x0A00", "-DUNICODE", f'-DPLUCKOMP_VERSION="{a.version}"', f'-DPLUCKOMP_REPO="{a.repo}"',
            "-idirafter", str(CLANG64 / "include"), "-fuse-ld=lld", "-L", str(CLANG64 / "lib"),
            *[str(p) for p in sorted(SRC.glob("*.c"))], "-o", str(out / "Pluckomp.exe"),
-           "-lSDL3", "-l:libz.a", "-lwinhttp", "-lshell32", "-lole32", "-luser32", "-l:libwinpthread.a",
+           "-lSDL3", "-l:libz.a", "-lwinhttp", "-ladvapi32", "-lshell32", "-lole32", "-luser32", "-l:libwinpthread.a",
            "-static-libgcc", "-mconsole" if a.console else "-mwindows"]
     print(" ".join(cmd), flush=True)
     if subprocess.run(cmd).returncode:

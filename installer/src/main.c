@@ -1,11 +1,12 @@
 // The launcher's window: a drawn background, the three file choices, Play / Install / Update, the progress of the
-// running task and the end of its log. Also a headless mode for scripts and tests:
+// running task and the end of its log, and a Settings panel (NVIDIA DLSS). Also a headless mode for scripts and tests:
 //
 //   Pluckomp.exe                                   the window
-//   Pluckomp.exe --do install|update|check|play    start that task in the window
+//   Pluckomp.exe --do TASK                         start that task in the window: install, update, check, play, dlss
 //   Pluckomp.exe --headless --do TASK              no window; the exit code says how it went (log: logs/)
 //   ... -- ARGS                                    with play: extra arguments for pluckomp.exe
 //   --shot FILE.bmp [--shot-after MS]              save the window once to a BMP (for docs and checks)
+//   --settings                                     open the settings panel at start
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
 
@@ -219,6 +220,93 @@ static void choose(Pick what) {
     SDL_ShowOpenFileDialog(picked, (void *)(intptr_t)what, g_win, f, 2, NULL, what == PICK_UPDATE);
 }
 
+// ---- settings: the panel the Settings button opens, for now NVIDIA DLSS
+
+static int g_ngx;             // the driver has NVIDIA's NGX core: DLSS can run on this PC
+static int g_settings_open;   // the settings panel is shown over the window
+
+static void set_dlss(const char *v) {
+    SDL_LockMutex(g_status.mu);
+    str_copy(g_settings.dlss, sizeof g_settings.dlss, v);
+    if (settings_save(&g_settings, g_settings_path)) launcher_log("cannot write %s", g_settings_path);
+    SDL_UnlockMutex(g_status.mu);
+    launcher_log("DLSS: %s", v);
+}
+
+// The panel's Download button: says what will be fetched, from where and under whose license, and downloads only on
+// a yes (tasks.c do_dlss). The yes is kept in launcher.toml, so an install or update that finds the DLL gone fetches it
+// again (tasks.c ensure_dlss).
+static void ask_dlss(void) {
+    static const char msg[] =
+        "Download NVIDIA DLSS? The launcher fetches nvngx_dlss.dll " DLSS_VERSION " (56 MB) from NVIDIA's own "
+        "repository, github.com/NVIDIA/DLSS, checks its SHA-256 and puts it in game/. Pluckomp does not ship it; "
+        "NVIDIA's RTX SDK license applies to it.";
+    const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Download"},
+                                                {0, 2, "Read the license"},
+                                                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}};
+    SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, g_win, "Pluckomp: NVIDIA DLSS", msg, 3, buttons, NULL};
+    for (;;) {
+        int hit = 0;
+        if (!SDL_ShowMessageBox(&box, &hit)) {
+            launcher_log("DLSS question: %s", SDL_GetError());
+            return;
+        }
+        if (hit == 2) {
+            SDL_OpenURL(DLSS_LICENSE_URL);
+            continue;
+        }
+        if (hit == 1) {
+            set_dlss("yes");
+            task_start(TASK_DLSS);
+        }
+        return;
+    }
+}
+
+// Drawn over the window, which takes no clicks while it is open (frame).
+static void settings_panel(const Status *st) {
+    const float px = 170, py = 118, pw = W - 340, ph = 350;
+    const SDL_Color white = {240, 248, 240, 255}, dim = {175, 200, 180, 255}, gold = {250, 210, 90, 255};
+    rect(0, 0, W, H, (SDL_Color){0, 0, 0, 150});
+    rect(px, py, pw, ph, (SDL_Color){10, 28, 20, 245});
+    rect(px, py, pw, 4, gold);
+    text_shadow(px + 24, py + 22, 3, gold, "Settings");
+    if (button(px + pw - 24 - 120, py + 18, 120, 36, "Close", 1, 0)) g_settings_open = 0;
+
+    float y = py + 84;
+    text(px + 24, y, 2, white, "NVIDIA DLSS (experimental)");
+    y += 32;
+    const int cols = (int)((pw - 48) / 12);
+    y += 18 * (float)wrapped(px + 24, y, 1.5f, dim,
+                             "Upscales the game's 3D on NVIDIA RTX graphics cards. The game needs NVIDIA's "
+                             "nvngx_dlss.dll for it, which Pluckomp does not ship: Download fetches it (56 MB) from "
+                             "NVIDIA's GitHub repository and puts it in game/. Without it the game upscales with AMD "
+                             "FSR, which is built in. Pick the upscaler in the game's menu: F1, Display.",
+                             cols, 8, 1);
+    y += 14;
+    // Any nvngx_dlss.dll in game/ counts, the launcher's or one the player put there.
+    char dll[PATH_CAP];
+    path_join(dll, sizeof dll, g_dir, "game/nvngx_dlss.dll");
+    int have = file_exists(dll), busy = st->running != TASK_NONE;
+    char progress[64] = "Downloading...";
+    if (st->running == TASK_DLSS && st->frac >= 0)
+        snprintf(progress, sizeof progress, "Downloading... %d%%", (int)(st->frac * 100 + 0.5f));
+    const char *status = have      ? "Installed: game/nvngx_dlss.dll is there."
+                         : !g_ngx  ? "Not available: this PC has no NVIDIA driver with DLSS support."
+                         : st->running == TASK_DLSS ? progress
+                         : st->failed ? "Download failed: close this to see why."
+                                   : "Not downloaded.";
+    text(px + 24, y, 2, have ? (SDL_Color){170, 240, 160, 255} : dim, status);
+    y += 36;
+    int ok = g_ngx && !have && !busy;
+    float bx = px + 24, bw = 300, bh = 48;
+    if (have) {   // blacked out: there is nothing to download
+        rect(bx, y, bw, bh, (SDL_Color){0, 0, 0, 235});
+        text(bx + (bw - 14 * 16) / 2, y + (bh - 16) / 2, 2, (SDL_Color){110, 115, 110, 255}, "DLSS installed");
+    } else if (button(bx, y, bw, bh, "Download DLSS", ok, 1)) ask_dlss();
+    if (button(bx + bw + 16, y, 200, bh, "License", 1, 0)) SDL_OpenURL(DLSS_LICENSE_URL);
+}
+
 // ---- the frame
 
 static void frame(void) {
@@ -233,6 +321,12 @@ static void frame(void) {
     SDL_UnlockMutex(g_status.mu);
     int busy = st.running != TASK_NONE, installed = tasks_installed();
     const SDL_Color white = {240, 248, 240, 255}, dim = {175, 200, 180, 255}, gold = {250, 210, 90, 255};
+
+    // While the settings panel is open, the window under it takes no clicks and shows no hover.
+    int click = g_click;
+    float mx = g_mx, my = g_my;
+    if (g_settings_open) g_click = 0, g_mx = g_my = -1;
+    if (button(W - 30 - 170, 30, 170, 44, "Settings", 1, 0)) g_settings_open = 1;
 
     text_shadow(40, 34, 6, gold, "PLUCKOMP");
     char sub[160];
@@ -308,6 +402,10 @@ static void frame(void) {
         text_fit(46, y, 1.5f, dim, st.lines[(st.line_head + i) % LOG_LINES], 85);
         y += 12;
     }
+    if (g_settings_open) {
+        g_click = click, g_mx = mx, g_my = my;
+        settings_panel(&st);
+    }
     if (g_bg_note) text(30, H - 22, 1, (SDL_Color){200, 215, 200, 160}, g_bg_note);
     if (g_shot && SDL_GetTicks() >= g_shot_at) {
         SDL_Surface *shot = SDL_RenderReadPixels(g_ren, NULL);
@@ -333,7 +431,7 @@ static int confirm_quit(void) {
 
 static TaskKind parse_task(const char *s) {
     return !strcmp(s, "install") ? TASK_INSTALL : !strcmp(s, "update") ? TASK_UPDATE : !strcmp(s, "check") ? TASK_CHECK
-           : !strcmp(s, "play")  ? TASK_PLAY : TASK_NONE;
+           : !strcmp(s, "play")  ? TASK_PLAY : !strcmp(s, "dlss") ? TASK_DLSS : TASK_NONE;
 }
 
 int main(int argc, char **argv) {
@@ -349,6 +447,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--do") && i + 1 < argc) first = parse_task(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) g_shot = argv[++i];
         else if (!strcmp(argv[i], "--shot-after") && i + 1 < argc) g_shot_at = (Uint64)atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--settings")) g_settings_open = 1;
         else if (!strcmp(argv[i], "--after") && i + 1 < argc) after = strtoul(argv[++i], NULL, 10);
     }
     // Started by relaunch: let the launcher that started us end first, so its log and files are free.
@@ -382,6 +481,8 @@ int main(int argc, char **argv) {
     SDL_SetRenderLogicalPresentation(g_ren, W, H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderVSync(g_ren, 1);
     make_background();
+    g_ngx = plat_ngx_core();
+    launcher_log("NVIDIA NGX core: %s", g_ngx ? "found, DLSS is offered" : "not found");
     if (first != TASK_NONE) task_start(first);
     for (int quit = 0; !quit;) {
         SDL_Event e;
@@ -390,6 +491,8 @@ int main(int argc, char **argv) {
                 SDL_ConvertEventToRenderCoordinates(g_ren, &e);
                 if (e.type == SDL_EVENT_QUIT) {
                     if (!g_status.running || g_status.running == TASK_PLAY || confirm_quit()) quit = 1;
+                } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) {
+                    g_settings_open = 0;
                 } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
                     g_mx = e.motion.x, g_my = e.motion.y;
                 } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {

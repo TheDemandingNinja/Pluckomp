@@ -36,6 +36,15 @@ the game stops with an error, the launcher shows the end of `game/logs/pluckomp.
 Controls are in docs/building.md, Input: a gamepad (buttons by position, as on a Switch controller) or the keyboard
 (WASD to move, Enter for A, Backspace for B, F11 for full screen).
 
+## Upscaling
+
+The game upscales its 3D with AMD FSR (built in, nothing to download). On an NVIDIA RTX graphics card it can use
+NVIDIA DLSS instead (experimental), which needs NVIDIA's `nvngx_dlss.dll`. Pluckomp does not ship that file: press
+**Settings** (top right), then **Download DLSS**. The launcher says what it will fetch (56 MB, version 310.9.16, from
+NVIDIA's own GitHub repository) and downloads it only when you confirm; **Read the license** opens NVIDIA's license for
+it. It checks the file's SHA-256 and puts it in `game/`. Once the file is there the button is blacked out. Pick the
+upscaler in the game's menu (F1, Display).
+
 ## Update
 
 **Check updates** asks GitHub for the newest release. When there is one, the button becomes **Update to X**: the
@@ -46,8 +55,9 @@ finishes an update that had already reached its last step.
 
 ## What the launcher sends and keeps
 
-- The only network requests go to the GitHub Releases API of this project and to the release downloads. They carry
-  nothing about you: no paths, no file names, no keys.
+- The only network requests go to the GitHub Releases API of this project and to the release downloads, and, if you
+  download DLSS, to NVIDIA's DLSS repository on GitHub for `nvngx_dlss.dll`. They carry nothing about you: no
+  paths, no file names, no keys.
 - `launcher.toml` remembers the paths you chose. The keys file is only ever passed by its path to the extraction tool;
   the launcher never copies or prints what is in it.
 - Nothing from your game is ever uploaded or put in a release.
@@ -57,7 +67,7 @@ finishes an update that had already reached its last step.
 | Path | What |
 |---|---|
 | `Pluckomp.exe` | the launcher |
-| `launcher.toml` | your file choices and the update source |
+| `launcher.toml` | your file choices, the update source and whether you downloaded DLSS |
 | `game/` | the game, its shader cache and its logs |
 | `profile/` | your saves |
 | `work/` | the unpacked game data, the generated C and the compiled objects (about 15 GB); needed to rebuild |

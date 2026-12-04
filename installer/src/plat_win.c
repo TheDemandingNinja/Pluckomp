@@ -51,6 +51,15 @@ uint64_t plat_total_memory(void) {
     return GlobalMemoryStatusEx(&st) ? st.ullTotalPhys : 0;
 }
 
+// The key and value runtime/vk_dlss.c reads to load the driver's NGX core: NVIDIA's driver writes them, so without them
+// DLSS cannot run and there is nothing to ask the player.
+int plat_ngx_core(void) {
+    wchar_t path[MAX_PATH];
+    DWORD size = sizeof path;
+    return RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore", L"FullPath",
+                        RRF_RT_REG_SZ, NULL, path, &size) == ERROR_SUCCESS && path[0];
+}
+
 int plat_rename(const char *from, const char *to) {
     wchar_t *a = wide(from), *b = wide(to);
     BOOL ok = MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);

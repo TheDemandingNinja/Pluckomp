@@ -107,6 +107,9 @@ One program the player keeps. It installs, starts and updates the game, all in t
   their machine and writes the game next to itself. It remembers those paths (never the key values) in
   `launcher.toml` in the same folder. Nothing game-derived ever ships in a release.
 - Play: starts the game executable from that folder, with the profile in that folder.
+- Upscalers: FSR 1 and FSR 3.1 are built from source with the game. DLSS needs NVIDIA's `nvngx_dlss.dll`, which NVIDIA
+  licenses for distribution only inside an application under its terms, so no release carries it: the launcher's Settings panel
+  downloads it, after the player confirms, from NVIDIA's repository, pinned and hash-checked, into `game/`.
 - Update: checks the repository's GitHub Releases for a newer version, downloads it, checks its hash, replaces its own
   files and rebuilds the game from the remembered paths. Saves (`profile/`) are kept. `shader-cache/` is kept too,
   because a new translator changes `pluckomp_xlate.id` and that already sets the stale entries aside.

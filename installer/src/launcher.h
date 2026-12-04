@@ -14,6 +14,18 @@
 #endif
 #define PLUCKOMP_API "https://api.github.com"
 
+// NVIDIA's DLSS model library, which the game's DLSS upscaler (runtime/vk_dlss.c) needs beside pluckomp.exe. NVIDIA
+// distributes it under its RTX SDK license, so the repository and the release do not carry it: the launcher downloads
+// it from NVIDIA's own repository, pinned to a commit and checked against its SHA-256, when the player asks for it in
+// the settings panel and says yes (main.c ask_dlss). The tag is v310.9.16, the version runtime/vk_dlss.c was checked with.
+#define DLSS_VERSION "310.9.16"
+#define DLSS_URL                                                                                                \
+    "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/" \
+    "nvngx_dlss.dll"
+#define DLSS_SHA256 "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
+#define DLSS_SIZE 58956912ull
+#define DLSS_LICENSE_URL "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
+
 #define PATH_CAP 1024
 #define MAX_UPDATES 8
 // Windows' MAX_PATH less the terminating NUL: the longest path a program without long path support can open, and
@@ -91,6 +103,8 @@ typedef struct {
     char keys[PATH_CAP];
     char api[256];
     char repo[128];
+    char dlss[8];          // "yes" once the player has downloaded DLSS (main.c ask_dlss): fetched again if missing
+    char dlss_url[512];    // where nvngx_dlss.dll comes from; empty: DLSS_URL (tests point it at a local server)
 } Settings;
 void settings_load(Settings *s, const char *path);
 int settings_save(const Settings *s, const char *path);
@@ -101,6 +115,7 @@ void plat_init(void);                                       // the job that ends
 uint64_t plat_free_disk(const char *path);                  // bytes free for the caller on path's volume
 uint64_t plat_avail_memory(void);                           // physical memory free now
 uint64_t plat_total_memory(void);
+int plat_ngx_core(void);                                    // NVIDIA's driver has its NGX core (DLSS can run)
 int plat_rename(const char *from, const char *to);          // replaces to; 0 on success
 // HTTP(S) GET. sink gets each piece of the body; it returns 0 to go on. Returns the HTTP status, or -1 with err set.
 typedef int (*HttpSink)(void *ctx, const void *p, size_t n, uint64_t total);
@@ -122,7 +137,7 @@ FILE *plat_fopen_shared(const char *path, const char *mode);   // others may rea
 
 // ---- tasks.c: install, update, play
 
-typedef enum { TASK_NONE, TASK_INSTALL, TASK_UPDATE, TASK_CHECK, TASK_PLAY } TaskKind;
+typedef enum { TASK_NONE, TASK_INSTALL, TASK_UPDATE, TASK_CHECK, TASK_PLAY, TASK_DLSS } TaskKind;
 
 #define LOG_LINES 200
 typedef struct {
@@ -150,6 +165,7 @@ extern const char *g_game_args[32];   // extra arguments for the game (after -- 
 
 void tasks_startup(void);           // finish a journal, clean up, read current.txt
 int tasks_installed(void);          // game/pluckomp.exe is there
+int dlss_wanted(void);              // the player said yes to DLSS and the driver can run it
 int task_start(TaskKind kind);      // on a thread; 0 when started
 int task_run(TaskKind kind);        // on this thread; 0 on success
 void task_wait(void);

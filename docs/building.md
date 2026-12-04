@@ -198,6 +198,16 @@ makes a new one. The models are NVIDIA's recommendation for 310.x (K, M for Perf
 Ultra Performance); `PLUCKOMP_DLSS_PRESET=a`..`m` takes one model in every mode. Without an RTX GPU, the NGX core or the
 DLL, the log says why (`dlss: ...: DLSS off for this run`) and FSR 1 upscales instead.
 
+The launcher fetches the DLL for players. Its Settings button (top right) opens a panel with **Download DLSS**, which
+asks first, with NVIDIA's license a button away, and then downloads `nvngx_dlss.dll` 310.9.16 from NVIDIA's repository
+into `game/` (pinned to the commit of tag v310.9.16 and checked against its SHA-256, `DLSS_URL` and `DLSS_SHA256` in
+`installer/src/launcher.h`; the `dlss` task, also `--headless --do dlss`). The button is blacked out when
+`game/nvngx_dlss.dll` is there, whoever put it there, and disabled where NVIDIA's driver has no NGX core (the same
+registry key). After a download `launcher.toml` has `dlss = 'yes'`, and an install, update or Play that finds the DLL
+gone fetches it again (`installer/src/tasks.c` ensure_dlss); that download failing does not fail the task, the game
+runs and FSR 1 stands in. `--settings` opens the panel at start (for `--shot`). FSR 1 and FSR 3.1 need nothing downloaded: their code and
+shaders are in this repository and the launcher's toolchain compiles them with the game.
+
 `PLUCKOMP_PASS_PROBE=FIRST-LAST` logs, for those presents, the first draw of each pass and every draw of six vertices
 or fewer: targets, fragment shader id and sampled images; with `PLUCKOMP_UB_DUMP=DIR` the first draw of each pass with
 a depth target also writes its vertex and fragment uniform buffers to DIR. Used to map the game's frame for FSR 3.1 and DLSS.
@@ -291,6 +301,10 @@ keys = 'D:\Switch\prod.keys'                    # passed to tools/extract.py by 
 [update]
 api = 'https://api.github.com'                  # GitHub API root; plain http is accepted only for 127.0.0.1
 repo = 'TheDemandingNinja/Pluckomp'             # whose releases to install and update from
+
+[upscaler]
+dlss = 'yes'                                    # set when the player downloads DLSS in Settings
+dlss_url = 'http://127.0.0.1:8799/nvngx_dlss.dll'   # tests only: where nvngx_dlss.dll comes from (default: NVIDIA's)
 ```
 
 For each install the launcher writes `work/extract.toml` from it for `tools/extract.py --config`.

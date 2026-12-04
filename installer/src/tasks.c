@@ -434,6 +434,49 @@ static const char *asset_url(const Json *release, const char *name) {
     return NULL;
 }
 
+// ---- NVIDIA DLSS
+
+int dlss_wanted(void) { return !strcmp(g_settings.dlss, "yes") && plat_ngx_core(); }
+
+static int fetch_dlss(const char *dll) {
+    mkdirs(P("game"));
+    ui_log("NVIDIA DLSS %s: downloading nvngx_dlss.dll (%llu MB) from NVIDIA", DLSS_VERSION,
+           (unsigned long long)(DLSS_SIZE >> 20));
+    return download(g_settings.dlss_url[0] ? g_settings.dlss_url : DLSS_URL, dll, DLSS_SHA256, DLSS_SIZE);
+}
+
+// The settings panel's Download (main.c ask_dlss, after the player's yes): puts nvngx_dlss.dll into game/.
+static int do_dlss(void) {
+    step(1, 1, "Downloading NVIDIA DLSS");
+    char dll[PATH_CAP];
+    str_copy(dll, sizeof dll, P("game/nvngx_dlss.dll"));
+    if (!file_exists(dll) && fetch_dlss(dll)) return -1;
+    SDL_LockMutex(g_status.mu);
+    snprintf(g_status.notice, sizeof g_status.notice, "DLSS is in place. Pick it in the game's menu: F1, Display.");
+    SDL_UnlockMutex(g_status.mu);
+    return 0;
+}
+
+// After an install or update and before Play: once the player has said yes, a missing nvngx_dlss.dll is fetched again.
+// Any nvngx_dlss.dll already there is kept, the launcher's or the player's own (a newer DLSS). The game runs without
+// it (its DLSS falls back to FSR 1), so a failed download is logged, not a failed task: returns -1 then.
+static int ensure_dlss(void) {
+    char dll[PATH_CAP];
+    str_copy(dll, sizeof dll, P("game/nvngx_dlss.dll"));
+    if (!tasks_installed() || !dlss_wanted() || file_exists(dll)) return 0;
+    float frac;
+    SDL_LockMutex(g_status.mu);
+    frac = g_status.frac;
+    SDL_UnlockMutex(g_status.mu);
+    int rc = fetch_dlss(dll);
+    // A failure was reported as the task's by download(); the task itself goes on, and its log keeps the reason.
+    SDL_LockMutex(g_status.mu);
+    g_status.failed = 0;
+    g_status.frac = frac;
+    SDL_UnlockMutex(g_status.mu);
+    return rc ? -1 : 0;
+}
+
 // ---- the toolchain
 
 static void zip_progress(uint64_t done, uint64_t total) {
@@ -878,8 +921,10 @@ static int do_install(void) {
     if (!dir_exists(P("versions/%s", g_version)))
         return fail("this folder has no versions/%s: unzip the whole release archive here", g_version);
     if (build_and_install(g_version, 1, 8, NULL, NULL)) return -1;
+    int dlss = ensure_dlss();
     SDL_LockMutex(g_status.mu);
-    snprintf(g_status.notice, sizeof g_status.notice, "Installed. Press Play.");
+    snprintf(g_status.notice, sizeof g_status.notice,
+             dlss ? "Installed, without DLSS: its download failed. Press Play." : "Installed. Press Play.");
     SDL_UnlockMutex(g_status.mu);
     return 0;
 }
@@ -996,8 +1041,10 @@ static int do_update(void) {
     if (build_and_install(ver, 4, total, stage, prev)) return -1;
     remove_tree(stage);
     SDL_RemovePath(zip);
+    int dlss = ensure_dlss();
     SDL_LockMutex(g_status.mu);
-    snprintf(g_status.notice, sizeof g_status.notice, "Updated to %s.", ver);
+    snprintf(g_status.notice, sizeof g_status.notice, "Updated to %s%s.", ver,
+             dlss ? ", without DLSS: its download failed" : "");
     g_status.restart = 1;
     g_status.update_available = 0;
     SDL_UnlockMutex(g_status.mu);
@@ -1022,6 +1069,11 @@ static int do_play(void) {
     args[n++] = "--profile", args[n++] = profile;
     for (int i = 0; g_game_args[i] && n < 47; i++) args[n++] = g_game_args[i];
     args[n] = NULL;
+    if (ensure_dlss()) {
+        SDL_LockMutex(g_status.mu);
+        snprintf(g_status.notice, sizeof g_status.notice, "DLSS could not be downloaded; FSR stands in for it.");
+        SDL_UnlockMutex(g_status.mu);
+    }
     char exe[PATH_CAP];
     str_copy(exe, sizeof exe, P("game/pluckomp.exe"));
     ui_log("starting %s", exe);
@@ -1046,7 +1098,9 @@ static int do_play(void) {
 // ---- task plumbing
 
 static const char *task_name(TaskKind k) {
-    return k == TASK_INSTALL ? "install" : k == TASK_UPDATE ? "update" : k == TASK_CHECK ? "check" : "play";
+    return k == TASK_INSTALL ? "install" : k == TASK_UPDATE ? "update" : k == TASK_CHECK ? "check"
+           : k == TASK_DLSS  ? "dlss"
+                             : "play";
 }
 
 int task_run(TaskKind kind) {
@@ -1063,8 +1117,11 @@ int task_run(TaskKind kind) {
         g_task_log = plat_fopen_shared(P("logs/task.log"), "w");
     }
     launcher_log("task %s started (version %s)", task_name(kind), g_version);
-    int rc = kind == TASK_INSTALL ? do_install() : kind == TASK_UPDATE ? do_update() : kind == TASK_CHECK ? do_check()
-                                                                                                          : do_play();
+    int rc = kind == TASK_INSTALL ? do_install()
+             : kind == TASK_UPDATE ? do_update()
+             : kind == TASK_CHECK  ? do_check()
+             : kind == TASK_DLSS   ? do_dlss()
+                                   : do_play();
     launcher_log("task %s %s", task_name(kind), rc ? "failed" : "done");
     if (rc) launcher_log("%s", g_status.error);
     if (g_task_log) fclose(g_task_log);
