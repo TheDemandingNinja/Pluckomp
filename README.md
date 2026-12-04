@@ -46,7 +46,6 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Planned features
 
 - Linux builds
-- NSZ / XCZ input
 - Upscaling
 - Mouse controls, input remapping, rumble and gyro
 - More settings in the F1 menu

@@ -10,7 +10,6 @@
 - [x] Run against a real dump (base XCI v0 with bundled v1.0.1, update NSP v2.0.0)
 - [x] Known-good ExeFS hashes per game version in `tools/data/exefs_hashes.json`
 - [x] Update RomFS: apply BKTR patches on top of the base RomFS (v2.0.0 passes its full IVFC hash check)
-- [ ] NSZ / XCZ input
 - [ ] Identify which updates exist and pick the primary target version
 
 ## Milestone 2 - Lifter (done)
