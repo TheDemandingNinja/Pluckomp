@@ -480,6 +480,49 @@ static VkFormat unorm_twin(VkFormat f) {
     }
 }
 
+// A copy between an sRGB format and its UNORM twin of different sizes: the source blitted into an image of its own
+// format at the destination's size, whose texels then go across unconverted (vkCmdCopyImage). The render scale can make
+// such copies: a source and a destination of the same size in the game are made at different scales when one is a
+// window image and the other is not (vk_texture.c render_scale_of). Pikmin 4's copy of the field picture as a menu
+// opens has both at the 3D scale and takes vkCmdCopyImage directly. Returns 0 when the image cannot be made.
+static int copy_twin_scaled(VkExec *ex, const Sub *s, const Sub *d, int linear) {
+    VkCtx *c = vk_ctx();
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                            .format = s->img->format, .extent = {d->w, d->h, 1}, .mipLevels = 1, .arrayLayers = s->nz,
+                            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage tmp;
+    VmaAllocation mem;
+    if (vmaCreateImage(c->vma, &ci, &ai, &tmp, &mem, NULL) != VK_SUCCESS) return 0;
+    VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                .srcStageMask = VK_PIPELINE_STAGE_2_NONE, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                                .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = tmp,
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, s->nz}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
+    vkCmdPipelineBarrier2(ex->cb, &di);
+    VkImageSubresourceLayers tl = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, s->nz};
+    VkImageBlit bl = {.srcSubresource = sub_layers(s), .dstSubresource = tl};
+    bl.srcOffsets[0] = sub_offset(s);
+    bl.srcOffsets[1] = (VkOffset3D){s->x + (int32_t)s->w, s->y + (int32_t)s->h, 1};
+    bl.dstOffsets[1] = (VkOffset3D){(int32_t)d->w, (int32_t)d->h, 1};
+    vkCmdBlitImage(ex->cb, s->img->image, VK_IMAGE_LAYOUT_GENERAL, tmp, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+                   linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+    VkDependencyInfo dm = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(ex->cb, &dm);
+    VkImageCopy cp = {tl, {0, 0, 0}, sub_layers(d), sub_offset(d), sub_extent(d)};
+    vkCmdCopyImage(ex->cb, tmp, VK_IMAGE_LAYOUT_GENERAL, d->img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    ex->recorded += 4;
+    vk_defer_image(tmp, mem);
+    return 1;
+}
+
 static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     Sub s, d;
     if (!sub_resolve(p->src, &p->sv, p->has_sv, &p->sr, 1, &s)) return;
@@ -493,6 +536,8 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     // is not drawn around the menu's opening and closing. Through a blit those frames came out sRGB-encoded twice,
     // washed out (issue 10). vkCmdCopyImage copies size-compatible formats as raw texel blocks.
     int same_bits = same_format || unorm_twin(s.img->format) == unorm_twin(d.img->format);
+    VkFormat tw = unorm_twin(s.img->format);   // a blit cannot write block-compressed texels (copy_twin_scaled)
+    int bc = tw != VK_FORMAT_R8G8B8A8_UNORM && tw != VK_FORMAT_B8G8R8A8_UNORM && tw != VK_FORMAT_A8B8G8R8_UNORM_PACK32;
     if (s.img->samples != d.img->samples && !(s.img->samples > 1 && d.img->samples == 1 && same_size && same_format)) {
         warn_once(W_COPY, "texture copy between %u and %u samples: skipped", s.img->samples, d.img->samples);
         return;
@@ -510,6 +555,9 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     } else if (same_size && same_bits) {
         VkImageCopy cp = {sl, sub_offset(&s), dl, sub_offset(&d), sub_extent(&s)};
         vkCmdCopyImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    } else if (same_bits && !same_format && !bc && s.img->type != VK_IMAGE_TYPE_3D && d.img->type != VK_IMAGE_TYPE_3D &&
+               copy_twin_scaled(ex, &s, &d, (p->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) != 0)) {
+        // scaled copy between sRGB twins: blitted in the source's format, then copied unconverted
     } else {   // scaled or converting copy: nearest, or linear when asked for (colour only)
         int is3d = s.img->type == VK_IMAGE_TYPE_3D;
         VkImageBlit bl = {.srcSubresource = sl, .dstSubresource = dl};

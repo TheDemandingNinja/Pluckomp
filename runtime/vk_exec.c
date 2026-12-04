@@ -460,9 +460,10 @@ resolve:;
     // demoted to the game's size (a shader stores into its kind) takes the others of its pass with it, once; a pass
     // that still mixes scales renders at the smallest, whose extent bounds the render area.
     if (!peek && scale > low && low == 1 && !again) {
+        static const char why[] = "a render pass draws into them with a target at the game's size";
         for (int i = 0; i < 8; i++)
-            if (ex->color[i].img && ex->color[i].scale != 1) vk_texture_demote(ex->color[i].img);
-        if (d->img && d->scale != 1) vk_texture_demote(d->img);
+            if (ex->color[i].img && ex->color[i].scale != 1) vk_texture_demote(ex->color[i].img, why);
+        if (d->img && d->scale != 1) vk_texture_demote(d->img, why);
         again = 1;
         goto resolve;
     }

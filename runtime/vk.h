@@ -358,10 +358,10 @@ const VkTexImage *vk_texture_get(const tex_t *t);   // created and made current;
 void vk_texture_set_render_scale(float out, float scene);
 void vk_texture_render_scale(float *out, float *scene);
 int vk_texture_scaled_any(void);                    // an image was made at a render scale other than 1
-// A render-scaled image a shader stores into goes back to the game's size, and its kind of texture with it; the same
-// image is returned. _locked: the caller holds the texture lock.
-const VkTexImage *vk_texture_demote_locked(const VkTexImage *img);
-const VkTexImage *vk_texture_demote(const VkTexImage *img);
+// A render-scaled image a shader stores into, or whose texels the CPU reads, goes back to the game's size, and its
+// kind of texture with it; the same image is returned. why ends the log line. _locked: the caller holds the texture lock.
+const VkTexImage *vk_texture_demote_locked(const VkTexImage *img, const char *why);
+const VkTexImage *vk_texture_demote(const VkTexImage *img, const char *why);
 const VkTexImage *vk_texture_revive(const tex_t *t, uint32_t pos);  // the entry vk_texture_get would return if it exists, made live at op pos
 // A texture slot; a slot whose texture was finalized follows the live texture at the same storage (hle_nvn.c).
 const VkTexImage *vk_texture_by_id(int id, view_t *view, int *has_view);
@@ -398,6 +398,7 @@ uint64_t vk_texture_last_write(const tex_t *t);    // timeline value of the newe
 size_t vk_texture_texel_span(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint64_t row, uint64_t img);   // bytes ReadTexels spans; 0 for a bad region
 int vk_texture_small_dirty(void);                   // a small mirrored target holds GPU texels its storage lacks
 void vk_texture_write_back_small(uint64_t fence);   // writes those rendered by work up to fence back to storage
+uint8_t *vk_texture_read_host(const tex_t *t, uint32_t *w, uint32_t *h);   // a 4-byte texture's level 0 at its host size
 int vk_texture_read_image(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row,
                           uint64_t img);            // always from the image (GPU copy, waited for); 0 on failure
 int vk_texture_cpu_stale(uint64_t addr, uint64_t size);    // a GPU-written mirrored texture there has stale storage

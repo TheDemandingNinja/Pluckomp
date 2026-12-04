@@ -77,7 +77,7 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
-// Docked the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
+// Docked in a 1920x1080 window the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
 // 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800, 3840x2160.
 static const Choice render_scale_choices[] = {
     {"60", "60%"}, {"80", "80%"}, {"100", "100% (GAME)"}, {"120", "120%"}, {"160", "160%"}, {"200", "200%"},
@@ -107,13 +107,13 @@ static const Row display_rows[] = {
     {"PLUCKOMP_WINDOW_MODE", "WINDOW MODE", window_mode_choices, N(window_mode_choices),
      "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the window "
      "size below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
-    // Only the window's size: the game's rendering does not follow it (gfx_res.c)
+    // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
     {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
-     "The window's size, or the monitor's mode in fullscreen. Menus stay at 1080p, scaled to fit; the 3D render "
-     "scale sets the 3D. Takes effect on Apply.", 0, wsys_apply_display},
+     "The window's size, or the monitor's mode in fullscreen. The game, its menus and HUD render at it. "
+     "Takes effect on Apply.", 0, wsys_apply_display},
     {"PLUCKOMP_RENDER_SCALE", "3D RENDER SCALE", render_scale_choices, N(render_scale_choices),
-     "The 3D scene against the game's own 1600x900, whatever the window size. Below 100% is faster, above "
-     "sharper. Takes effect on Apply.", 0, gfx_res_apply},
+     "The 3D scene against the game's own share of the window, 1600x900 of 1920x1080. The value shows the 3D "
+     "size it gives. Below 100% is faster, above sharper. Takes effect on Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_DYNAMIC_RES", "DYNAMIC RESOLUTION", overlay_choices, N(overlay_choices),
      "On: when the GPU cannot keep the frame limit, the 3D render scale drops, to half at most, and rises again "
      "when it can. Takes effect on Apply.", 0, gfx_res_apply},
@@ -234,6 +234,17 @@ static int shown_index(int tab, int row) {
     return p ? p - 1 : row_index(&tabs[tab].rows[row]);
 }
 
+// The value a setting's row shows: changed and not applied, else the one in use.
+static const char *shown_value(const char *key) {
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int k = 0; k < tabs[t].n; k++) {
+            const Row *r = &tabs[t].rows[k];
+            if (strcmp(r->key, key)) continue;
+            int i = shown_index(t, k);
+            return i >= 0 ? r->choices[i].value : row_value(r);
+        }
+    return cfg_value(key);
+}
 
 // The text a row shows for choice i (-1: the value in use, which the row does not list).
 static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
@@ -243,10 +254,13 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
             if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
         return buf;
     }
-    // 3D render scale: the field's 3D size it gives
+    // 3D render scale: the field's 3D size at the window size shown on its row (borderless: the window's, the
+    // monitor's once applied)
     if (r->choices == render_scale_choices) {
         int w3, h3;
-        gfx_res_size_3d(gfx_res_scene_scale_of(r->choices[i].value), &w3, &h3);
+        const char *res =
+            strcmp(shown_value("PLUCKOMP_WINDOW_MODE"), "borderless") ? shown_value("PLUCKOMP_WINDOW_SIZE") : NULL;
+        gfx_res_size_3d(res, gfx_res_scene_scale_of(r->choices[i].value), &w3, &h3);
         snprintf(buf, cap, "%s %dX%d", r->choices[i].name, w3, h3);
         return buf;
     }

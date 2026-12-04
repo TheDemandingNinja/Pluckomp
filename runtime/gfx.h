@@ -29,7 +29,7 @@ void gfx_res_apply(void);                                  // reads the settings
 void gfx_res_frame(void);                                  // once per present: dynamic resolution
 float gfx_res_scene_scale(void);                           // the 3D render scale in use (1 = the game's)
 float gfx_res_scene_scale_of(const char *render_scale);    // the scale of a PLUCKOMP_RENDER_SCALE value
-void gfx_res_size_3d(float scene, int *w3d, int *h3d);     // the field's 3D size at a 3D render scale (menu labels)
+void gfx_res_size_3d(const char *res, float scene, int *w3d, int *h3d);   // the field's 3D size (menu labels)
 int gfx_window_focused(void);
 uint64_t gfx_presents_shown(void);                         // gfx_present.c: presents queued since the start
 
@@ -125,6 +125,9 @@ typedef struct {
     void (*finish)(void);
     void (*read_texels)(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row, uint64_t img);
     void (*write_texels)(const tex_t *t, const view_t *v, const NVNcopyRegion *r, const uint8_t *src, uint64_t row, uint64_t img);
+    // A window image as the host holds it (render-scaled, vk_texture.c), level 0 as tight 4-byte texels into a malloc'd
+    // buffer with its size; NULL when the back end has no such image (the caller reads it with read_texels).
+    uint8_t *(*read_host)(const tex_t *t, uint32_t *w, uint32_t *h);
     void (*guest_written)(uint64_t addr, uint64_t size);   // host wrote pool storage
     void (*guest_read)(uint64_t addr, uint64_t size);      // the CPU reads pool storage: GPU-written texels go there first
     // The CPU waited for fence: small render targets written by work up to it go to their storage (vk_texture.c
@@ -142,7 +145,7 @@ uint64_t nvn_proc_address(const char *name);               // synthetic host add
 typedef struct { uint64_t frames, nvn_calls, nvn_distinct, unimplemented, validation_errors, shader_failures,
                  draws_skipped; } GfxStats;
 GfxStats gfx_stats(void);
-// boot.c: --frames N ends the run after the Nth present of t (--shot saves it first through read_texels)
+// boot.c: --frames N ends the run after the Nth present of t (--shot saves it first through read_host or read_texels)
 void rt_frame_presented(const tex_t *t, uint64_t n);
 // ov_movie.c: at every present, on the presenting guest thread: hands due movie frames over and signals the events the
 // movie decoders owe

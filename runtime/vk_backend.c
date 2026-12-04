@@ -415,6 +415,16 @@ static int replay_check(void) {
     return on;
 }
 
+// The screenshot read (boot.c save_shot): the window image at its host size, after its newest writer is done.
+static uint8_t *vk_be_read_host(const tex_t *t, uint32_t *w, uint32_t *h) {
+    vk_sync_start();
+    if (gfx_replay_async()) {
+        uint64_t f = vk_texture_last_write(t);
+        if (f && vk_sync_fence_done() < f) vk_sync_fence_wait(f, UINT64_MAX);
+    }
+    return vk_texture_read_host(t, w, h);
+}
+
 // ReadTexels with the replay queued: waits for the newest submission recorded to write the texture (replayed and
 // completed), not for the whole queue. The readback copy goes through the upload batch on the same queue, after every
 // submission the replay has submitted. Submissions still queued or being recorded run after the copy, as on hardware
@@ -529,6 +539,7 @@ const GfxBackend gfx_vulkan_backend = {
     .present = vk_be_present,
     .finish = vk_be_finish,
     .read_texels = vk_be_read_texels,
+    .read_host = vk_be_read_host,
     .write_texels = vk_be_write_texels,
     .guest_written = vk_be_guest_written,
     .guest_read = vk_be_guest_read,

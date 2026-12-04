@@ -1776,7 +1776,8 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
         // A shader stores into it at the game's coordinates, over a dispatch or viewport of the game's size: a scaled
         // image goes back to the game's size, and its kind of texture with it (Ryujinx blacklists such textures too).
-        if (img && storage && (r->flags & 4) && img->scale != 1) img = vk_texture_demote_locked(img);
+        if (img && storage && (r->flags & 4) && img->scale != 1)
+            img = vk_texture_demote_locked(img, "a shader stores into them");
         if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image, *scale = img->scale > 0 ? img->scale : 1;
         if (img && storage) vk_texture_storage_bound_locked(img, (r->flags & 4) != 0);   // Ryujinx TextureUsageFlags.ImageStore
         if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;

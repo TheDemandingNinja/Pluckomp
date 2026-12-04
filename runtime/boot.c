@@ -178,13 +178,19 @@ static void save_shot(const tex_t *t, const char *path) {
     if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB)
         rt_fatal("boot: --shot supports 8-bit RGBA and BGRA targets, the presented texture has NVN format %#x", fmt);
     uint32_t w = t->d.width, h = t->d.height;
-    uint8_t *px = malloc(4ull * w * h);
-    if (!px) rt_fatal("boot: out of memory for the shot");
-    view_t view;
-    memset(&view, 0, sizeof view);
-    NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
     if (!rt_config()->null_gfx && gfx_replay_async()) gfx_backend()->finish();   // the frame may still be queued
-    gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
+    // At the host's size where the back end renders the window image larger (the render scale, vk_texture.c): read
+    // through ReadTexels it would go back to the game's size
+    uint8_t *px = gfx_backend()->read_host ? gfx_backend()->read_host(t, &w, &h) : NULL;
+    if (!px) {
+        w = t->d.width, h = t->d.height;
+        px = malloc(4ull * w * h);
+        if (!px) rt_fatal("boot: out of memory for the shot");
+        view_t view;
+        memset(&view, 0, sizeof view);
+        NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
+        gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
+    }
     if (bgra)
         for (uint64_t i = 0; i < 4ull * w * h; i += 4) {
             uint8_t x = px[i];

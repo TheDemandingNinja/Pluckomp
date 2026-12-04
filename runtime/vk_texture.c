@@ -376,8 +376,11 @@ static int shadow_scale(void) {
 //
 // A shader that stores into an image does so at the game's coordinates over a dispatch of the game's size, which no
 // fix-up can stretch: such an image goes back to the game's size (vk_texture_demote_locked) and its kind of texture
-// (size, format, flags) is never scaled again. The scales change at run time (the F1 menu, dynamic resolution): each
-// entry compares its scale on its next use (rescale_check) and gets a new image with its content blitted over.
+// (size, format, flags) is never scaled again. So does an image whose texels the CPU reads or writes (image_texels),
+// and the log line names which. Pikmin 4 stores into R16G16 float targets of its 3D post-processing (640x360 and
+// 533x300 docked); its window images stay scaled, and the screenshots read them at their host size
+// (vk_texture_read_host). The scales change at run time (the F1 menu, dynamic resolution): each entry compares its
+// scale on its next use (rescale_check) and gets a new image with its content blitted over.
 static float rs_out = 1, rs_scene = 1;   // tex_lock
 static uint32_t rs_gen = 1;              // bumped when a scale or the demoted kinds change
 static volatile int32_t rs_scaled;       // an image was ever made at a scale other than 1 (vk_texture_scaled_any)
@@ -2090,7 +2093,7 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
     VkCtx *c = vk_ctx();
     VkImageAspectFlags aspect;
     // The CPU reads or writes the game's texels: a render-scaled image goes back to the game's size first
-    if (e->pub.scale != 1) vk_texture_demote_locked(&e->pub);
+    if (e->pub.scale != 1) vk_texture_demote_locked(&e->pub, "the CPU reads or writes their texels");
     if (e->pub.scale != 1) return 0;   // a larger shadow map
     if (!write) {
         TexRead t;
@@ -2168,6 +2171,34 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
 static void zero_rows(const Region *g, uint8_t *dst) {
     for (int z = 0; z < g->nz; z++)
         for (size_t y = 0; y < g->hb; y++) memset(dst + (size_t)z * g->img + y * g->row, 0, g->wb);
+}
+
+// Level 0, layer 0 of a 4-byte colour texture as its image holds it: at the host's size, not shrunk to the game's, for
+// the screenshots of boot.c (save_shot). ReadTexels would demote a render-scaled window image (image_texels).
+uint8_t *vk_texture_read_host(const tex_t *t, uint32_t *w, uint32_t *h) {
+    uint8_t *px = NULL;
+    lock();
+    Tex *e = entry_of(t);
+    int bw, bh;
+    if (e && !(e->pub.mirrored && !e->pub.gpu_owned) && nvn_fmt_bpb(t->d.format, &bw, &bh) == 4 && bw == 1 && bh == 1 &&
+        !e->f.expand_rgb && !e->f.astc_bw && !e->f.depth && !e->f.stencil) {
+        make_fresh(e);
+        uint32_t W = e->pub.width, H = e->pub.height;
+        NVNcopyRegion r = {.width = (int)W, .height = (int)H, .depth = 1};
+        Region g = {.nz = 1, .bw = 1, .bh = 1, .bpb = 4, .wb = (size_t)W * 4, .hb = H, .row = (size_t)W * 4,
+                    .img = (size_t)W * 4 * H};
+        TexRead tr;
+        px = malloc(g.img);
+        if (px && texels_read_record(e, &g, &r, &tr)) {
+            vk_upload_flush(1);
+            texels_read_take(e, &g, &tr, px);
+            *w = W, *h = H;
+        } else {
+            free(px), px = NULL;
+        }
+    }
+    unlock();
+    return px;
 }
 
 int vk_texture_read_image(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row, uint64_t img) {
@@ -2811,23 +2842,23 @@ void vk_texture_render_scale(float *out, float *scene) {
 
 int vk_texture_scaled_any(void) { return __atomic_load_n(&rs_scaled, __ATOMIC_RELAXED) != 0; }
 
-const VkTexImage *vk_texture_demote_locked(const VkTexImage *img) {
+const VkTexImage *vk_texture_demote_locked(const VkTexImage *img, const char *why) {
     Tex *e = (Tex *)img;   // pub is the first member
     if (e->pub.scale == 1 || render_scale_of(&e->t.d, &e->f, e->pub.mirrored) <= 0) return img;   // not render-scaled
     if (!rs_kind_black(&e->t.d) && nblack < RS_BLACK_MAX) {
         const nvn_texdesc *d = &e->t.d;
         rs_black[nblack++] = (typeof(rs_black[0])){d->width, d->height, (uint32_t)d->format, d->flags};
-        rt_log("vk: %ux%u textures of format %#x (flags %#x) stay at the game's size: a shader stores into them",
-               d->width, d->height, d->format, d->flags);
+        rt_log("vk: %ux%u textures of format %#x (flags %#x) stay at the game's size: %s", d->width, d->height, d->format,
+               d->flags, why);
         rs_gen++;
     }
     rescale(e, 1);
     return img;
 }
 
-const VkTexImage *vk_texture_demote(const VkTexImage *img) {
+const VkTexImage *vk_texture_demote(const VkTexImage *img, const char *why) {
     lock();
-    img = vk_texture_demote_locked(img);
+    img = vk_texture_demote_locked(img, why);
     unlock();
     return img;
 }
