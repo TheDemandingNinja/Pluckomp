@@ -200,5 +200,11 @@ Input into the connected controller, audio output, saves; first tester build thr
   `v0.2.0` and published as the latest release. The launcher zip matches `SHA256SUMS` and `release.json` and carries
   version 0.2.0's `vk_fsr.c`, `vk_fsr3.cpp`, `vk_dlss.c` and `vk_scene.c`; the toolchain zip is 0.1.9's
   (`2c3f48bb31e410c6`, same SHA-256)
-- [ ] Update an installed 0.1.9 to the published 0.2.0: the save, the settings and the shader cache kept, a 3D render
-  scale saved by an older version ignored, and the upscaler rows read from `profile/settings.ini`
+- [x] Update an installed 0.1.9 to the published 0.2.0: in a folder installed from the published 0.1.9 zip with the
+  100% save, the 0.1.9 launcher's window found 0.2.0 and offered Update to 0.2.0, ran the update (`--do update`, the
+  task the button starts; the code generator unchanged, so only the runtime rebuilt), committed it and, after its
+  notice was closed, started the new launcher, which showed v0.2.0 and its Settings button and removed the old
+  files. The profile (every save file by SHA-256), `settings.ini` and the shader cache (1063 files, the pipeline
+  cache by SHA-256) were kept. `load_save.txt` to present 3600 then reached the base on 0.2.0 as on 0.1.9 with 0
+  validation errors and 0 shader failures; the old `render_scale = 80` was ignored and FSR 1 upscaled 1600x900 to
+  1920x1080
