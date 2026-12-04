@@ -10,15 +10,16 @@
 // covers; no shader stores into the window image (checked at the title, in the field, in the tablet and the Onion's
 // menu at a 2560x1440 window).
 //
-// PLUCKOMP_RENDER_SCALE: the 3D render scale, a percentage of the game's own 3D resolution on top of the game
-// resolution. Pikmin 4 renders the field at 1600x900 docked and upscales it to the 1920x1080 window image itself, so
-// at a 4K game resolution and 100 % the field is 3200x1800.
+// The 3D render scale is the game's own: Pikmin 4 renders the field at 1600x900 docked and upscales it to the
+// 1920x1080 window image itself (with FSR 1 in place of its bilinear upscale, vk_fsr.c), so at a 4K game resolution
+// the field is 3200x1800. PLUCKOMP_RENDER_SCALE, a percentage of that, changes it for tests and only from the
+// environment: the menu no longer has the row, and a value an older menu saved in settings.ini is ignored.
 //
-// PLUCKOMP_DYNAMIC_RES: 1 lowers the 3D render scale when the GPU cannot keep the frame limit, down to half of
-// PLUCKOMP_RENDER_SCALE, and raises it back when it has room, never above PLUCKOMP_RENDER_SCALE. The GPU's busy time
-// per frame comes from the submission timestamps (vk_sync.c, perf_gpu_busy), turned on while it is set. Each change
-// re-creates the scaled targets (vk_texture.c rescale), so the scale moves in 5 % steps, at most once a second, and
-// only past a margin either way.
+// PLUCKOMP_DYNAMIC_RES: 1 lowers the 3D render scale when the GPU cannot keep the frame limit, down to half of the
+// one above, and raises it back when it has room, never above it. The GPU's busy time per frame comes from the
+// submission timestamps (vk_sync.c, perf_gpu_busy), turned on while it is set. Each change re-creates the scaled
+// targets (vk_texture.c rescale), so the scale moves in 5 % steps, at most once a second, and only past a margin
+// either way.
 //
 // Threads: gfx_res_apply runs on the window thread (menu Apply), the present thread (a new swapchain) and at device
 // start; gfx_res_frame on the presenting thread. The state is behind res_lock.
@@ -60,20 +61,12 @@ static float out_scale_of(const char *res) {
     return s < 0.5f ? 0.5f : s > 4 ? 4 : s;
 }
 
-// The 3D render scale of a PLUCKOMP_RENDER_SCALE value (a percentage).
-float gfx_res_scene_scale_of(const char *v) {
-    int p = atoi(v);
+// The 3D render scale: 1, or PLUCKOMP_RENDER_SCALE (a percentage) set in the environment.
+static float scene_scale(void) {
+    if (!cfg_from_env("PLUCKOMP_RENDER_SCALE")) return 1;
+    int p = atoi(cfg_value("PLUCKOMP_RENDER_SCALE"));
     if (p <= 0) p = 100;
     return (p < 25 ? 25 : p > 400 ? 400 : p) / 100.0f;
-}
-
-static float scene_scale(void) { return gfx_res_scene_scale_of(cfg_value("PLUCKOMP_RENDER_SCALE")); }
-
-// The F1 menu's label: the field's 3D size at a resolution (NULL: the window's) and a 3D render scale. The game
-// renders the field at 1600x900 docked, a 1920x1080 frame; handheld at the same share of 1280x720.
-void gfx_res_size_3d(const char *res, float scene, int *w3d, int *h3d) {
-    float k = console_height() / 1080.0f * out_scale_of(res);
-    *w3d = (int)lroundf(1600 * k * scene), *h3d = (int)lroundf(900 * k * scene);
 }
 
 void gfx_res_apply(void) {

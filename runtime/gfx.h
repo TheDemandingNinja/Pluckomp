@@ -24,12 +24,10 @@ void gfx_vsync_bind(uint64_t system_event);                // nn::vi vsync event
 uint64_t gfx_vsync_ticks(void);                            // ticks since start
 uint64_t gfx_vsync_time_ns(uint64_t tick);                 // kern_now_ns() time of a tick (pacing)
 double gfx_window_refresh_hz(void);                        // refresh rate of the window's monitor; 0 unknown
-// gfx_res.c: the render scale from PLUCKOMP_RENDER_SCALE and PLUCKOMP_DYNAMIC_RES
+// gfx_res.c: the render scale from the window size and PLUCKOMP_DYNAMIC_RES
 void gfx_res_apply(void);                                  // reads the settings (menu Apply, new swapchain, device start)
 void gfx_res_frame(void);                                  // once per present: dynamic resolution
 float gfx_res_scene_scale(void);                           // the 3D render scale in use (1 = the game's)
-float gfx_res_scene_scale_of(const char *render_scale);    // the scale of a PLUCKOMP_RENDER_SCALE value
-void gfx_res_size_3d(const char *res, float scene, int *w3d, int *h3d);   // the field's 3D size (menu labels)
 int gfx_window_focused(void);
 uint64_t gfx_presents_shown(void);                         // gfx_present.c: presents queued since the start
 

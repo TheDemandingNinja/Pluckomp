@@ -77,15 +77,6 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
-// The values are percent of the game's own 3D size (PLUCKOMP_RENDER_SCALE, gfx_res.c), which is 5/6 of the window's
-// (1600x900 of 1920x1080, docked and handheld alike); the names say what each is against the window, as PC games
-// name their upscaler modes: Native 120 is the window's size, Quality 80 two thirds of it (FSR's Quality), Balanced
-// 70 about 58% (FSR's Balanced), Performance 60 half. In a 1920x1080 window: 960x540, 1120x630, 1280x720, 1600x900,
-// 1920x1080, 2560x1440, 3200x1800, 3840x2160.
-static const Choice render_scale_choices[] = {
-    {"60", "PERFORMANCE"}, {"70", "BALANCED"}, {"80", "QUALITY"}, {"100", "GAME"}, {"120", "NATIVE"},
-    {"160", "133%"}, {"200", "167%"}, {"240", "200%"},
-};
 // PLUCKOMP_UPSCALER and PLUCKOMP_FSR_SHARPNESS (vk_fsr.c), read at each frame's upscale
 static const Choice upscaler_choices[] = {{"fsr", "FSR 1"}, {"game", "BILINEAR (GAME)"}};
 static const Choice sharpness_choices[] = {
@@ -125,11 +116,8 @@ static const Row display_rows[] = {
     {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
      "The window's size, or the monitor's mode in fullscreen. The game, its menus and HUD render at it. "
      "Takes effect on Apply.", 0, wsys_apply_display},
-    {"PLUCKOMP_RENDER_SCALE", "3D RENDER SCALE", render_scale_choices, N(render_scale_choices),
-     "The 3D against the window. Native: equal. Quality 67%, Balanced 58%, Performance 50%: faster, upscaled. "
-     "Game: 83%, as on Switch. Above: smoother. On Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_DYNAMIC_RES", "DYNAMIC RESOLUTION", overlay_choices, N(overlay_choices),
-     "On: when the GPU cannot keep the frame limit, the 3D render scale drops, to half at most, and rises again "
+     "On: when the GPU cannot keep the frame limit, the 3D resolution drops, to half at most, and rises again "
      "when it can. Takes effect on Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_UPSCALER", "UPSCALER", upscaler_choices, N(upscaler_choices),
      "How the 3D scene is scaled up to the window when the 3D render scale leaves it smaller. FSR 1: AMD's edge-"
@@ -137,8 +125,8 @@ static const Row display_rows[] = {
     {"PLUCKOMP_FSR_SHARPNESS", "FSR SHARPNESS", sharpness_choices, N(sharpness_choices),
      "How much FSR 1 sharpens the upscaled 3D scene. 0 turns its sharpening pass off. Takes effect on Apply.", 0},
     {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
-     "30 is the game's own fixed rate; above it the game's clock follows real time. Display: the monitor's rate. "
-     "Unlimited: no cap. Takes effect on Apply.", 0},
+     "30 is the game's own fixed rate. Anything above 30 is experimental and glitchy. Display: the monitor's "
+     "rate. Unlimited: no cap. Takes effect on Apply.", 0},
     {"PLUCKOMP_VK_PRESENT", "VSYNC", vsync_choices, N(vsync_choices),
      "Fast: no tearing or waiting, extra frames dropped. On: waits for the monitor. Off: no waiting, may tear. "
      "Takes effect on Apply.", 0, apply_vsync},
@@ -261,26 +249,12 @@ static const char *shown_value(const char *key) {
     return cfg_value(key);
 }
 
-#define VALUE_W 126                     // the value column: "<", the text centred, ">"
-
 // The text a row shows for choice i (-1: the value in use, which the row does not list).
 static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     if (i < 0) {
         snprintf(buf, cap, "%s", row_value(r));
         for (char *p = buf; *p; p++)
             if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
-        return buf;
-    }
-    // 3D render scale: the field's 3D size at the window size shown on its row (borderless: the window's, the
-    // monitor's once applied)
-    if (r->choices == render_scale_choices) {
-        int w3, h3;
-        const char *res =
-            strcmp(shown_value("PLUCKOMP_WINDOW_MODE"), "borderless") ? shown_value("PLUCKOMP_WINDOW_SIZE") : NULL;
-        gfx_res_size_3d(res, gfx_res_scene_scale_of(r->choices[i].value), &w3, &h3);
-        // the name and the 3D size it gives, the name alone where both would not fit the value column
-        int n = snprintf(buf, cap, "%s %dX%d", r->choices[i].name, w3, h3);
-        if (n > (VALUE_W - 18) / UI_ADV) snprintf(buf, cap, "%s", r->choices[i].name);
         return buf;
     }
     // VSync applied but the driver offers another mode: the one the swapchain got (pick_present_mode falls back to fifo)
@@ -297,7 +271,7 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     // Dynamic resolution on and applied: the 3D render scale it uses now
     if (r->choices == overlay_choices && !strcmp(r->key, "PLUCKOMP_DYNAMIC_RES") && !strcmp(r->choices[i].value, "1") &&
         cfg_bool("PLUCKOMP_DYNAMIC_RES")) {
-        snprintf(buf, cap, "ON, NOW %.0f%%", gfx_res_scene_scale() * 100 * 5 / 6);   // of the window, as the scale row
+        snprintf(buf, cap, "ON, NOW %.0f%%", gfx_res_scene_scale() * 100);   // of the game's own 3D size
         return buf;
     }
     if (r->choices == fps_choices && !strcmp(r->choices[i].value, "display")) {
@@ -308,6 +282,13 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
         }
     }
     return r->choices[i].name;
+}
+
+// Why a row has no effect with the values the menu shows (changes not yet applied included), NULL when it has one.
+// Such a row is drawn dimmed and its value does not step: FSR sharpness with the bilinear upscaler.
+static const char *row_unused(const Row *r) {
+    if (strcmp(r->key, "PLUCKOMP_FSR_SHARPNESS") || !strcmp(shown_value("PLUCKOMP_UPSCALER"), "fsr")) return NULL;
+    return "Not used: the upscaler is bilinear.";
 }
 
 // Steps the row's shown value by d, stopping at the ends; wrap: Enter and A go round to the first value after the
@@ -375,7 +356,9 @@ static void change(int d, int wrap) {
     if (a) {
         if (wrap) a->pick();
         else if (a->step) a->step(d);
-    } else if (r < n) step(tab, r, d, wrap);
+    } else if (r < n) {
+        if (!row_unused(&tabs[tab].rows[r])) step(tab, r, d, wrap);
+    }
     else if (!wrap) st(&g_row, d < 0 ? n : n + 1);
 }
 
@@ -494,6 +477,7 @@ int menu_sdl_event(const SDL_Event *e) {
 #define BACK_X (SET_W / 2 + 4)
 #define SET_H (BACK_Y + ITEM_H + 6)
 #define MARGIN 8
+#define VALUE_W 126                     // the value column: "<", the text centred, ">"
 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? SET_W : MAIN_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN_H; }
@@ -746,7 +730,8 @@ static void paint_settings(const Canvas *cv) {
         const Row *r = &t->rows[i];
         int y = ROWS_Y + i * ROW_H;
         if (i == sel) ui_fill(cv, MARGIN, y, SET_W - 2 * MARGIN, ROW_H - 2, C_SEL);
-        ui_text_at(cv, MARGIN + 4, y + 3, r->label, C_TEXT);
+        int unused = !r->act && row_unused(r) != NULL;
+        ui_text_at(cv, MARGIN + 4, y + 3, r->label, unused ? C_DIM : C_TEXT);
         char buf[48];
         if (r->act) {
             const char *v = r->act->text(buf, sizeof buf);
@@ -759,9 +744,9 @@ static void paint_settings(const Canvas *cv) {
         }
         int idx = shown_index(tab, i);
         const char *v = row_text(r, idx, buf, sizeof buf);
-        Rgb vc = ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) ? C_WARN : C_TITLE;
+        Rgb vc = unused ? C_DIM : ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) ? C_WARN : C_TITLE;
         ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, vc);
-        if (i == sel) {
+        if (i == sel && !unused) {
             ui_text_at(cv, vx + 2, y + 3, "<", idx > 0 || idx < 0 ? C_TEXT : C_DIM);
             ui_text_at(cv, vx + VALUE_W - 7, y + 3, ">", idx < r->n - 1 ? C_TEXT : C_DIM);
         }
@@ -773,6 +758,8 @@ static void paint_settings(const Canvas *cv) {
             char note[160];
             snprintf(note, sizeof note, "%s is set in the environment, which wins over this menu.", r->key);
             text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, note, C_WARN);
+        } else if (!r->act && row_unused(r)) {
+            text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, row_unused(r), C_WARN);
         } else {
             text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, r->desc, C_DIM);
         }
