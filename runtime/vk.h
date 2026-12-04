@@ -310,6 +310,21 @@ int vk_fsr_on(void);
 int vk_fsr_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageView src_view, uint32_t sw, uint32_t sh,
                    const float rect[4], VkImage dst, const int out[4]);
 void vk_fsr_release(void);
+
+// vk_scene.c: AMD FSR 3.1 in place of the game's upscale (PLUCKOMP_UPSCALER=fsr3), with the jitter, camera and motion
+// vectors it needs from the game's frame. vk_scene_on: the setting asks for it and it has not failed. The replay asks
+// vk_scene_jitter per draw (1: this frame is jittered by jx, jy pixels of a sw x sh scene) and hands the View uniform
+// buffer of each draw into the scene depth to vk_scene_view while vk_scene_wants_view (1: taken, the scene's camera). vk_scene_upscale replaces
+// the game's upscale draw as vk_fsr_upscale does (0: the game's draw goes on); src_format: src's image format.
+// vk_scene_frame_end: at each present, in replay order. vk_scene_release: before the device goes.
+int vk_scene_on(void);
+int vk_scene_jitter(uint32_t *sw, uint32_t *sh, float *jx, float *jy);
+int vk_scene_wants_view(void);
+int vk_scene_view(const float *ub, VkImage depth, VkFormat format, uint32_t w, uint32_t h);
+int vk_scene_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkFormat src_format, uint32_t sw, uint32_t sh,
+                     const float rect[4], VkImage dst, const int out[4]);
+void vk_scene_frame_end(void);
+void vk_scene_release(void);
 // 1 when sp (from vk_mem_resolve) is an imported pool's buffer over guest memory itself, so a GPU read in a submission
 // sees every CPU write made before the submit; 0 for device memory and shadow storage (synced after the upload batch).
 int vk_mem_span_live(const VkMemSpan *sp);

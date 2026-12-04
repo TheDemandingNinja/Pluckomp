@@ -1,0 +1,32 @@
+// The camera's motion vectors for FSR 3.1 (runtime/vk_scene.c): each pixel of the scene's depth reprojected into last
+// frame's window by the matrix that takes this frame's unjittered clip space to last frame's. Written as FSR 3.1 reads
+// them (vk_fsr3.h): last frame's position minus this frame's, in render pixels, without the jitter. Moving objects
+// carry only the camera's motion here.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D depth;   // D32F, nearest, read with texelFetch
+layout(set = 0, binding = 1, rg16f) uniform writeonly image2D mv;
+
+layout(push_constant) uniform Params {
+    mat4 reproj;   // this frame's clip space (unjittered) to last frame's (column-major, applied as reproj * v)
+    vec4 size;     // scene width, height (pixels); jitter x, y (pixels, x right, y down)
+    vec4 z;        // NDC z = depth * z.x + z.y; z.zw unused
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) return;
+    float d = texelFetch(depth, p, 0).r;
+    // The surface this pixel shows lies at its centre less the jitter the scene was drawn with
+    vec2 cur = vec2(p) + 0.5 - pc.size.zw;
+    vec2 ndc = vec2(cur.x / pc.size.x * 2.0 - 1.0, 1.0 - cur.y / pc.size.y * 2.0);   // y up: the viewport's flip
+    vec4 q = pc.reproj * vec4(ndc, d * pc.z.x + pc.z.y, 1.0);
+    vec2 m = vec2(0.0);
+    if (q.w > 1e-6) {
+        vec2 prev = vec2((q.x / q.w + 1.0) * 0.5 * pc.size.x, (1.0 - q.y / q.w) * 0.5 * pc.size.y);
+        m = prev - cur;
+    }
+    imageStore(mv, p, vec4(m, 0.0, 0.0));
+}

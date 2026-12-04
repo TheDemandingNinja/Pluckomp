@@ -77,8 +77,8 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
-// PLUCKOMP_UPSCALER and PLUCKOMP_FSR_SHARPNESS (vk_fsr.c), read at each frame's upscale
-static const Choice upscaler_choices[] = {{"fsr", "FSR 1"}, {"game", "BILINEAR (GAME)"}};
+// PLUCKOMP_UPSCALER and PLUCKOMP_FSR_SHARPNESS (vk_fsr.c, vk_scene.c), read at each frame's upscale
+static const Choice upscaler_choices[] = {{"fsr", "FSR 1"}, {"fsr3", "FSR 3.1"}, {"game", "BILINEAR (GAME)"}};
 static const Choice sharpness_choices[] = {
     {"0", "0 (OFF)"}, {"20", "20"}, {"40", "40"}, {"60", "60"}, {"80", "80"}, {"100", "100"},
 };
@@ -120,10 +120,11 @@ static const Row display_rows[] = {
      "On: when the GPU cannot keep the frame limit, the 3D resolution drops, to half at most, and rises again "
      "when it can. Takes effect on Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_UPSCALER", "UPSCALER", upscaler_choices, N(upscaler_choices),
-     "How the 3D scene is scaled up to the window when the 3D render scale leaves it smaller. FSR 1: AMD's edge-"
-     "aware upscale, sharper. Bilinear: the game's own, softer. Takes effect on Apply.", 0},
+     "How the 3D scene is scaled up to the window. FSR 1: AMD's edge-aware upscale, sharper. FSR 3.1 "
+     "(experimental): AMD's temporal upscale, which also smooths edges over frames; moving creatures can leave "
+     "trails. Bilinear: the game's own, softer. Takes effect on Apply.", 0},
     {"PLUCKOMP_FSR_SHARPNESS", "FSR SHARPNESS", sharpness_choices, N(sharpness_choices),
-     "How much FSR 1 sharpens the upscaled 3D scene. 0 turns its sharpening pass off. Takes effect on Apply.", 0},
+     "How much FSR sharpens the upscaled 3D scene. 0 turns its sharpening pass off. Takes effect on Apply.", 0},
     {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
      "30 is the game's own fixed rate. Anything above 30 is experimental and glitchy. Display: the monitor's "
      "rate. Unlimited: no cap. Takes effect on Apply.", 0},
@@ -287,7 +288,7 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
 // Why a row has no effect with the values the menu shows (changes not yet applied included), NULL when it has one.
 // Such a row is drawn dimmed and its value does not step: FSR sharpness with the bilinear upscaler.
 static const char *row_unused(const Row *r) {
-    if (strcmp(r->key, "PLUCKOMP_FSR_SHARPNESS") || !strcmp(shown_value("PLUCKOMP_UPSCALER"), "fsr")) return NULL;
+    if (strcmp(r->key, "PLUCKOMP_FSR_SHARPNESS") || strcmp(shown_value("PLUCKOMP_UPSCALER"), "game")) return NULL;
     return "Not used: the upscaler is bilinear.";
 }
 

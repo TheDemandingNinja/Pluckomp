@@ -2886,7 +2886,7 @@ static VkViewport draw_viewport(VkExec *ex) {
     }
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    VkViewport v = {x, y + h, w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
+    VkViewport v = {x + ex->jitter[0], y + h + ex->jitter[1], w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
     return v;
 }
 
@@ -3351,7 +3351,7 @@ static const uint8_t UPSCALE_FS[32] = {
 
 static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     if (!fs || count != 3 || ex->pass_ncolor != 1 || !ex->color[0].image || !ex->color[0].tex ||
-        memcmp(gfx_shader_input_id(fs), UPSCALE_FS, 32) || !vk_fsr_on())
+        memcmp(gfx_shader_input_id(fs), UPSCALE_FS, 32) || !(vk_scene_on() || vk_fsr_on()))
         return 0;
     const GfxShaderRes *res;
     if (gfx_shader_resources(fs, GFX_RES_TEX, &res) != 1 || (res->type & 0xff) != 3) return 0;
@@ -3373,6 +3373,7 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
     VkImageView view = img ? get_view(ex, img, &v, hv, res->type, 0) : VK_NULL_HANDLE;
     VkImage src = img ? img->image : VK_NULL_HANDLE;
+    VkFormat src_format = img ? img->format : VK_FORMAT_UNDEFINED;
     uint32_t sw = img ? img->width : 0, sh = img ? img->height : 0;
     float ss = img && img->scale > 0 ? img->scale : 1;
     vk_texture_unlock();
@@ -3388,15 +3389,19 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     }
     float rect[4] = {(float)(x0 * ss), (float)(y0 * ss), (float)((x1 - x0) * ss), (float)((y1 - y0) * ss)};
     VkViewport vp = draw_viewport(ex);   // negative height: the y flip
+    vp.x -= ex->jitter[0], vp.y -= ex->jitter[1];   // (the last draw's; this one has none)
     int out[4] = {(int)lroundf(vp.x), (int)lroundf(vp.y + vp.height), (int)lroundf(vp.width), (int)lroundf(-vp.height)};
     VkRect2D sc = vk_exec_scissor(ex);
     if (out[0] < 0 || out[1] < 0 || out[2] < 1 || out[3] < 1 || (uint32_t)(out[0] + out[2]) > ex->color[0].width ||
         (uint32_t)(out[1] + out[3]) > ex->color[0].height || sc.offset.x > out[0] || sc.offset.y > out[1] ||
         sc.offset.x + (int)sc.extent.width < out[0] + out[2] || sc.offset.y + (int)sc.extent.height < out[1] + out[3])
         return 0;
-    if (out[2] <= rect[2] && out[3] <= rect[3]) return 0;   // not larger: the game's sample is a copy
+    int fsr3 = vk_scene_on();
+    // Not larger: the game's sample is a copy (FSR 3.1 still runs there: it anti-aliases at the same size)
+    if (out[2] < rect[2] || out[3] < rect[3] || (!fsr3 && out[2] <= rect[2] && out[3] <= rect[3])) return 0;
     vk_exec_pass_end(ex);
-    if (!vk_fsr_upscale(ex->cb, ex->fence, src, view, sw, sh, rect, ex->color[0].image, out)) {
+    if (fsr3 ? !vk_scene_upscale(ex->cb, ex->fence, src, src_format, sw, sh, rect, ex->color[0].image, out)
+             : !vk_fsr_upscale(ex->cb, ex->fence, src, view, sw, sh, rect, ex->color[0].image, out)) {
         ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;   // the game's draw goes on in a new pass
         vk_exec_pass_begin(ex);
         return 0;
@@ -3404,6 +3409,117 @@ static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
     vk_exec_draw_new_cb(ex);   // its compute pipeline and push descriptors replaced the replay's
     ex->recorded += 8;
     return 1;
+}
+
+// FSR 3.1 (vk_scene.c): a draw with more than four vertices into a pass whose 32-bit depth target has the scene's shape
+// at its size or half of it is jittered (its viewport moved by the frame's sub-pixel offset, scaled to the target);
+// full-screen draws, which read the depth by position, and the shadow maps (D16, 2:1) are not. The first such draw at
+// the scene's size with a perspective camera hands its View uniform buffer (UE4 FViewUniformShaderParameters, the
+// vertex stage's 4704-byte one) and the depth to vk_scene_view.
+static void scene_draw(VkExec *ex, int32_t count) {
+    float j[2] = {0, 0};
+    const VkExecTarget *d = &ex->depth;
+    uint32_t sw, sh;
+    float jx, jy;
+    if (d->image && ex->pass_depth && count > 4 &&
+        (d->format == VK_FORMAT_D32_SFLOAT || d->format == VK_FORMAT_D32_SFLOAT_S8_UINT) &&
+        vk_scene_jitter(&sw, &sh, &jx, &jy) && (uint64_t)d->width * sh == (uint64_t)d->height * sw &&
+        d->width * 2 >= sw && d->width <= sw) {
+        float k = (float)d->width / (float)sw;
+        j[0] = jx * k, j[1] = jy * k;
+        if (d->width == sw && d->height == sh && vk_scene_wants_view())
+            for (int i = 0; i < 36; i++) {
+                const p_bind_buf *u = &ex->ubo[i < 18 ? NVN_STAGE_VS : NVN_STAGE_FS][i % 18];
+                float ub[128];
+                VkMemSpan sp;
+                if (!u->addr || u->size != 4704) continue;
+                if (!upd_read(ex, u->addr, ub, sizeof ub)) {
+                    if (!vk_mem_resolve(u->addr, sizeof ub, &sp)) continue;
+                    memcpy(ub, (const void *)(uintptr_t)u->addr, sizeof ub);
+                }
+                if (vk_scene_view(ub, d->img ? d->img->image : d->image, d->img ? d->img->format : d->format,
+                                  d->width, d->height))
+                    break;
+            }
+    }
+    if (j[0] != ex->jitter[0] || j[1] != ex->jitter[1]) {
+        ex->jitter[0] = j[0], ex->jitter[1] = j[1];
+        ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
+    }
+}
+
+// PLUCKOMP_PASS_PROBE=FIRST-LAST: logs, for presents FIRST..LAST, the first draw of each pass and every draw of 6
+// vertices or fewer (full-screen passes): the targets, the fragment shader's id and the images it samples. A debug
+// aid to map the game's frame (which pass writes velocity, depth, history).
+static void pass_probe(VkExec *ex, const GfxShader *fs, int32_t count) {
+    static int on = -1;
+    static uint64_t lo, hi;
+    static _Thread_local uint64_t last_pass = ~0ull;
+    if (on < 0) {
+        const char *e = getenv("PLUCKOMP_PASS_PROBE");
+        unsigned long long a = 0, b = 0;
+        on = e && sscanf(e, "%llu-%llu", &a, &b) == 2;
+        lo = a, hi = b;
+    }
+    if (!on) return;
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (f < lo || f > hi) return;
+    int first = ex->pass_serial != last_pass;
+    if (!first && count > 6) return;
+    last_pass = ex->pass_serial;
+    char s[1024];
+    size_t o = (size_t)snprintf(s, sizeof s, "probe f%llu p%llu %s n%d rt", (unsigned long long)f,
+                                (unsigned long long)ex->pass_serial, first ? "first" : "small", count);
+    for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++)
+        o += (size_t)snprintf(s + o, sizeof s - o, " c%u=%p/%d/%ux%u", i, (void *)ex->color[i].image,
+                              (int)ex->color[i].format, ex->color[i].width, ex->color[i].height);
+    if (ex->depth.image)
+        o += (size_t)snprintf(s + o, sizeof s - o, " d=%p/%d/%ux%u", (void *)ex->depth.image, (int)ex->depth.format,
+                              ex->depth.width, ex->depth.height);
+    if (fs) {
+        const uint8_t *id = gfx_shader_input_id(fs);
+        o += (size_t)snprintf(s + o, sizeof s - o, " fs=%02x%02x%02x%02x tex", id[0], id[1], id[2], id[3]);
+        const GfxShaderRes *res;
+        int n = gfx_shader_resources(fs, GFX_RES_TEX, &res);
+        vk_texture_lock();
+        for (int r = 0; r < n && o < sizeof s - 64; r++) {
+            uint64_t h = res[r].samp_kind != GFX_SAMP_HANDLE ? sep_handle(ex, NVN_STAGE_FS, &res[r])
+                         : res[r].slot >= 0 && res[r].slot < 128 ? ex->tex[NVN_STAGE_FS][res[r].slot] : 0;
+            view_t v;
+            int hv;
+            const VkTexImage *img = h ? vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv) : NULL;
+            if (img)
+                o += (size_t)snprintf(s + o, sizeof s - o, " %p/%d/%ux%u", (void *)img->image, (int)img->format,
+                                      img->width, img->height);
+            else o += (size_t)snprintf(s + o, sizeof s - o, " -");
+        }
+        vk_texture_unlock();
+    }
+    rt_log("%s", s);
+    // PLUCKOMP_UB_DUMP=DIR: the first draw of each pass with a depth target also writes its vertex and fragment
+    // uniform buffers to DIR/ub-f<present>-p<pass>-<stage>-<slot>.bin
+    const char *dir = getenv("PLUCKOMP_UB_DUMP");
+    if (!dir || !first || !ex->depth.image) return;
+    for (int st = 0; st < 6; st++) {
+        if (st != NVN_STAGE_VS && st != NVN_STAGE_FS) continue;
+        for (int k = 0; k < 18; k++) {
+            const p_bind_buf *u = &ex->ubo[st][k];
+            if (!u->addr || !u->size || u->size > 65536) continue;
+            uint8_t *b = malloc(u->size);
+            VkMemSpan sp;
+            if (!b) continue;
+            if (!upd_read(ex, u->addr, b, u->size)) {
+                if (!vk_mem_resolve(u->addr, u->size, &sp)) { free(b); continue; }
+                memcpy(b, (const void *)(uintptr_t)u->addr, u->size);
+            }
+            char path[512];
+            snprintf(path, sizeof path, "%s/ub-f%llu-p%llu-%d-%d.bin", dir, (unsigned long long)f,
+                     (unsigned long long)ex->pass_serial, st, k);
+            FILE *fp = fopen(path, "wb");
+            if (fp) fwrite(b, 1, u->size, fp), fclose(fp);
+            free(b);
+        }
+    }
 }
 
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
@@ -3477,6 +3593,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
     }
     if (!vs || (has_fs && !fs)) return 0;
+    pass_probe(ex, has_fs ? fs : NULL, count);
     if (upscale_draw(ex, has_fs ? fs : NULL, count)) return 0;
     // A geometry stage, where the program has one (looked up only then: TotK and most of Pikmin 4 have none). Its draws
     // wait for its translation, as one-shot draws do: UE4 draws its volume LUT through one, once per change of grading.
@@ -3613,6 +3730,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         MX_CPY(&D->B.st, sp, sizeof *sp), D->B.st_valid = 1;
     }
     D->B.st_pm = D->PM.valid;   // st is this draw's state, which PM holds while valid
+    scene_draw(ex, count);
     record_fixed(ex);
     repeat_stats(ex, info);
     if (bim) bi_gt(ex, bgt), bi_gb(ex, bgb);

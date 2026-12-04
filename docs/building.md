@@ -139,8 +139,8 @@ The Display tab:
 | Aspect ratio | `PLUCKOMP_ASPECT` | `fit` (default: the 16:9 picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
 | Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. The game renders its frame, menus and HUD at it: the game resolution scale is the window's height over the console's (1080 docked, 720 handheld), held to 0.5 to 4 | on Apply |
 | Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D resolution goes down, to half of the game's own at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
-| Upscaler | `PLUCKOMP_UPSCALER` | `fsr` (default: AMD FidelityFX Super Resolution 1, edge-adaptive upscaling and sharpening), `game` (the game's own bilinear upscale). The game renders its 3D at 5/6 of the window on each side (1600x900 of 1920x1080), so it is upscaled in every 3D scene; the game's own dynamic resolution and the one above vary that a little or lower it. The menu greys FSR sharpness out with the bilinear upscaler | on Apply (next frame) |
-| FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100 | on Apply (next frame) |
+| Upscaler | `PLUCKOMP_UPSCALER` | `fsr` (default: AMD FidelityFX Super Resolution 1, edge-adaptive upscaling and sharpening), `fsr3` (experimental: AMD FidelityFX Super Resolution 3.1, temporal upscaling and anti-aliasing; see below), `game` (the game's own bilinear upscale). The game renders its 3D at 5/6 of the window on each side (1600x900 of 1920x1080), so it is upscaled in every 3D scene; the game's own dynamic resolution and the one above vary that a little or lower it. The menu greys FSR sharpness out with the bilinear upscaler | on Apply (next frame) |
+| FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100. FSR 1's RCAS pass, or FSR 3.1's own | on Apply (next frame) |
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
 | VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen | on Apply (a new swapchain) |
 
@@ -163,6 +163,31 @@ replay knows that draw by its fragment shader and, when the picture is smaller t
 in its place: EASU from the picture's rectangle (the one the game's shader holds its coordinates to) to the viewport,
 RCAS at the chosen sharpness, and a copy into the window image (`runtime/vk_exec_draw.c` upscale_draw,
 `runtime/vk_fsr.c`). The log line `vk: FSR upscales the 3D picture WxH to WxH` names each new size.
+
+`PLUCKOMP_UPSCALER=fsr3` runs AMD FSR 3.1 (the FidelityFX SDK 1.1.4's upscaler on its Vulkan backend,
+`runtime/vk_fsr3.cpp`) at the same draw, also when the picture is as large as the viewport. Pikmin 4 has no temporal
+anti-aliasing of its own (its anti-aliasing is a pass after the tonemap), so the inputs a temporal upscaler needs are
+made by the replay (`runtime/vk_scene.c`):
+
+- Jitter: draws of more than four vertices into a pass whose 32-bit depth target has the 3D picture's shape, at its
+  size or half of it, have their viewport moved by a sub-pixel Halton(2,3) offset. Full-screen draws and the shadow
+  maps are left alone. A frame is jittered only after one FSR 3.1 upscaled.
+- Camera: UE4's View uniform buffer (4704 bytes) of the first draw into the scene depth whose ViewToClip is a
+  perspective; its WorldToClip, with last frame's, gives the reprojection.
+- Motion vectors: a compute pass reprojects the scene depth with it (`runtime/shaders/scene_mv.comp`). They carry the
+  camera's motion only, so moving creatures and Pikmin can leave short trails.
+
+FSR 3.1 reads the tonemapped picture (SDR), the scene depth (inverted, infinite far plane) and those motion vectors and
+writes an image of the viewport's size, which a blit puts into the window image. The log says
+`vk: FSR 3.1 upscales the 3D picture WxH to WxH` at the first frames and after each history reset, and every 600
+upscaled frames how many found no camera. `PLUCKOMP_FSR3_DEBUG=1` turns on the SDK's input checks (warnings in the log),
+`PLUCKOMP_FSR3_VIEW=1` shows FSR 3.1's own debug view in place of the picture. The SDK's shaders are built by
+`python tools/ffx_shaders.py` (glslangValidator from MSYS2 CLANG64) into the committed
+`runtime/third_party/FidelityFX/spirv/ffx_fsr3upscaler_vk.h`.
+
+`PLUCKOMP_PASS_PROBE=FIRST-LAST` logs, for those presents, the first draw of each pass and every draw of six vertices
+or fewer: targets, fragment shader id and sampled images; with `PLUCKOMP_UB_DUMP=DIR` the first draw of each pass with
+a depth target also writes its vertex and fragment uniform buffers to DIR. Used to map the game's frame for FSR 3.1.
 
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the

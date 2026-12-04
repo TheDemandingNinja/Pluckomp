@@ -51,7 +51,7 @@ RT_FLAGS = ['-O2', '-g', '-Wall', '-Wno-unused-function', '-fno-strict-aliasing'
 if WIN:
     RT_FLAGS.append('-D_WIN32_WINNT=0x0A00')   # Windows 10 APIs (CPU sets, stack limits); llvm-mingw defaults lower
 LINK_FLAGS = ['-fuse-ld=lld'] + (['-Wl,--stack,8388608'] if WIN else ['-pthread'])
-CXX_FLAGS = ['-O2', '-g', '-march=x86-64-v3', '-std=c++17', '-Wno-nullability-completeness']   # vk_vma.cpp only
+CXX_FLAGS = ['-O2', '-g', '-march=x86-64-v3', '-std=c++17', '-Wno-nullability-completeness']   # vk_vma.cpp, vk_fsr3.cpp, the FidelityFX SDK
 if WIN:
     RT_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
     CXX_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
@@ -151,10 +151,18 @@ def module_glue(layout, linked, hashes, paths):
     return '\n'.join(out)
 
 
+# AMD's FidelityFX SDK, the FSR 3.1 upscaler's part (runtime/third_party/FidelityFX/README.md): its host headers, the
+# blob lookup's declaration and the SPIR-V header of tools/ffx_shaders.py, for its sources and runtime/vk_fsr3.cpp
+FFX = RUNTIME / 'third_party' / 'FidelityFX'
+FFX_INC = ' '.join(f'-I {cmd_path(d)}' for d in (FFX / 'sdk' / 'include', FFX / 'sdk' / 'src' / 'backends' / 'shared',
+                                                 FFX / 'spirv'))
+
+
 def runtime_sources():
     other = 'linux.c' if WIN else 'win32.c'
-    return sorted(p for p in list(RUNTIME.rglob('*.c')) + list(RUNTIME.glob('*.cpp'))
-                  if p.name != other and 'third_party' not in p.parts and not p.name.endswith('_test.c'))
+    ffx = [p for d in ('shared', 'backends/vk', 'components/fsr3upscaler') for p in (FFX / 'sdk' / 'src' / d).glob('*.cpp')]
+    return sorted([p for p in list(RUNTIME.rglob('*.c')) + list(RUNTIME.glob('*.cpp'))
+                   if p.name != other and 'third_party' not in p.parts and not p.name.endswith('_test.c')] + ffx)
 
 
 def write_if_changed(path, text):
@@ -173,7 +181,7 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
         f'genflags = {" ".join(GEN_FLAGS)} {inc}',
         f'rtflags = {" ".join(cmd_path(f) for f in RT_FLAGS)} {inc}',
         f'cxx = {cmd_path(cxx)}',
-        f'cxxflags = {" ".join(cmd_path(f) for f in CXX_FLAGS)} {inc}',
+        f'cxxflags = {" ".join(cmd_path(f) for f in CXX_FLAGS)} {inc} {FFX_INC}',
         f'ldflags = {" ".join(cmd_path(f) for f in LINK_FLAGS)}',
         f'libs = {" ".join(LINK_LIBS)}',
         '', 'pool gen', f'  depth = {depth}', '',
@@ -182,6 +190,12 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
         'rule cc_rt', '  command = $cc $rtflags -MD -MF $out.d -c $in -o $out', '  deps = gcc',
         '  depfile = $out.d', '  description = CC $in', '',
         'rule cxx_rt', '  command = $cxx $cxxflags -MD -MF $out.d -c $in -o $out', '  deps = gcc',
+        '  depfile = $out.d', '  description = CXX $in', '',
+        # AMD's FidelityFX SDK (runtime/third_party/FidelityFX/sdk/src, the FSR 3.1 upscaler and its Vulkan backend):
+        # ffx_compat.h is force-included so it builds with clang (what MSVC's headers bring in on their own, the _s string
+        # functions); -w: AMD's code is not ours to fix
+        'rule cxx_ffx', f'  command = $cxx $cxxflags {FFX_INC} -include ffx_compat.h -I {cmd_path(FFX)} '
+        f'-I {cmd_path(FFX / "sdk" / "src" / "shared")} -w -MD -MF $out.d -c $in -o $out', '  deps = gcc',
         '  depfile = $out.d', '  description = CXX $in', '',
         'rule link', '  command = $cc $ldflags @$out.rsp $libs -o $out', '  rspfile = $out.rsp',
         '  rspfile_content = $in_newline', '  description = LINK $out', '',
@@ -196,7 +210,7 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
     for src in runtime_sources() + ([] if runtime_only else [out / 'modules.c']):
         rel = src.relative_to(RUNTIME) if src.is_relative_to(RUNTIME) else Path(src.name)
         o = out / 'obj' / 'runtime' / rel.with_suffix('.o')
-        rule = 'cxx_rt' if src.suffix == '.cpp' else 'cc_rt'
+        rule = 'cxx_ffx' if src.is_relative_to(FFX) else 'cxx_rt' if src.suffix == '.cpp' else 'cc_rt'
         lines.append(f'build {ninja_path(o)}: {rule} {ninja_path(src)}')
         rt_objs.append(o)
     every = gen_objs + rt_objs
