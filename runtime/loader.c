@@ -121,6 +121,16 @@ static int plugin_file_ok(const RtLayoutEntry *lay) {
     return 1;
 }
 
+// An ExeFS file the build has no hash for (main.npdm, which differs between releases of one version only in its
+// signature): read as it is, for callers that check what they use of it.
+uint8_t *ldr_read_exefs(const char *dir, const char *file, size_t *len) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", dir, file);
+    uint8_t *p = read_file(path, len);
+    if (!p) rt_fatal("loader: cannot read %s (extract the game first: tools/extract.py)", path);
+    return p;
+}
+
 uint8_t *ldr_read_verified(const char *dir, const char *file, size_t *len) {
     const char *want = NULL;
     for (int i = 0; i < rt_exefs_sha256_count; i++)

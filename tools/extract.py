@@ -6,7 +6,8 @@ Reads the inputs and the keys path from config.local.toml. For every Application
     <work>/extract/<title id>/v<version>/romfs/    the RomFS tree (base game only; see below)
     <work>/extract/<title id>/v<version>/manifest.json
 
-and checks the SHA-256 of each ExeFS module against tools/data/exefs_hashes.json.
+and checks the SHA-256 of each ExeFS module against tools/data/exefs_hashes.json (check_hashes says which
+differences stop it).
 
 The RomFS is extracted for the newest version of each game only, since each copy is the full game data (11 GB for
 Pikmin 4). An update's RomFS is a BKTR patch, rebuilt on top of the base game's RomFS, so the base game must be among
@@ -172,28 +173,44 @@ def extract_romfs(storage: Storage, out: Path) -> dict:
     return {"files": count, "bytes": total}
 
 
-def check_hashes(meta: ContentMeta, exefs: dict[str, str], known: dict) -> bool:
-    """Compare against the known-good table. Returns False on a mismatch.
+# Files whose difference from the known-good table does not stop the install: main.npdm holds the release's ACID
+# signature and public key (cartridge, eShop and other dumps of one version differ there) and launch settings the
+# runtime checks itself (runtime/boot.c check_npdm). The code modules are what the generated C is made from.
+METADATA_FILES = {"main.npdm"}
 
-    A file may list several accepted hashes. The base game's main.npdm differs between the cartridge and the eShop
-    release: both carry the same permissions, but the ACID signature and the public key at 0x80-0x27F are each
-    release's own."""
+
+def check_hashes(meta: ContentMeta, exefs: dict[str, str], known: dict, built: bool) -> bool:
+    """Compare against the known-good table. Returns False when a difference makes the dump unusable.
+
+    A file may list several accepted hashes. Only the code modules of a version that gets built must match: built is
+    True for the newest version of each game among the inputs, whose ExeFS recomp/gen.py turns into C. The ExeFS of
+    the base game under an update and of older updates is not used (the base game gives only its RomFS, which the
+    update's patch is rebuilt on), and main.npdm is metadata (METADATA_FILES); a difference there is reported and
+    accepted, so a clean dump from another release or dump tool is not refused for files the build never reads."""
     expected = known.get(f"{meta.title_id:016X}", {}).get(str(meta.version))
     if expected is None:
         print(f"  v{meta.version} is not in {HASHES.name}; its hashes are in the manifest. "
               "Add them if this is a clean dump of a released version.")
         return True
     ok = True
+    noted = False
     for name in sorted(set(expected) | set(exefs)):
         accepted = expected.get(name)
         if isinstance(accepted, str):
             accepted = [accepted]
-        if exefs.get(name) not in (accepted or []):
-            want = " or ".join(accepted) if accepted else "no such file"
+        if exefs.get(name) in (accepted or []):
+            continue
+        want = " or ".join(accepted) if accepted else "no such file"
+        if built and name not in METADATA_FILES:
             print(f"  MISMATCH {name}: expected {want}, got {exefs.get(name)}")
             ok = False
+        else:
+            why = "it is metadata" if name in METADATA_FILES else f"v{meta.version}'s code is not built"
+            print(f"  note: {name} differs from the known-good hash ({want}, got {exefs.get(name)}); "
+                  f"accepted, {why}")
+            noted = True
     if ok:
-        print(f"  ExeFS matches the known-good hashes for v{meta.version}")
+        print(f"  ExeFS {'is usable against' if noted else 'matches'} the known-good hashes for v{meta.version}")
     return ok
 
 
@@ -265,7 +282,7 @@ def extract_title(t: Title, titles: list[Title], newest: int, keys: Keys, work: 
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if skip is not None or isinstance(manifest.get("romfs"), dict):
             print(f"  already extracted to {out}")
-            return check_hashes(meta, manifest["exefs"], known)
+            return check_hashes(meta, manifest["exefs"], known, meta.version == newest)
 
     def base() -> Storage:
         games = [g for g in titles if g.meta.type_name == "Application" and g.meta.title_id == t.game_id]
@@ -288,7 +305,7 @@ def extract_title(t: Title, titles: list[Title], newest: int, keys: Keys, work: 
         print(f"  error: {e}")
         return False
     print(f"  extracted to {out}")
-    return check_hashes(meta, report["exefs"], known)
+    return check_hashes(meta, report["exefs"], known, meta.version == newest)
 
 
 if __name__ == "__main__":

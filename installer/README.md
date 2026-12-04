@@ -6,7 +6,8 @@ makes stays in the folder it sits in. Design: docs/architecture.md, Launcher. Bu
 ## What you need
 
 - Windows 10 or 11, 64-bit, with a Vulkan 1.3 graphics driver
-- Your own dump of *Pikmin 4*: the base game (NSP or XCI) and the **2.0.0** update (NSP). Other versions are not
+- Your own dump of *Pikmin 4*: the base game (NSP or XCI) and the **2.0.0** update (NSP), from a cartridge or the
+  eShop. A base game file with the 2.0.0 update merged in works too: leave *Update* empty. Other versions are not
   supported. NSZ / XCZ files must be decompressed first.
 - The keys dumped from your own console (`prod.keys`)
 - About 20 GB of free disk space in the folder you choose, and at least 4 GB of free memory while it builds (8 GB or

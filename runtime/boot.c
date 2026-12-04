@@ -50,7 +50,8 @@ static const char *caller(const Cpu *c, char *buf, int n) { return ldr_describe(
 
 static void check_npdm(void) {
     size_t n;
-    uint8_t *npdm = ldr_read_verified(rt_config()->exefs, "main.npdm", &n);
+    // Not hash-checked: cartridge and eShop releases differ in its ACID signature; the fields used are checked here.
+    uint8_t *npdm = ldr_read_exefs(rt_config()->exefs, "main.npdm", &n);
     if (n < 0x80 || memcmp(npdm, "META", 4)) rt_fatal("boot: main.npdm has no META header");
     uint32_t stack;
     memcpy(&stack, npdm + 0x1C, 4);

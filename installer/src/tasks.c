@@ -720,7 +720,8 @@ static int preflight(const Game *g) {
     if (!s->keys[0]) return fail("choose your keys file first");
     if (!file_exists(s->base)) return fail("the base game file is not there: %s", s->base);
     if (!file_exists(s->keys)) return fail("the keys file is not there: %s", s->keys);
-    if (!s->update_count) return fail("choose the %s update file too: Pluckomp supports only that version", g->display);
+    // No update file is allowed: a base game XCI or NSP with the update merged in holds the update's title, and
+    // check_version says what is missing after the files are read.
     for (int i = 0; i < s->update_count; i++)
         if (!file_exists(s->updates[i])) return fail("the update file is not there: %s", s->updates[i]);
     // 20 GB on a first install (RomFS, generated C, objects, game, toolchain), less once the RomFS is out.
@@ -786,8 +787,9 @@ static int check_version(const Game *g) {
                     found, g->display, g->version, g->display);
     if (!dir_exists(P("work/extract/%s", g->base_id)))
         return fail("the base game file holds no Pikmin 4 (title %s)", g->base_id);
-    return fail("no Pikmin 4 update among the update files; Pluckomp needs the %s update (v%ld)", g->display,
-                g->version);
+    return fail("no Pikmin 4 update among your files; Pluckomp needs the %s update (v%ld): choose its file as the "
+                "update, or a base game file with it merged in",
+                g->display, g->version);
 }
 
 // Builds the game from versions/<ver>/ into work/, then commits it into game/ (and, with stage, a new launcher).

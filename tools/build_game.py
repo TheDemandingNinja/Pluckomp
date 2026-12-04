@@ -116,7 +116,9 @@ def chunk_files(gen, mod):
 def exefs_hashes(title, version):
     """{file: sha256} of the ExeFS this build expects, from tools/data/exefs_hashes.json."""
     data = json.loads((ROOT / 'tools' / 'data' / 'exefs_hashes.json').read_text())
-    hashes = data.get(title, {}).get(str(version), {})
+    # main.npdm is left out: releases of one version differ in its signature, and runtime/boot.c check_npdm checks
+    # the launch settings it reads (tools/extract.py METADATA_FILES).
+    hashes = {n: h for n, h in data.get(title, {}).get(str(version), {}).items() if n != 'main.npdm'}
     for name, value in hashes.items():
         if not isinstance(value, str):
             sys.exit(f'{title} v{version} {name}: the runtime checks one hash per file; this entry lists several')

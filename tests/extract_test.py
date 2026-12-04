@@ -391,6 +391,24 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("MISMATCH sdk", log)
 
+    def test_metadata_and_unbuilt_versions_may_differ(self):
+        base, update = self.write_game_and_update()
+        bad = {"main": "0" * 64, "main.npdm": "1" * 64, "rtld": "2" * 64, "sdk": "3" * 64, "subsdk0": "4" * 64}
+        good_v2 = {n: hashlib.sha256(c).hexdigest() for n, c in EXEFS_V2.items()}
+        # The base game's code is not built when an update is given, and main.npdm is metadata: both are accepted.
+        self.hashes.write_text(json.dumps({f"{TITLE_ID:016X}": {str(VERSION): bad},
+                                           f"{PATCH_ID:016X}": {str(PATCH_VERSION): {**good_v2, "main.npdm": "5" * 64}}}))
+        code, log = self.run_extract(base, "--no-romfs", updates=(update,))
+        self.assertEqual(code, 0, log)
+        self.assertNotIn("MISMATCH", log)
+        self.assertIn("note: main.npdm differs", log)
+        self.assertIn(f"v{VERSION}'s code is not built", log)
+        # The built version's code must match.
+        self.hashes.write_text(json.dumps({f"{PATCH_ID:016X}": {str(PATCH_VERSION): {**good_v2, "main": "6" * 64}}}))
+        code, log = self.run_extract(base, "--no-romfs", updates=(update,))
+        self.assertEqual(code, 1)
+        self.assertIn("MISMATCH main", log)
+
     def test_wrong_header_key_fails_without_printing_keys(self):
         game = self.dir / "game.nsp"
         game.write_bytes(partition(game_files(self.keys)))

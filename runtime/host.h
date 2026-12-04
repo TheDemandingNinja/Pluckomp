@@ -224,6 +224,8 @@ void ldr_map_image(const char *dir, const char *file, uint64_t base, uint64_t *t
                                                            // linked: the plugin service run's rtld (plugin_init.c)
 uint8_t *ldr_read_verified(const char *dir, const char *file, size_t *len);   // whole file, SHA-256 checked against
                                                            // modules.c (fatal on mismatch); free() it
+uint8_t *ldr_read_exefs(const char *dir, const char *file, size_t *len);      // whole file, unchecked
+                                                           // (main.npdm); free() it
 
 // Written by tools/build_game.py into build/<version>/modules.c.
 typedef struct { const char *file, *sha256; } RtFileHash;
