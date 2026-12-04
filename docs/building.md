@@ -129,19 +129,21 @@ read at start; an environment variable of the same name wins over it, and the me
 | --- | --- | --- | --- |
 | Console mode | `PLUCKOMP_OPERATION_MODE` | `docked`, `handheld` | next start |
 | Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1`, `0` | next focus change |
+| FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
 
 The Display tab:
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
 | Window mode | `PLUCKOMP_WINDOW_MODE` | `windowed` (default; a window of fixed size), `borderless` (a window over the whole monitor), `fullscreen` (exclusive, in the display mode closest to the resolution at the desktop's refresh rate); unset, `PLUCKOMP_FULLSCREEN=1` means borderless | on Apply |
+| Aspect ratio | `PLUCKOMP_ASPECT` | `fit` (default: the 16:9 picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
 | Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. The game renders its frame, menus and HUD at it: the game resolution scale is the window's height over the console's (1080 docked, 720 handheld), held to 0.5 to 4 | on Apply |
-| 3D render scale | `PLUCKOMP_RENDER_SCALE` | `60`, `80`, `100` (default, shown as the game's), `120`, `160`, `200`, `240`: the field's 3D at 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800 and 3840x2160 docked in a 1920x1080 window; by hand 25 to 400. Percent of the game's own 3D resolution on top of the window's: the game renders the field at 1600x900 of a 1920x1080 frame, so 100% in a 3840x2160 window gives 3200x1800. The menu shows the field's 3D size each value gives at the window size shown | on Apply |
+| 3D render scale | `PLUCKOMP_RENDER_SCALE` | The 3D scene's size against the window, named as PC games name upscaler modes: `60` Performance (50% of the window on each side), `70` Balanced (58%), `80` Quality (67%), `100` Game (default: the game's own 1600x900 of a 1920x1080 frame, 83%), `120` Native (the window's size), `160`, `200`, `240` (133%, 167%, 200%: rendered larger and scaled down); by hand 25 to 400. The value is percent of the game's own 3D size, so 100 in a 3840x2160 window gives 3200x1800. The row shows the 3D size each choice gives at the window size shown, where it fits. Below Native the upscaler fills the window | on Apply |
 | Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D render scale goes down, to half of the one above at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
+| Upscaler | `PLUCKOMP_UPSCALER` | `fsr` (default: AMD FidelityFX Super Resolution 1, edge-adaptive upscaling and sharpening), `game` (the game's own bilinear upscale). Used where the 3D is smaller than its place in the window: below Native, and the game's own dynamic resolution, which renders the field a little smaller or larger than 1600x900 | on Apply (next frame) |
+| FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100 | on Apply (next frame) |
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
 | VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen | on Apply (a new swapchain) |
-| Aspect ratio | `PLUCKOMP_ASPECT` | `fit` (default: the 16:9 picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
-| FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
 
 The window size and the 3D render scale make the game's screen-sized render targets (2D, 16:9, at least 256 wide)
 larger or smaller than the game creates them; viewports, scissors, copies and the shaders' texel coordinates follow
@@ -151,6 +153,13 @@ shader stores into, or whose texels the CPU reads or writes, stays at the game's
 format and flags, and the log names each such kind and why ("stay at the game's size"). Pikmin 4 stores into two small
 R16G16 float targets of its post-processing (640x360 and 533x300 docked); nothing stores into its window images.
 `--shot` and `PLUCKOMP_SHOTS` save the window image at the size it is rendered at.
+
+Pikmin 4 renders its 3D into a picture of its own (1600x900 docked, varied a little by its own dynamic resolution) and
+draws it into the window image with one bilinear sample per pixel before the HUD. With `PLUCKOMP_UPSCALER=fsr` the
+replay knows that draw by its fragment shader and, when the picture is smaller than the draw's viewport, records FSR 1
+in its place: EASU from the picture's rectangle (the one the game's shader holds its coordinates to) to the viewport,
+RCAS at the chosen sharpness, and a copy into the window image (`runtime/vk_exec_draw.c` upscale_draw,
+`runtime/vk_fsr.c`). The log line `vk: FSR upscales the 3D picture WxH to WxH` names each new size.
 
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the

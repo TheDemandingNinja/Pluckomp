@@ -77,11 +77,19 @@ static const Choice resolution_choices[] = {
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"},
 };
-// Docked in a 1920x1080 window the field's 3D is 1600x900, so these land on the usual 16:9 sizes:
-// 960x540, 1280x720, 1600x900, 1920x1080, 2560x1440, 3200x1800, 3840x2160.
+// The values are percent of the game's own 3D size (PLUCKOMP_RENDER_SCALE, gfx_res.c), which is 5/6 of the window's
+// (1600x900 of 1920x1080, docked and handheld alike); the names say what each is against the window, as PC games
+// name their upscaler modes: Native 120 is the window's size, Quality 80 two thirds of it (FSR's Quality), Balanced
+// 70 about 58% (FSR's Balanced), Performance 60 half. In a 1920x1080 window: 960x540, 1120x630, 1280x720, 1600x900,
+// 1920x1080, 2560x1440, 3200x1800, 3840x2160.
 static const Choice render_scale_choices[] = {
-    {"60", "60%"}, {"80", "80%"}, {"100", "100% (GAME)"}, {"120", "120%"}, {"160", "160%"}, {"200", "200%"},
-    {"240", "240%"},
+    {"60", "PERFORMANCE"}, {"70", "BALANCED"}, {"80", "QUALITY"}, {"100", "GAME"}, {"120", "NATIVE"},
+    {"160", "133%"}, {"200", "167%"}, {"240", "200%"},
+};
+// PLUCKOMP_UPSCALER and PLUCKOMP_FSR_SHARPNESS (vk_fsr.c), read at each frame's upscale
+static const Choice upscaler_choices[] = {{"fsr", "FSR 1"}, {"game", "BILINEAR (GAME)"}};
+static const Choice sharpness_choices[] = {
+    {"0", "0 (OFF)"}, {"20", "20"}, {"40", "40"}, {"60", "60"}, {"80", "80"}, {"100", "100"},
 };
 static const Choice window_mode_choices[] = {
     {"windowed", "WINDOWED"}, {"borderless", "BORDERLESS"}, {"fullscreen", "FULLSCREEN"},
@@ -101,34 +109,39 @@ static const Row game_rows[] = {
     {"PLUCKOMP_ASSUME_FOCUS", "RUN IN BACKGROUND", focus_choices, N(focus_choices),
      "On: the game keeps running when the window is in the background. Off pauses it, and a load paused that way "
      "may never finish. Applies at the next focus change.", 0},
+    {"PLUCKOMP_FPS_OVERLAY", "FPS OVERLAY", overlay_choices, N(overlay_choices),
+     "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Takes "
+     "effect on Apply.", 0},
 };
 
 static const Row display_rows[] = {
     {"PLUCKOMP_WINDOW_MODE", "WINDOW MODE", window_mode_choices, N(window_mode_choices),
      "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the window "
      "size below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
+    {"PLUCKOMP_ASPECT", "ASPECT RATIO", aspect_choices, N(aspect_choices),
+     "16:9 fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
+     "window. Takes effect on Apply.", 0},
     // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
     {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
      "The window's size, or the monitor's mode in fullscreen. The game, its menus and HUD render at it. "
      "Takes effect on Apply.", 0, wsys_apply_display},
     {"PLUCKOMP_RENDER_SCALE", "3D RENDER SCALE", render_scale_choices, N(render_scale_choices),
-     "The 3D scene against the game's own share of the window, 1600x900 of 1920x1080. The value shows the 3D "
-     "size it gives. Below 100% is faster, above sharper. Takes effect on Apply.", 0, gfx_res_apply},
+     "The 3D against the window. Native: equal. Quality 67%, Balanced 58%, Performance 50%: faster, upscaled. "
+     "Game: 83%, as on Switch. Above: smoother. On Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_DYNAMIC_RES", "DYNAMIC RESOLUTION", overlay_choices, N(overlay_choices),
      "On: when the GPU cannot keep the frame limit, the 3D render scale drops, to half at most, and rises again "
      "when it can. Takes effect on Apply.", 0, gfx_res_apply},
+    {"PLUCKOMP_UPSCALER", "UPSCALER", upscaler_choices, N(upscaler_choices),
+     "How the 3D scene is scaled up to the window when the 3D render scale leaves it smaller. FSR 1: AMD's edge-"
+     "aware upscale, sharper. Bilinear: the game's own, softer. Takes effect on Apply.", 0},
+    {"PLUCKOMP_FSR_SHARPNESS", "FSR SHARPNESS", sharpness_choices, N(sharpness_choices),
+     "How much FSR 1 sharpens the upscaled 3D scene. 0 turns its sharpening pass off. Takes effect on Apply.", 0},
     {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
      "30 is the game's own fixed rate; above it the game's clock follows real time. Display: the monitor's rate. "
      "Unlimited: no cap. Takes effect on Apply.", 0},
     {"PLUCKOMP_VK_PRESENT", "VSYNC", vsync_choices, N(vsync_choices),
      "Fast: no tearing or waiting, extra frames dropped. On: waits for the monitor. Off: no waiting, may tear. "
      "Takes effect on Apply.", 0, apply_vsync},
-    {"PLUCKOMP_ASPECT", "ASPECT RATIO", aspect_choices, N(aspect_choices),
-     "16:9 fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
-     "window. Takes effect on Apply.", 0},
-    {"PLUCKOMP_FPS_OVERLAY", "FPS OVERLAY", overlay_choices, N(overlay_choices),
-     "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Takes "
-     "effect on Apply.", 0},
 };
 
 // ---- the Debug tab (debug_warp.c); shown only when settings.ini turns it on
@@ -175,7 +188,9 @@ static const Tab tabs[] = {
 #define TAB_MAX N(tabs)
 #define TAB_COUNT tab_count()
 static int tab_count(void) { return TAB_MAX - !debug_menu_on(); }   // Debug, the last, only when turned on
-#define ROWS_MAX 8                      // the most rows a tab has; the panel's height is fixed for every tab
+#define ROWS_MAX 10                     // the most rows a tab has; the panel's height is fixed for every tab
+_Static_assert(N(game_rows) <= ROWS_MAX && N(display_rows) <= ROWS_MAX && N(debug_rows) <= ROWS_MAX,
+               "a tab has more rows than ROWS_MAX");
 
 // ---- state, written on the window thread
 enum { SCREEN_MAIN, SCREEN_SETTINGS };
@@ -246,6 +261,8 @@ static const char *shown_value(const char *key) {
     return cfg_value(key);
 }
 
+#define VALUE_W 126                     // the value column: "<", the text centred, ">"
+
 // The text a row shows for choice i (-1: the value in use, which the row does not list).
 static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     if (i < 0) {
@@ -261,7 +278,9 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
         const char *res =
             strcmp(shown_value("PLUCKOMP_WINDOW_MODE"), "borderless") ? shown_value("PLUCKOMP_WINDOW_SIZE") : NULL;
         gfx_res_size_3d(res, gfx_res_scene_scale_of(r->choices[i].value), &w3, &h3);
-        snprintf(buf, cap, "%s %dX%d", r->choices[i].name, w3, h3);
+        // the name and the 3D size it gives, the name alone where both would not fit the value column
+        int n = snprintf(buf, cap, "%s %dX%d", r->choices[i].name, w3, h3);
+        if (n > (VALUE_W - 18) / UI_ADV) snprintf(buf, cap, "%s", r->choices[i].name);
         return buf;
     }
     // VSync applied but the driver offers another mode: the one the swapchain got (pick_present_mode falls back to fifo)
@@ -278,7 +297,7 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     // Dynamic resolution on and applied: the 3D render scale it uses now
     if (r->choices == overlay_choices && !strcmp(r->key, "PLUCKOMP_DYNAMIC_RES") && !strcmp(r->choices[i].value, "1") &&
         cfg_bool("PLUCKOMP_DYNAMIC_RES")) {
-        snprintf(buf, cap, "ON, NOW %.0f%%", gfx_res_scene_scale() * 100);
+        snprintf(buf, cap, "ON, NOW %.0f%%", gfx_res_scene_scale() * 100 * 5 / 6);   // of the window, as the scale row
         return buf;
     }
     if (r->choices == fps_choices && !strcmp(r->choices[i].value, "display")) {
@@ -475,7 +494,6 @@ int menu_sdl_event(const SDL_Event *e) {
 #define BACK_X (SET_W / 2 + 4)
 #define SET_H (BACK_Y + ITEM_H + 6)
 #define MARGIN 8
-#define VALUE_W 126                     // the value column: "<", the text centred, ">"
 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? SET_W : MAIN_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN_H; }

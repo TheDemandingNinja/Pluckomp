@@ -40,7 +40,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Launcher that builds the game from your files, starts it and updates it from GitHub Releases
 - The game, its menus and HUD rendered at the window's resolution
 - F1 menu with settings: window mode (windowed, borderless or exclusive fullscreen), window size, 3D render
-  scale, dynamic resolution, frame limit up to 144 or unlimited (above 30 is experimental), VSync, aspect ratio,
+  scale, dynamic resolution, FSR 1 upscaling of the 3D scene, frame limit up to 144 or unlimited (above 30 is experimental), VSync, aspect ratio,
   console mode, run in background, and an FPS overlay
 
 ## Planned features

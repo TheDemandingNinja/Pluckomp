@@ -302,6 +302,14 @@ int vk_deswz_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_off, VkDe
 // 1 when vk_deswz_record will take these regions (their dst offsets aside) with destinations of up to max_dst bytes.
 int vk_deswz_fits(VkDeviceSize src_off, VkDeviceSize src_size, const VkDeswzRegion *rg, int n, VkDeviceSize max_dst);
 void vk_deswz_release(void);            // vk_device.c, before the device goes
+// vk_fsr.c: AMD FSR 1 in place of the game's upscale of its 3D picture (vk_exec_draw.c upscale_draw). vk_fsr_on: the
+// PLUCKOMP_UPSCALER setting asks for it. vk_fsr_upscale records EASU (and RCAS) from rect (x, y, w, h in src's host
+// texels) of src (sw x sh, sampled through src_view) into out (x, y, w, h) of dst, all in GENERAL, outside a render
+// pass; 0 when it recorded nothing. fence: the submission being recorded. vk_fsr_release: before the device goes.
+int vk_fsr_on(void);
+int vk_fsr_upscale(VkCommandBuffer cb, uint64_t fence, VkImage src, VkImageView src_view, uint32_t sw, uint32_t sh,
+                   const float rect[4], VkImage dst, const int out[4]);
+void vk_fsr_release(void);
 // 1 when sp (from vk_mem_resolve) is an imported pool's buffer over guest memory itself, so a GPU read in a submission
 // sees every CPU write made before the submit; 0 for device memory and shadow storage (synced after the upload batch).
 int vk_mem_span_live(const VkMemSpan *sp);

@@ -3339,6 +3339,73 @@ static void bi_done(VkExec *ex, const VkPipeInfo *info, const VkPipeState *s, co
 }
 
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
+// The game's upscale of its 3D picture into the window image (vk_fsr.c): one draw of a full-screen triangle whose
+// fragment shader takes one bilinear sample of the picture, its coordinate held to a rectangle given in c3[0] (low)
+// and c3[1] (high), and writes alpha 0. Known by the shader's input id (Pikmin 4 v2.0.0, the field and every other 3D
+// scene; at the title the picture is already 1920x1080 and FSR is not needed). With PLUCKOMP_UPSCALER=fsr and an
+// output larger than the picture, vk_fsr_upscale writes the draw's viewport and the draw is skipped: 1. 0 leaves the
+// draw to the game (FSR off, not that draw, or something unexpected, logged once).
+static const uint8_t UPSCALE_FS[32] = {
+    0x04, 0x32, 0x10, 0xdb, 0x69, 0x9f, 0x37, 0x44, 0x69, 0x39, 0x4c, 0x83, 0x64, 0xad, 0x06, 0xbf,
+    0x47, 0x2c, 0x9b, 0xc0, 0x43, 0x1d, 0x88, 0x81, 0x40, 0x54, 0xda, 0x19, 0x6a, 0x3b, 0x8e, 0x33};
+
+static int upscale_draw(VkExec *ex, const GfxShader *fs, int32_t count) {
+    if (!fs || count != 3 || ex->pass_ncolor != 1 || !ex->color[0].image || !ex->color[0].tex ||
+        memcmp(gfx_shader_input_id(fs), UPSCALE_FS, 32) || !vk_fsr_on())
+        return 0;
+    const GfxShaderRes *res;
+    if (gfx_shader_resources(fs, GFX_RES_TEX, &res) != 1 || (res->type & 0xff) != 3) return 0;
+    // The rectangle: c3 holds texture coordinates half a texel inside it
+    const p_bind_buf *u = &ex->ubo[NVN_STAGE_FS][0];
+    float c[8];
+    VkMemSpan sp;
+    if (!u->addr || u->size < sizeof c) return 0;
+    if (!upd_read(ex, u->addr, c, sizeof c)) {
+        if (!vk_mem_resolve(u->addr, sizeof c, &sp)) return 0;
+        memcpy(c, (const void *)(uintptr_t)u->addr, sizeof c);
+    }
+    uint64_t h = res->samp_kind != GFX_SAMP_HANDLE ? sep_handle(ex, NVN_STAGE_FS, res)
+                 : res->slot >= 0 && res->slot < 128 ? ex->tex[NVN_STAGE_FS][res->slot] : 0;
+    if (!h) return 0;
+    view_t v;
+    int hv;
+    vk_texture_lock();
+    const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
+    VkImageView view = img ? get_view(ex, img, &v, hv, res->type, 0) : VK_NULL_HANDLE;
+    VkImage src = img ? img->image : VK_NULL_HANDLE;
+    uint32_t sw = img ? img->width : 0, sh = img ? img->height : 0;
+    float ss = img && img->scale > 0 ? img->scale : 1;
+    vk_texture_unlock();
+    if (!view) return 0;
+    double gw = floor(sw / ss + 0.5), gh = floor(sh / ss + 0.5);   // the picture in the game's texels
+    double x0 = floor(c[0] * gw), y0 = floor(c[1] * gh), x1 = ceil(c[4] * gw), y1 = ceil(c[5] * gh);
+    if (!(x0 >= 0 && y0 >= 0 && x1 <= gw && y1 <= gh && x1 - x0 >= 16 && y1 - y0 >= 16)) {
+        static int warned;
+        if (!__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+            rt_log("vk: FSR: the game's upscale holds its coordinates to %g,%g..%g,%g of a %gx%g picture; it keeps its "
+                   "own upscale", c[0], c[1], c[4], c[5], gw, gh);
+        return 0;
+    }
+    float rect[4] = {(float)(x0 * ss), (float)(y0 * ss), (float)((x1 - x0) * ss), (float)((y1 - y0) * ss)};
+    VkViewport vp = draw_viewport(ex);   // negative height: the y flip
+    int out[4] = {(int)lroundf(vp.x), (int)lroundf(vp.y + vp.height), (int)lroundf(vp.width), (int)lroundf(-vp.height)};
+    VkRect2D sc = vk_exec_scissor(ex);
+    if (out[0] < 0 || out[1] < 0 || out[2] < 1 || out[3] < 1 || (uint32_t)(out[0] + out[2]) > ex->color[0].width ||
+        (uint32_t)(out[1] + out[3]) > ex->color[0].height || sc.offset.x > out[0] || sc.offset.y > out[1] ||
+        sc.offset.x + (int)sc.extent.width < out[0] + out[2] || sc.offset.y + (int)sc.extent.height < out[1] + out[3])
+        return 0;
+    if (out[2] <= rect[2] && out[3] <= rect[3]) return 0;   // not larger: the game's sample is a copy
+    vk_exec_pass_end(ex);
+    if (!vk_fsr_upscale(ex->cb, ex->fence, src, view, sw, sh, rect, ex->color[0].image, out)) {
+        ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;   // the game's draw goes on in a new pass
+        vk_exec_pass_begin(ex);
+        return 0;
+    }
+    vk_exec_draw_new_cb(ex);   // its compute pipeline and push descriptors replaced the replay's
+    ex->recorded += 8;
+    return 1;
+}
+
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     VkExecDraw *D = ex->draw;
     if (ex->render_disabled) return 0;
@@ -3410,6 +3477,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
     }
     if (!vs || (has_fs && !fs)) return 0;
+    if (upscale_draw(ex, has_fs ? fs : NULL, count)) return 0;
     // A geometry stage, where the program has one (looked up only then: TotK and most of Pikmin 4 have none). Its draws
     // wait for its translation, as one-shot draws do: UE4 draws its volume LUT through one, once per change of grading.
     const GfxShader *gsh = NULL;
