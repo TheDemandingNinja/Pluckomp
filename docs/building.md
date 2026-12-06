@@ -114,8 +114,10 @@ triggers ZL and ZR, Start and Back are + and -.
 Keys go by their place on a US layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 switches between a window
 and fullscreen (the fullscreen kind last used, borderless at first) and saves the choice as the window mode.
 
-F1 opens and closes the menu (Resume, Settings, Quit game) over the game picture. While it is open the game gets no
-input and keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or A picks, Escape,
+F1 opens and closes the menu (Resume, Settings, Quit game) over the game picture. On a gamepad Start and Back (+ and -)
+pressed together do the same, and so does the Guide button where the system leaves it to the game (Steam Deck keeps it).
+The game sees the first of Start and Back before the second comes. While the menu is open the game gets no input and
+keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or A picks, Escape,
 Backspace or B goes back or closes it. The mouse works too: hovering an option selects it, a left click picks it. Quit
 game ends the game as closing the window does.
 

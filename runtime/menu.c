@@ -8,9 +8,9 @@
 // act at once on Enter or a click, need no Apply and save nothing. Both screens then show a DEBUG mark in their top
 // right corner, so screenshots tell such a run apart.
 //
-// F1 opens and closes it. While it is open the game gets no keyboard or gamepad input: opening it lets go of every
-// key and button the game saw held (input_release), and closing it reads the gamepad again. The game keeps running
-// behind it.
+// F1 opens and closes it, and on a gamepad Guide or Start and Back pressed together (pad_toggle). While it is open
+// the game gets no keyboard or gamepad input: opening it lets go of every key and button the game saw held
+// (input_release), and closing it reads the gamepad again. The game keeps running behind it.
 // Main screen: Up / Down (or W / S, the keypad's 8 / 2) move, Enter or Space picks, Escape or Backspace closes.
 // Settings: Up / Down move between rows, Left / Right (A / D) change the value, Enter or Space steps it forward, Q / E
 // (Page Up / Page Down) switch tabs, Escape or Backspace goes back.
@@ -425,6 +425,55 @@ static void stick(int *last, int value, void (*fn)(int)) {
 }
 static void change_stick(int d) { change(d, 0); }
 
+// ---- the gamepad's F1: Guide, or Start and Back together (+ and - in input.c's map), the second pressed while the
+// first is held. Steam Deck and other hosts keep Guide for themselves, hence the pair. Once the pair has acted, Start
+// and Back do nothing more until both are up; a close waits for that too, since closing reads the gamepad again
+// (set_open, input_release) and the game would see + or - newly pressed. Opening cannot hide the first of the two from
+// the game: it went to the game before the second came.
+enum { COMBO_IDLE, COMBO_OPENED, COMBO_CLOSE };
+static int combo;   // window thread
+
+static int pad_held(SDL_JoystickID which, SDL_GamepadButton b) {
+    SDL_Gamepad *g = SDL_GetGamepadFromID(which);
+    return g && SDL_GetGamepadButton(g, b);
+}
+
+static void combo_done(void) {
+    if (combo == COMBO_CLOSE) set_open(0);
+    combo = COMBO_IDLE;
+}
+
+// 1 when the event was the gamepad's F1 or part of it and goes no further
+static int pad_toggle(const SDL_Event *e) {
+    if (e->type == SDL_EVENT_GAMEPAD_REMOVED) {   // its button releases never come
+        combo_done();
+        return 0;
+    }
+    if (e->type != SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->type != SDL_EVENT_GAMEPAD_BUTTON_UP) return 0;
+    int b = e->gbutton.button, down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    if (b == SDL_GAMEPAD_BUTTON_GUIDE) {
+        if (down) set_open(!ld(&g_open));
+        return 1;
+    }
+    if (b != SDL_GAMEPAD_BUTTON_START && b != SDL_GAMEPAD_BUTTON_BACK) return 0;
+    SDL_JoystickID w = e->gbutton.which;
+    if (combo != COMBO_IDLE) {
+        if (down) return 1;
+        if (!pad_held(w, SDL_GAMEPAD_BUTTON_START) && !pad_held(w, SDL_GAMEPAD_BUTTON_BACK)) combo_done();
+        return 0;   // a release goes on as any other: to input.c once the menu is closed (F1 may have closed it)
+    }
+    // SDL updates the button state when it queues the event, so both pressed in one poll show held at the first
+    // event; the pair then acts once, there.
+    if (!down || !pad_held(w, b == SDL_GAMEPAD_BUTTON_START ? SDL_GAMEPAD_BUTTON_BACK : SDL_GAMEPAD_BUTTON_START))
+        return 0;
+    if (ld(&g_open)) combo = COMBO_CLOSE;
+    else {
+        combo = COMBO_OPENED;
+        set_open(1);
+    }
+    return 1;
+}
+
 static void mouse(const SDL_Event *e);
 
 int menu_sdl_event(const SDL_Event *e) {
@@ -433,6 +482,7 @@ int menu_sdl_event(const SDL_Event *e) {
         return 1;
     }
     if (e->type == SDL_EVENT_KEY_UP && e->key.scancode == SDL_SCANCODE_F1) return 1;
+    if (pad_toggle(e)) return 1;
     if (!ld(&g_open)) return 0;
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
