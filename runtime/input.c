@@ -10,7 +10,10 @@
 // TRIGGER_DOWN. Sticks get a radial dead zone (STICK_DEAD) and are rescaled beyond it to nn::hid's range; +y is up.
 //
 // The keyboard map is in docs/building.md (Input). Keys count only while the window has the focus: losing it lets go
-// of every key and gamepad button, and regaining it reads the gamepad's state again.
+// of every key, and of every gamepad button and stick too unless PLUCKOMP_BACKGROUND_INPUT=1 (the Game tab's Gamepad
+// in background row) keeps the gamepad working while another window has the focus (issue 15). Regaining the focus
+// reads the gamepad's state again. The keyboard stays the focused window's: reading it in the background would take a
+// system-wide hook.
 //
 // The input script (--input-script FILE) is for headless runs: it presses buttons on given presents, so a run with
 // --frames N is the same every time. One entry per line, '#' starts a comment:
@@ -25,6 +28,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "cfg.h"
 #include "host.h"
 #include "input.h"
 #include "platform/platform.h"
@@ -155,7 +159,20 @@ static void keys_publish(void) {
 }
 
 // ---- SDL (window thread)
+// PLUCKOMP_BACKGROUND_INPUT: 1 lets SDL deliver gamepad events while the window is in the background. SDL drops them
+// there by default; its SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS may be set at any time, so the menu's Apply calls
+// this too. The game hears the presses only while it runs out of focus, which PLUCKOMP_ASSUME_FOCUS=1 (the default)
+// gives.
+static volatile int32_t background;
+void input_apply_background(void) {
+    int on = cfg_bool("PLUCKOMP_BACKGROUND_INPUT");
+    plat_xchg32(&background, on);
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, on ? "1" : "0");
+    rt_log("input: gamepad %s while the window is in the background", on ? "read" : "ignored");
+}
+
 void input_sdl_init(void) {
+    input_apply_background();   // before the gamepad subsystem, for joystick back ends that read it once at init
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         rt_log("input: SDL gamepad init failed (%s); keyboard only", SDL_GetError());
         return;
@@ -192,8 +209,8 @@ void input_sdl_event(const SDL_Event *e) {
         if (e->type == SDL_EVENT_KEY_DOWN) __atomic_or_fetch(&pressed, key_bit(e->key.scancode), __ATOMIC_RELAXED);
         keys_publish();
         break;
-    case SDL_EVENT_WINDOW_FOCUS_LOST:   // the key-ups and button releases go elsewhere
-        input_release(0);
+    case SDL_EVENT_WINDOW_FOCUS_LOST:   // the key-ups (and without background input the button releases) go elsewhere
+        input_release(background);
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
         pad_resync();

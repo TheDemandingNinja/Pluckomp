@@ -92,7 +92,8 @@ changes). `--null-gfx` runs open no device and stay silent; their pacing is the 
 ## Input
 
 The game sees one connected Pro Controller (handheld with `PLUCKOMP_OPERATION_MODE=handheld`). Its buttons and sticks
-are the first gamepad SDL finds, the keyboard while the window has the focus, and the input script, all at once.
+are the first gamepad SDL finds (while the window has the focus, or always with `PLUCKOMP_BACKGROUND_INPUT=1`), the
+keyboard while the window has the focus, and the input script, all at once.
 
 Gamepad buttons go by position, as on a Switch controller: the right face button is A, the bottom one B, the top one
 X, the left one Y, whatever is printed on them (an Xbox pad's B is the Switch's A). The shoulders are L and R, the
@@ -135,6 +136,7 @@ RESTART TO APPLY until the value is set back to the one the game started with. T
 | --- | --- | --- | --- |
 | Console mode | `PLUCKOMP_OPERATION_MODE` | `docked`, `handheld` | next start |
 | Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1`, `0` | next focus change |
+| Gamepad in background | `PLUCKOMP_BACKGROUND_INPUT` | `0` (default), `1`: the gamepad keeps controlling the game while another window has the focus (with Run in background on); the keyboard stays the game window's | on Apply |
 | FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
 
 The Display tab:

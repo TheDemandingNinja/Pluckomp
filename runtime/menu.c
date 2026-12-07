@@ -108,6 +108,9 @@ static const Row game_rows[] = {
     {"PLUCKOMP_ASSUME_FOCUS", "RUN IN BACKGROUND", focus_choices, N(focus_choices),
      "On: the game keeps running when the window is in the background. Off pauses it, and a load paused that way "
      "may never finish. Applies at the next focus change.", 0},
+    {"PLUCKOMP_BACKGROUND_INPUT", "GAMEPAD IN BACKGROUND", overlay_choices, N(overlay_choices),
+     "On: the gamepad keeps controlling the game while another window has the focus, with Run in background on. "
+     "The keyboard works only in the game's window. Takes effect on Apply.", 0, input_apply_background},
     {"PLUCKOMP_FPS_OVERLAY", "FPS OVERLAY", overlay_choices, N(overlay_choices),
      "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Takes "
      "effect on Apply.", 0},
