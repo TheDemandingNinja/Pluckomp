@@ -33,6 +33,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_FPS_OVERLAY", "0"},       // menu.c: the frame rate in the window's top left corner
     // Rendering resolution (gfx_res.c, vk_texture.c render_scale_of)
     {"PLUCKOMP_RENDER_SCALE", "100"}, {"PLUCKOMP_DYNAMIC_RES", "0"},
+    {"PLUCKOMP_GAME_ASPECT", "16:9"},   // gfx_res.c rt_game_width: the game's own aspect ratio
     {"PLUCKOMP_UPSCALER", "fsr"}, {"PLUCKOMP_FSR_SHARPNESS", "80"},   // vk_fsr.c
     {"PLUCKOMP_DLSS_PRESET", "default"},   // vk_dlss.c
     // Vulkan device and memory (vk_device.c, vk_caps.c, vk_memory.c)

@@ -2,7 +2,8 @@
 // and Quit game; Settings is a screen of tabs (Game, Display) whose rows change settings in <profile>/settings.ini
 // through cfg_set (cfg.c). A changed value is only shown (in blue) until Apply saves every changed value and puts it in
 // effect; Back, or closing the menu, drops values not applied. Each row says whether Apply puts it in effect at once
-// or it is used at the next start.
+// or it is used at the next start. A row of the second kind whose applied value differs from the one the game started
+// with shows RESTART beside its value, and the main screen says a restart is due (restart_due).
 //
 // With `debug_menu = 1` in settings.ini (debug_warp.c, set by hand only) a third tab, Debug, holds action rows: they
 // act at once on Enter or a click, need no Apply and save nothing. Both screens then show a DEBUG mark in their top
@@ -75,7 +76,8 @@ static const Choice overlay_choices[] = {{"0", "OFF"}, {"1", "ON"}};
 static const Choice resolution_choices[] = {
     {"1280x720", "1280 X 720"}, {"1366x768", "1366 X 768"}, {"1600x900", "1600 X 900"},
     {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
-    {"3840x2160", "3840 X 2160"},
+    {"3840x2160", "3840 X 2160"}, {"2560x1080", "2560 X 1080"}, {"3440x1440", "3440 X 1440"},
+    {"5120x1440", "5120 X 1440"},
 };
 // PLUCKOMP_UPSCALER and PLUCKOMP_FSR_SHARPNESS (vk_fsr.c, vk_scene.c, vk_dlss.c), read at each frame's upscale
 static const Choice upscaler_choices[] = {
@@ -90,7 +92,11 @@ static const Choice window_mode_choices[] = {
 // PLUCKOMP_VK_PRESENT (gfx_present.c pick_present_mode): the swapchain's present mode
 static const Choice vsync_choices[] = {{"mailbox", "FAST"}, {"fifo", "ON"}, {"immediate", "OFF"}};
 // PLUCKOMP_ASPECT (gfx_present.c gfx_fit_rect), read at each present
-static const Choice aspect_choices[] = {{"fit", "16:9 FIT"}, {"stretch", "STRETCH"}};
+static const Choice aspect_choices[] = {{"fit", "FIT"}, {"stretch", "STRETCH"}};
+// PLUCKOMP_GAME_ASPECT (gfx_res.c rt_game_width), read when the game sets its resolution
+static const Choice game_aspect_choices[] = {
+    {"16:9", "16:9"}, {"21:9", "21:9"}, {"32:9", "32:9"}, {"window", "WINDOW"},
+};
 
 // The present mode is picked when the swapchain is made: the next present makes a new one.
 static void apply_vsync(void) { gfx_window_mark_dirty(); }
@@ -111,8 +117,11 @@ static const Row display_rows[] = {
     {"PLUCKOMP_WINDOW_MODE", "WINDOW MODE", window_mode_choices, N(window_mode_choices),
      "Borderless: a window over the whole monitor. Fullscreen: the monitor is the game's alone, at the window "
      "size below. F11 switches too. Takes effect on Apply.", 0, wsys_apply_display},
+    {"PLUCKOMP_GAME_ASPECT", "GAME ASPECT", game_aspect_choices, N(game_aspect_choices),
+     "The shape the game renders at. 16:9 is the console's. 21:9 and 32:9 show more to the sides, for ultrawide "
+     "monitors. Window: the window's shape. Applies at the next start.", 1},
     {"PLUCKOMP_ASPECT", "ASPECT RATIO", aspect_choices, N(aspect_choices),
-     "16:9 fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
+     "Fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
      "window. Takes effect on Apply.", 0},
     // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
     {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
@@ -190,6 +199,9 @@ enum { SCREEN_MAIN, SCREEN_SETTINGS };
 static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row;
 // The values changed and not applied: the choice's index plus one, 0 for none.
 static volatile int32_t g_pending[TAB_MAX][ROWS_MAX];
+// A row read only at the start (Row.restart): the value the game started with, kept by apply_all before it first
+// saves another; NULL while none was applied. Written once on the window thread, read by the present's paint.
+static const char *volatile g_start_value[TAB_MAX][ROWS_MAX];
 static int stick_dir, stick_x;   // window thread: the left stick's last step on each axis (-1, 0, 1), one per push
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
@@ -200,6 +212,20 @@ static void discard(void) {
     for (int t = 0; t < TAB_COUNT; t++)
         for (int r = 0; r < tabs[t].n; r++) n += __atomic_exchange_n(&g_pending[t][r], 0, __ATOMIC_RELAXED) != 0;
     if (n) rt_log("menu: %d changed setting%s not applied, dropped", n, n == 1 ? "" : "s");
+}
+
+// A restart is due for the row: it is read at the start and the value applied since differs from the one in use.
+static int restart_due(int tab, int row) {
+    const Row *r = &tabs[tab].rows[row];
+    const char *v = __atomic_load_n(&g_start_value[tab][row], __ATOMIC_ACQUIRE);
+    return r->restart && v && strcmp(v, cfg_value(r->key));
+}
+
+static int any_restart_due(void) {
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int r = 0; r < tabs[t].n; r++)
+            if (restart_due(t, r)) return 1;
+    return 0;
 }
 
 static int any_pending(void) {
@@ -318,7 +344,12 @@ static void apply_all(void) {
             if (!p) continue;
             const Row *r = &tabs[t].rows[k];
             if (cfg_from_env(r->key)) rt_log("menu: %s is set in the environment, which wins over the menu", r->key);
+            if (r->restart && !g_start_value[t][k]) {
+                char *v = strdup(cfg_value(r->key));
+                if (v) __atomic_store_n(&g_start_value[t][k], v, __ATOMIC_RELEASE);
+            }
             cfg_set(r->key, r->choices[p - 1].value);
+            if (r->restart) rt_log("menu: %s applies at the next start", r->key);
             n++;
             int seen = 0;
             for (int h = 0; h < nh; h++) seen |= hooks[h] == r->apply;
@@ -536,7 +567,7 @@ int menu_sdl_event(const SDL_Event *e) {
 #define VALUE_W 126                     // the value column: "<", the text centred, ">"
 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? SET_W : MAIN_W; }
-static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN_H; }
+static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN_H + (any_restart_due() ? 10 : 0); }
 
 static void text(const Canvas *cv, int y, const char *s, Rgb c) { ui_text_at(cv, (cv->pw - ui_text_w(s)) / 2, y, s, c); }
 
@@ -766,6 +797,7 @@ static void paint_main(const Canvas *cv) {
         text(cv, y + 3, item_text[i], C_TEXT);
     }
     text(cv, FOOT_Y, "F1 TO CLOSE", C_DIM);
+    if (any_restart_due()) text(cv, FOOT_Y + 10, "RESTART TO APPLY", C_WARN);
 }
 
 static void paint_settings(const Canvas *cv) {
@@ -798,9 +830,11 @@ static void paint_settings(const Canvas *cv) {
             }
             continue;
         }
-        int idx = shown_index(tab, i);
+        int idx = shown_index(tab, i), due = !ld(&g_pending[tab][i]) && restart_due(tab, i);
         const char *v = row_text(r, idx, buf, sizeof buf);
-        Rgb vc = unused ? C_DIM : ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) ? C_WARN : C_TITLE;
+        char vbuf[64];
+        if (due) snprintf(vbuf, sizeof vbuf, "%s (RESTART)", v), v = vbuf;
+        Rgb vc = unused ? C_DIM : ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) || due ? C_WARN : C_TITLE;
         ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, vc);
         if (i == sel && !unused) {
             ui_text_at(cv, vx + 2, y + 3, "<", idx > 0 || idx < 0 ? C_TEXT : C_DIM);
@@ -814,6 +848,10 @@ static void paint_settings(const Canvas *cv) {
             char note[160];
             snprintf(note, sizeof note, "%s is set in the environment, which wins over this menu.", r->key);
             text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, note, C_WARN);
+        } else if (!r->act && !ld(&g_pending[tab][sel]) && restart_due(tab, sel)) {
+            text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
+                      "Restart required: this value is saved and the game uses it from its next start. Quit the "
+                      "game and start it again.", C_WARN);
         } else if (!r->act && row_unused(r)) {
             text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, row_unused(r), C_WARN);
         } else {
@@ -821,8 +859,8 @@ static void paint_settings(const Canvas *cv) {
         }
     } else if (sel == t->n) {
         text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
-                  "Saves the changed values (in blue) to settings.ini in the profile folder and puts them in effect.",
-                  C_DIM);
+                  "Saves the changed values (in blue) to settings.ini in the profile folder and puts them in effect. "
+                  "Rows marked for the next start need a restart.", C_DIM);
     } else {
         text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
                   "Back to the main screen. Changed values not applied are dropped.", C_DIM);

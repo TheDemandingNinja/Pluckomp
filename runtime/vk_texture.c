@@ -371,7 +371,7 @@ static int shadow_scale(void) {
 //
 // Two scales: the window images (NVN_TEXTURE_FLAGS_DISPLAY) take rs_out, the game's resolution against the console's;
 // every other screen-sized render target takes rs_out * rs_scene, the 3D render scale on top. Screen-sized: a 2D
-// render target (COMPRESSIBLE or DISPLAY) of 16:9 shape at least 256 wide, not CPU-mirrored, not video. Bloom chains
+// render target (COMPRESSIBLE or DISPLAY) of 16:9 shape, or of the game's wider one, at least 256 wide, not CPU-mirrored, not video. Bloom chains
 // and the like below that stay at the game's size and sample the scaled images like any texture.
 //
 // A shader that stores into an image does so at the game's coordinates over a dispatch of the game's size, which no
@@ -404,8 +404,9 @@ static float render_scale_of(const nvn_texdesc *d, const TexVkFormat *f, int mir
                     NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))
         return 0;
     if (d->width < 256 || d->height < 72) return 0;
-    double r = (double)d->width / d->height;
-    if (r < 1.70 || r > 1.86) return 0;
+    // 16:9, or the wider shape the game renders at (PLUCKOMP_GAME_ASPECT, gfx_res.c rt_game_width)
+    double r = (double)d->width / d->height, g = gfx_game_shape();
+    if ((r < 1.70 || r > 1.86) && (g < 1.86f || r < g * 0.96 || r > g * 1.04)) return 0;
     if (!f->depth && !f->stencil && !(features_of(f->vk) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
     if (rs_kind_black(d)) return 1;
     float s = d->flags & NVN_TEXTURE_FLAGS_DISPLAY ? rs_out : rs_out * rs_scene;

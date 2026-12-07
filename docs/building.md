@@ -127,7 +127,9 @@ forward, a click on `<` or a right click steps back. A changed value shows in bl
 the rows, beside Back) saves every changed value, on any tab, and puts it in effect; Back or closing the menu drops
 them. The choices go to `settings.ini` in the profile (`name = value` lines, the `PLUCKOMP_` prefix optional), which is
 read at start; an environment variable of the same name wins over it, and the menu shows such a value in yellow. The
-"Applies" column says when an applied value takes effect. The Game tab:
+"Applies" column says when an applied value takes effect. A "next start" value applied while the game runs shows
+`(RESTART)` beside it in yellow, its description says to quit and start the game again, and the main screen shows
+RESTART TO APPLY until the value is set back to the one the game started with. The Game tab:
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
@@ -140,8 +142,9 @@ The Display tab:
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
 | Window mode | `PLUCKOMP_WINDOW_MODE` | `windowed` (default; a window of fixed size), `borderless` (a window over the whole monitor), `fullscreen` (exclusive, in the display mode closest to the resolution at the desktop's refresh rate); unset, `PLUCKOMP_FULLSCREEN=1` means borderless | on Apply |
-| Aspect ratio | `PLUCKOMP_ASPECT` | `fit` (default: the 16:9 picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
-| Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. The game renders its frame, menus and HUD at it: the game resolution scale is the window's height over the console's (1080 docked, 720 handheld), held to 0.5 to 4 | on Apply |
+| Game aspect | `PLUCKOMP_GAME_ASPECT` | `16:9` (default, the console's), `21:9` (2560x1080 docked, 1704x720 handheld), `32:9`, `window` (the window's shape, held to 16:9 to 32:9). The game renders at that shape with the console's height: its HUD goes to the screen's edges and the 3D view shows more to the sides with the same vertical view (see below) | next start |
+| Aspect ratio | `PLUCKOMP_ASPECT` | `fit` (default: the picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
+| Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`, and for ultrawide monitors `2560x1080`, `3440x1440`, `5120x1440`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. The game renders its frame, menus and HUD at it: the game resolution scale is the window's height over the console's (1080 docked, 720 handheld), held to 0.5 to 4 | on Apply |
 | Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D resolution goes down, to half of the game's own at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
 | Upscaler | `PLUCKOMP_UPSCALER` | `fsr` (default: AMD FidelityFX Super Resolution 1, edge-adaptive upscaling and sharpening), `fsr3` (experimental: AMD FidelityFX Super Resolution 3.1, temporal upscaling and anti-aliasing; see below), `dlss` (experimental: NVIDIA DLSS on the same inputs; an RTX GPU and `nvngx_dlss.dll` beside the executable, else FSR 1 stands in; see below), `game` (the game's own bilinear upscale). The game renders its 3D at 5/6 of the window on each side (1600x900 of 1920x1080), so it is upscaled in every 3D scene; the game's own dynamic resolution and the one above vary that a little or lower it. The menu greys FSR sharpness out with the bilinear upscaler and DLSS | on Apply (next frame) |
 | FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100. FSR 1's RCAS pass, or FSR 3.1's own | on Apply (next frame) |
@@ -152,7 +155,19 @@ The 3D is rendered at the game's own share of the window: 1600x900 of 1920x1080,
 `PLUCKOMP_RENDER_SCALE` (a percentage of that, 25 to 400) changes it for tests, only when set in the environment; the
 menu has no row for it and a value an older menu saved in `settings.ini` is ignored.
 
-The window size and the 3D render scale make the game's screen-sized render targets (2D, 16:9, at least 256 wide)
+A wider game aspect (issue 12) needs two patches of the game (`recomp/patches.py`). Unreal sets the game's resolution
+through the cvar `r.SetRes`, `1920x1080w` docked; its sink takes the width from `runtime/gfx_res.c` rt_game_width,
+which widens a 16:9 resolution to the game aspect at the same height, so the engine resizes its viewport, window
+images and screen-sized targets to it and lays out the HUD for it. Pikmin 4's cameras also hold their view to 16:9,
+which would put black bars beside the scene inside the wider frame: the engine's projection takes rt_view_aspect_bits
+and rt_view_fov_bits for a 16:9 perspective view, the game's shape and the horizontal field of view that keeps the
+vertical one (Hor+). Views of other shapes are left as the game made them. A third patch, in the engine's canvas
+layout, stretches bars the game lays 1920 wide (the console's width) and at most 200 tall at the screen's left edge,
+centre or right edge across the wider screen, as the button bar of the "Load rescue file now?" dialog
+(`runtime/gfx_res.c` rt_canvas_slot_widen). Whole 16:9 panels, as the file select's, keep their shape and stay
+centred. The present fits the wider picture into the window like any other (`PLUCKOMP_ASPECT`).
+
+The window size and the 3D render scale make the game's screen-sized render targets (2D, 16:9 or the game aspect, at least 256 wide)
 larger or smaller than the game creates them; viewports, scissors, copies and the shaders' texel coordinates follow
 (`runtime/vk_texture.c` render_scale_of, `runtime/gfx_res.c`). The window images, where the game composes its frame and
 draws its menus, HUD and text, take the window's scale; the other targets take the 3D render scale on top. A target a

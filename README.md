@@ -41,7 +41,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - The game, its menus and HUD rendered at the window's resolution
 - F1 menu with settings: window mode (windowed, borderless or exclusive fullscreen), window size,
   dynamic resolution, FSR 1 or (experimental) FSR 3.1 or DLSS upscaling of the 3D scene, frame limit up to 144 or unlimited (above 30 is experimental), VSync, aspect ratio,
-  console mode, run in background, and an FPS overlay
+  ultrawide 21:9 and 32:9 (the game rendered wider, with more to the sides), console mode, run in background, and an FPS overlay
 
 ## Planned features
 

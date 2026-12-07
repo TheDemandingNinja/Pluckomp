@@ -23,6 +23,31 @@ at it, so the 30 fps game is unchanged.
   than 0.1 * speed * 1/30.
 - main+0xd9e760, called from the Pikmin's AI (main+0x136e500 and others): puts a Pikmin's move target at most
   speed * 1/30 along the way, one frame of travel.
+
+Game aspect ratio (issue 12): Unreal sets the game's resolution through the cvar r.SetRes ("1920x1080w" docked,
+"1280x720w" handheld, set by the engine's Switch code). Its sink, main+0x5b5d010, parses the cvar, compares the
+result with GSystemResolution (ResX, ResY, WindowMode, bForceRefresh at main+0xa041980), and on a change stores it
+there and resizes the game viewport's frame (GEngine->GameViewport->ViewportFrame->ResizeFrame), which makes the
+window images and the screen-sized targets at that size. The parsed width goes through runtime/gfx_res.c
+rt_game_width, which widens a 16:9 resolution to PLUCKOMP_GAME_ASPECT, so the game renders, frames its camera and
+lays out its HUD for a wider screen. The patches here declare their functions themselves: a prototype in
+runtime/cpu.h would recompile every generated chunk.
+
+Pikmin 4's cameras constrain their view to 16:9 (FMinimalViewInfo bConstrainAspectRatio, bit 0 of +0x30, with
+AspectRatio at +0x2c and FOV at +0x18, from the engine's reflection data), so on a wider viewport the engine draws the
+scene in a 16:9 rectangle with black bars beside it. FMinimalViewInfo::CalculateProjectionMatrixGivenView,
+main+0x5283620, takes that constrained path: it fits a rectangle of AspectRatio into the view (main+0x5b58a30) and
+builds the projection from FOV and AspectRatio. Its three loads take runtime/gfx_res.c rt_view_aspect_bits and
+rt_view_fov_bits instead, which, for a 16:9 perspective view in a wider game, give the game's shape and the
+horizontal FOV that keeps the vertical one: the scene fills the screen and shows more to the sides (Hor+). Views
+of another shape, orthographic ones and a 16:9 game are unchanged.
+
+Some of the game's widgets lay a bar 1920 units wide (the console screen's width) across a full-screen canvas,
+placed at its left edge, centre or right edge, as the button bar of the "Load rescue file now?" dialog; on a wider
+screen it leaves a gap. UCanvasPanelSlot::SynchronizeProperties, main+0x4c7ab80, hands the slot's LayoutData (FAnchorData at
++0x38: Offsets, Anchors at +0x48, Alignment at +0x58) to Slate. Before its first load, runtime/gfx_res.c
+rt_canvas_slot_widen turns such a slot, in a wider game, into one stretched across its canvas. At 16:9, and in a
+canvas 1920 wide, that is the same layout.
 """
 from lifter import Insn, set_reg
 
@@ -30,6 +55,11 @@ from lifter import Insn, set_reg
 def step(scale=1):
     """C for the frame's step times scale, as float bits."""
     return f'rt_frame_step_bits({float(scale)!r}f)'
+
+
+def view_load(v, fn):
+    """C loading float bits of runtime/gfx_res.c fn(view info at x20) into S register v."""
+    return f'{{ uint32_t {fn}(uint64_t view); VSET({v}, (uint32_t){fn}(c->x[20])); }}'
 
 
 # {module: {offset: (expected word, C)}}
@@ -47,6 +77,19 @@ PATCHES = {
         0xd9ea6c: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
         # main+0xd9e760: movk w8, #0x3d08, lsl #16 after movz w8, #0x8889, the step itself
         0xd9ea80: (0x72a7a108, set_reg(0, 8, step())),
+        # main+0x5b5d010, the sink of r.SetRes: ldr w20, [sp, #0xc], the width parsed from the cvar ([sp, #8] the
+        # height)
+        0x5b5d098: (0xb9400ff4, '{ uint32_t rt_game_width(uint32_t w, uint32_t h); '
+                                + set_reg(0, 20, 'rt_game_width(LD32(c->sp + 0xc), LD32(c->sp + 8))') + ' }'),
+        # main+0x5283620 (x20 the view info): ldr s0, [x20, #0x2c], the shape of the constrained view rectangle
+        0x5283648: (0xbd402e80, view_load(0, 'rt_view_aspect_bits')),
+        # ldr s0, [x20, #0x18], the FOV of the constrained projection
+        0x5283678: (0xbd401a80, view_load(0, 'rt_view_fov_bits')),
+        # ldr s10, [x20, #0x2c], its aspect ratio
+        0x528367c: (0xbd402e8a, view_load(10, 'rt_view_aspect_bits')),
+        # main+0x4c7ab80 (x0 the slot): ldp s0, s1, [x0, #0x38], the first two offsets of its LayoutData
+        0x4c7ab94: (0x2d470400, '{ void rt_canvas_slot_widen(uint64_t slot); rt_canvas_slot_widen(c->x[0]); '
+                                'VSET(0, (uint32_t)LD32(c->x[0] + 0x38)); VSET(1, (uint32_t)LD32(c->x[0] + 0x3c)); }'),
     },
 }
 

@@ -28,6 +28,8 @@ double gfx_window_refresh_hz(void);                        // refresh rate of th
 void gfx_res_apply(void);                                  // reads the settings (menu Apply, new swapchain, device start)
 void gfx_res_frame(void);                                  // once per present: dynamic resolution
 float gfx_res_scene_scale(void);                           // the 3D render scale in use (1 = the game's)
+double gfx_game_aspect(void);                              // PLUCKOMP_GAME_ASPECT as width / height (16:9 and up)
+float gfx_game_shape(void);                                // width / height of the game's resolution (16:9 or wider)
 int gfx_window_focused(void);
 uint64_t gfx_presents_shown(void);                         // gfx_present.c: presents queued since the start
 
