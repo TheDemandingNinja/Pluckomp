@@ -5,8 +5,11 @@
 // nn::vi is adapted from TotK Recomp runtime/ov_gfx.c @ afae80c (MIT, Copyright (c) 2026 Valiantsin Dzerakh), itself
 // from MacNativeGames games/totk/runtime/frontend.m @ b75be8cf (MIT, Copyright (c) 2026 MacNativeGames contributors).
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+#include "gfx.h"
 #include "host.h"
 #include "platform/platform.h"
 
@@ -233,6 +236,55 @@ HOST_OVERRIDE("_ZN2nn3err21ReportMultimediaErrorENS_6ResultERKN5movie25Multimedi
 static void ov_shop(Cpu *c) { unserved(c, "nn::ec::ShowShopApplicationInformation"); }
 HOST_OVERRIDE("_ZN2nn2ec30ShowShopApplicationInformationENS_13ApplicationIdERKNS_7account10UserHandleE", ov_shop);
 HOST_OVERRIDE("_ZN2nn2ec30ShowShopApplicationInformationERKNS_7account10UserHandleE", ov_shop);
+
+// ---- nn::album: the photo mode's pictures go to <profile>/album as PNG files (issue 18). The lifted library opens
+// caps:su, which sm: does not serve, so a photo stopped the game. GetImageWidth and GetImageHeight stay lifted: they
+// answer 1280x720 for ImageSize 0 without a service.
+#define ALBUM_W 1280u
+#define ALBUM_H 720u
+static uint32_t album_seq;   // tells apart pictures saved in the same second (lock)
+
+// nn::Result nn::album::SaveScreenshot(const void *image, size_t size, ImageSize, AlbumReportOption): image is
+// 1280x720 RGBA8, rows top down; the album keeps no alpha, so the PNG is opaque.
+static void ov_album_save(Cpu *c) {
+    uint64_t image = arg_x(c, 0), size = arg_x(c, 1);
+    uint32_t kind = (uint32_t)arg_x(c, 2);
+    const uint64_t need = (uint64_t)ALBUM_W * ALBUM_H * 4;
+    if (kind != 0 || size < need || !plat_mem_readable(image, need)) {
+        char at[128];
+        rt_fatal("nn::album::SaveScreenshot: image size %u, %#llx bytes at %#llx (from %s)", kind,
+                 (unsigned long long)size, (unsigned long long)image, caller(c, at, sizeof at));
+    }
+    uint8_t *px = malloc(need);
+    if (!px) rt_fatal("nn::album::SaveScreenshot: out of memory");
+    memcpy(px, (const void *)(uintptr_t)image, need);
+    for (uint64_t i = 3; i < need; i += 4) px[i] = 255;
+    char dir[1024], path[1100];
+    snprintf(dir, sizeof dir, "%s/album", rt_config()->profile);
+    struct tm t;
+    plat_local_time(&t);
+    plat_mutex_lock(&lock);
+    plat_file_mkdir_p(dir);
+    uint32_t seq = album_seq++;
+    plat_mutex_unlock(&lock);
+    snprintf(path, sizeof path, "%s/%04d-%02d-%02d_%02d-%02d-%02d_%u.png", dir, t.tm_year + 1900, t.tm_mon + 1,
+             t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, seq);
+    rt_write_png(path, px, ALBUM_W, ALBUM_H);
+    free(px);
+    rt_log("album: picture saved to %s", path);
+    ret_x(c, 0);
+}
+
+// nn::Result nn::album::ShowAlbumFiles(): the Album applet does not exist here; the pictures are in the folder.
+static void ov_album_show(Cpu *c) {
+    rt_log("album: ShowAlbumFiles; the pictures are in %s/album", rt_config()->profile);
+    ret_x(c, 0);
+}
+
+HOST_OVERRIDE("_ZN2nn5album10InitializeEv", ov_void);
+HOST_OVERRIDE("_ZN2nn5album8FinalizeEv", ov_void);
+HOST_OVERRIDE("_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionE", ov_album_save);
+HOST_OVERRIDE("_ZN2nn5album14ShowAlbumFilesEv", ov_album_show);
 
 // ---- nn::socket: a host without network. Initialize succeeds, no socket can be made, and every call on a descriptor
 // fails with EBADF, as no descriptor was handed out. Errno values are Horizon's (BSD).

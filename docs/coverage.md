@@ -118,7 +118,8 @@ once the game calls them.
 | `nn::prepo`, `nn::err`, `nn::ec`, `nn::ro`, `nn::pctl`, `nn::diag`, `nn::nfp`, `nn::pl` | (`ov_system.c`, `ov_services.c`) | dropped reports, no shop, no NFC reader, no shared font | `nn::ngc::ProfanityFilter` (system data; not reached in 600 frames) |
 | `nn::audio`, `nn::codec` | none: served as `audren:u`, `audout:u`, `hwopus` | played on the host's default output (windowed runs) | none |
 | `movie::Decoder` | 21 (`ov_movie.c`) | VP9 decoders (type 3) on the host with libvpx: frames written into the game's NVN texture (mode 2) or NV12 buffers (mode 1); other types run the library's code | none |
-| `nn::swkbd`, `nn::web`, `nn::album` | none | | applets, not reached |
+| `nn::album` | 4 (`ov_services.c`) | the photo mode's pictures saved as PNG files in `<profile>/album`; `ShowAlbumFiles` returns at once | none |
+| `nn::swkbd`, `nn::web` | none | | applets, not reached |
 | NVN, `nvgr_*` | `nvnBootstrapLoader` and every proc (`nvn_procs.c`, `nvn_api_*.c`, `nvn_ext.c`) | null back end: no GPU, presents logged | none |
 
 The movie decoder needs a word. The SDK movie library in subsdk0 is Android's MediaCodec over NvMM; its VP9 decoder
