@@ -443,9 +443,71 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
     return 1;
 }
 
+// A texture -> buffer copy from an image held at a render scale: the region blitted (linear) into an image of its own
+// format at the game's size, whose texels then go to the buffer. Pikmin 4's Field Camera reads its picture back this
+// way, from a 1920x1080 RGBA8 render target, for the photo's preview and nn::album::SaveScreenshot; skipped, the
+// buffer kept its zeros and every photo came out black (issue 18). Returns 0 when the copy cannot be made so.
+static int copy_scaled_to_buffer(VkExec *ex, const p_copy_b2t *p, const Sub *s) {
+    if (s->aspect != VK_IMAGE_ASPECT_COLOR_BIT || s->img->samples > 1 || s->img->type == VK_IMAGE_TYPE_3D ||
+        s->bw != 1 || s->bh != 1)
+        return 0;
+    // The region in the game's texels, as the buffer holds it (sub_resolve's, before the scale)
+    uint32_t lw = max1(p->tex->d.width >> s->level), lh = max1(p->tex->d.height >> s->level);
+    int32_t gx = p->r.xoffset, gy = p->r.yoffset;
+    if (gx < 0 || gy < 0 || (uint32_t)gx >= lw || (uint32_t)gy >= lh) return 0;
+    uint32_t gw = p->r.width > 0 ? (uint32_t)p->r.width : lw - (uint32_t)gx;
+    uint32_t gh = p->r.height > 0 ? (uint32_t)p->r.height : lh - (uint32_t)gy;
+    Sub g = *s;
+    g.w = gw, g.h = gh;
+    uint64_t size;
+    VkBufferImageCopy c;
+    VkMemSpan m;
+    if (!buffer_side(ex, &g, p->src, &size, &c, &m)) return 1;   // warned there; a plain copy would fail the same way
+    VkCtx *vc = vk_ctx();
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                            .format = s->img->format, .extent = {gw, gh, 1}, .mipLevels = 1, .arrayLayers = s->nz,
+                            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage tmp;
+    VmaAllocation mem;
+    if (vmaCreateImage(vc->vma, &ci, &ai, &tmp, &mem, NULL) != VK_SUCCESS) return 0;
+    vk_mem_count(m.cls, VK_MUSE_GPU_WRITE, size);
+    vk_exec_pass_end(ex);
+    vk_exec_barrier(ex);
+    VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                .srcStageMask = VK_PIPELINE_STAGE_2_NONE, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                                .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = tmp,
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, s->nz}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
+    vkCmdPipelineBarrier2(ex->cb, &di);
+    VkImageSubresourceLayers tl = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, s->nz};
+    VkImageBlit bl = {.srcSubresource = sub_layers(s), .dstSubresource = tl};
+    bl.srcOffsets[0] = sub_offset(s);
+    bl.srcOffsets[1] = (VkOffset3D){s->x + (int32_t)s->w, s->y + (int32_t)s->h, 1};
+    bl.dstOffsets[1] = (VkOffset3D){(int32_t)gw, (int32_t)gh, 1};
+    vkCmdBlitImage(ex->cb, s->img->image, VK_IMAGE_LAYOUT_GENERAL, tmp, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+    VkDependencyInfo dm = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(ex->cb, &dm);
+    c.imageSubresource = tl;
+    c.imageOffset = (VkOffset3D){0, 0, 0};
+    vkCmdCopyImageToBuffer(ex->cb, tmp, VK_IMAGE_LAYOUT_GENERAL, m.buffer, 1, &c);
+    ex->recorded += 4;
+    vk_defer_image(tmp, mem);
+    vk_mem_gpu_wrote(&m, size), note_gpu_write(ex, p->src, size);
+    return 1;
+}
+
 static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     Sub s;
     if (!sub_resolve(p->tex, &p->view, p->has_view, &p->r, 1, &s)) return;
+    if (s.img->scale != 1 && !to_image && copy_scaled_to_buffer(ex, p, &s)) return;
     if (s.img->scale != 1) {   // the buffer holds the game's texel count, the image another
         warn_once(W_SCALED, "buffer copy of a texture at scale %g (format %#x, %ux%u): skipped", s.img->scale,
                   p->tex->d.format, p->tex->d.width, p->tex->d.height);
