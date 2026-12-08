@@ -11,7 +11,8 @@
 //
 // F1 opens and closes it, and on a gamepad Guide or Start and Back pressed together (pad_toggle). While it is open
 // the game gets no keyboard or gamepad input: opening it lets go of every key and button the game saw held
-// (input_release), and closing it reads the gamepad again. The game keeps running behind it.
+// (input_release), and closing it reads the gamepad again, after the gamepad button that closed it is let go
+// (drain_event). The game keeps running behind it.
 // Main screen: Up / Down (or W / S, the keypad's 8 / 2) move, Enter or Space picks, Escape or Backspace closes.
 // Settings: Up / Down move between rows, Left / Right (A / D) change the value, Enter or Space steps it forward, Q / E
 // (Page Up / Page Down) switch tabs, Escape or Backspace goes back.
@@ -238,6 +239,12 @@ static int any_pending(void) {
     return 0;
 }
 
+// The gamepad button being handled (button), -1 outside it; and the one that closed the menu, eaten until it is let go
+// (drain_event). Closing reads the gamepad again (input_release), and B pressed to back out or A on Resume would reach
+// the game newly held; the reading waits for that button's release instead, as osk.c finish does for its panel.
+// Window thread.
+static int via_button = -1, drain_button = -1;
+
 static void set_open(int on) {
     if (on == ld(&g_open)) return;
     discard();
@@ -245,8 +252,21 @@ static void set_open(int on) {
     st(&g_screen, SCREEN_MAIN);
     st(&g_open, on);
     stick_dir = stick_x = 0;
-    input_release(!on);
+    drain_button = on ? -1 : via_button;
+    if (drain_button < 0) input_release(!on);
     rt_log("menu: %s", on ? "opened" : "closed");
+}
+
+// 1 when the event was the closing button's and goes no further. Its release, or the gamepad going, ends the drain.
+static int drain_event(const SDL_Event *e) {
+    if (drain_button < 0) return 0;
+    int ours = (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+               e->gbutton.button == drain_button;
+    if ((ours && e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) || e->type == SDL_EVENT_GAMEPAD_REMOVED) {
+        drain_button = -1;
+        input_release(1);
+    }
+    return ours;
 }
 
 // ---- the values
@@ -438,6 +458,7 @@ static void key(SDL_Scancode s) {
 }
 
 static void button(int b) {
+    via_button = b;
     switch (b) {
     case SDL_GAMEPAD_BUTTON_DPAD_UP: move(-1); break;
     case SDL_GAMEPAD_BUTTON_DPAD_DOWN: move(1); break;
@@ -449,6 +470,7 @@ static void button(int b) {
     case SDL_GAMEPAD_BUTTON_SOUTH: back(); break;
     default: break;
     }
+    via_button = -1;
 }
 
 // One step per push of the stick past half way; it has to come back near the middle before the next.
@@ -516,6 +538,7 @@ int menu_sdl_event(const SDL_Event *e) {
         return 1;
     }
     if (e->type == SDL_EVENT_KEY_UP && e->key.scancode == SDL_SCANCODE_F1) return 1;
+    if (drain_event(e)) return 1;
     if (pad_toggle(e)) return 1;
     if (!ld(&g_open)) return 0;
     switch (e->type) {
