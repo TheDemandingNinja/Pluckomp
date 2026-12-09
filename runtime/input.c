@@ -5,15 +5,20 @@
 // in atomics; input_poll reads those from any thread, so the window thread never waits on the game and the reverse.
 // One gamepad is open at a time, the first SDL reports; when it goes the next one connected takes its place.
 //
-// The gamepad's face buttons go by position, as on a Switch controller: A is the east button, B south, X north, Y
-// west, whatever the pad prints on them (an Xbox pad's B is the Switch's A). ZL and ZR are the triggers, pressed past
-// TRIGGER_DOWN. Sticks get a radial dead zone (STICK_DEAD) and are rescaled beyond it to nn::hid's range; +y is up.
+// By default the gamepad's face buttons go by position, as on a Switch controller: A is the east button, B south, X
+// north, Y west, whatever the pad prints on them (an Xbox pad's B is the Switch's A). ZL and ZR are the triggers,
+// pressed past TRIGGER_DOWN. Sticks get a radial dead zone (STICK_DEAD) and are rescaled beyond it to nn::hid's range;
+// +y is up.
 //
-// The keyboard map is in docs/building.md (Input). Keys count only while the window has the focus: losing it lets go
-// of every key, and of every gamepad button and stick too unless PLUCKOMP_BACKGROUND_INPUT=1 (the Game tab's Gamepad
-// in background row) keeps the gamepad working while another window has the focus (issue 15). Regaining the focus
-// reads the gamepad's state again. The keyboard stays the focused window's: reading it in the background would take a
-// system-wide hook.
+// Which keys and gamepad inputs press which Switch button or push which stick is the bindings' (acts, below): the
+// defaults are in docs/building.md (Input), the F1 menu's Controls tab changes them in settings.ini
+// (PLUCKOMP_KEY_<NAME>, PLUCKOMP_PAD_<NAME>) and input_apply_bindings puts them in effect. The sticks themselves stay
+// the gamepad's sticks.
+//
+// Keys count only while the window has the focus: losing it lets go of every key, and of every gamepad button and
+// stick too unless PLUCKOMP_BACKGROUND_INPUT=1 (the Game tab's Gamepad in background row) keeps the gamepad working
+// while another window has the focus (issue 15). Regaining the focus reads the gamepad's state again. The keyboard
+// stays the focused window's: reading it in the background would take a system-wide hook.
 //
 // The input script (--input-script FILE) is for headless runs: it presses buttons on given presents, so a run with
 // --frames N is the same every time. One entry per line, '#' starts a comment:
@@ -21,7 +26,9 @@
 // NAMEs: A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK (the stick clicks) UP DOWN LEFT RIGHT (the d-pad), and
 // LS=x,y / RS=x,y for a stick position, x and y in -1..1 (+y up). Overlapping entries add up; a stick position from the
 // script wins over the gamepad's and the keyboard's.
+#include <ctype.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,10 +45,229 @@
 #define STICK_DIR_AT 16384      // a stick direction bit is set past half deflection on that axis
 #define KEY_DIAG 23170          // NPAD_STICK_MAX / sqrt(2): two keys of a stick keep it on the circle
 
+// ---- bindings (input.h): each action's keys and gamepad inputs
+// Actions in the menu's order. bit is the action's NpadButton bit: a button's own, or a stick direction's
+// (NPAD_STICK_L_DIRS / NPAD_STICK_R_DIRS + left, up, right, down), which the keyboard turns into a stick position.
+#define K1(a) ((a) + 1)
+#define K2(a, b) (((a) + 1) | (((b) + 1) << 10))
+typedef struct { const char *name, *label; uint8_t bit; int32_t key, pad; } Act;
+static const Act acts[] = {
+    {"A", "A", 0, K2(SDL_SCANCODE_RETURN, SDL_SCANCODE_SPACE), K1(SDL_GAMEPAD_BUTTON_EAST)},
+    {"B", "B", 1, K2(SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_ESCAPE), K1(SDL_GAMEPAD_BUTTON_SOUTH)},
+    {"X", "X", 2, K1(SDL_SCANCODE_X), K1(SDL_GAMEPAD_BUTTON_NORTH)},
+    {"Y", "Y", 3, K1(SDL_SCANCODE_Y), K1(SDL_GAMEPAD_BUTTON_WEST)},
+    {"L", "L", 6, K1(SDL_SCANCODE_Q), K1(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)},
+    {"R", "R", 7, K1(SDL_SCANCODE_E), K1(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)},
+    {"ZL", "ZL", 8, K1(SDL_SCANCODE_1), K1(BIND_PAD_LTRIGGER)},
+    {"ZR", "ZR", 9, K1(SDL_SCANCODE_3), K1(BIND_PAD_RTRIGGER)},
+    {"PLUS", "+", 10, K2(SDL_SCANCODE_EQUALS, SDL_SCANCODE_KP_PLUS), K1(SDL_GAMEPAD_BUTTON_START)},
+    {"MINUS", "-", 11, K2(SDL_SCANCODE_MINUS, SDL_SCANCODE_KP_MINUS), K1(SDL_GAMEPAD_BUTTON_BACK)},
+    {"LSTICK", "L STICK CLICK", 4, K1(SDL_SCANCODE_C), K1(SDL_GAMEPAD_BUTTON_LEFT_STICK)},
+    {"RSTICK", "R STICK CLICK", 5, K1(SDL_SCANCODE_V), K1(SDL_GAMEPAD_BUTTON_RIGHT_STICK)},
+    {"UP", "D-PAD UP", 13, K1(SDL_SCANCODE_UP), K1(SDL_GAMEPAD_BUTTON_DPAD_UP)},
+    {"DOWN", "D-PAD DOWN", 15, K1(SDL_SCANCODE_DOWN), K1(SDL_GAMEPAD_BUTTON_DPAD_DOWN)},
+    {"LEFT", "D-PAD LEFT", 12, K1(SDL_SCANCODE_LEFT), K1(SDL_GAMEPAD_BUTTON_DPAD_LEFT)},
+    {"RIGHT", "D-PAD RIGHT", 14, K1(SDL_SCANCODE_RIGHT), K1(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)},
+    {"LS_UP", "L STICK UP", 17, K1(SDL_SCANCODE_W), 0},
+    {"LS_DOWN", "L STICK DOWN", 19, K1(SDL_SCANCODE_S), 0},
+    {"LS_LEFT", "L STICK LEFT", 16, K1(SDL_SCANCODE_A), 0},
+    {"LS_RIGHT", "L STICK RIGHT", 18, K1(SDL_SCANCODE_D), 0},
+    {"RS_UP", "R STICK UP", 21, K1(SDL_SCANCODE_I), 0},
+    {"RS_DOWN", "R STICK DOWN", 23, K1(SDL_SCANCODE_K), 0},
+    {"RS_LEFT", "R STICK LEFT", 20, K1(SDL_SCANCODE_J), 0},
+    {"RS_RIGHT", "R STICK RIGHT", 22, K1(SDL_SCANCODE_L), 0},
+};
+#define ACT_N (int)(sizeof acts / sizeof *acts)
+_Static_assert(ACT_N == INPUT_ACTIONS, "input.h INPUT_ACTIONS is not the number of actions");
+#define BUTTON_BITS 0xFFFFull   // the NpadButton bits of buttons; above them the stick directions
+
+// The gamepad inputs' names in settings.ini, by SDL_GamepadButton (SDL's own strings name the face buttons by an Xbox
+// pad's labels, which the Switch's swap), then the triggers.
+static const char *const pad_names[BIND_PAD_CODES] = {
+    [SDL_GAMEPAD_BUTTON_SOUTH] = "south", [SDL_GAMEPAD_BUTTON_EAST] = "east", [SDL_GAMEPAD_BUTTON_WEST] = "west",
+    [SDL_GAMEPAD_BUTTON_NORTH] = "north", [SDL_GAMEPAD_BUTTON_BACK] = "back", [SDL_GAMEPAD_BUTTON_GUIDE] = "guide",
+    [SDL_GAMEPAD_BUTTON_START] = "start", [SDL_GAMEPAD_BUTTON_LEFT_STICK] = "leftstick",
+    [SDL_GAMEPAD_BUTTON_RIGHT_STICK] = "rightstick", [SDL_GAMEPAD_BUTTON_LEFT_SHOULDER] = "leftshoulder",
+    [SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] = "rightshoulder", [SDL_GAMEPAD_BUTTON_DPAD_UP] = "dpup",
+    [SDL_GAMEPAD_BUTTON_DPAD_DOWN] = "dpdown", [SDL_GAMEPAD_BUTTON_DPAD_LEFT] = "dpleft",
+    [SDL_GAMEPAD_BUTTON_DPAD_RIGHT] = "dpright", [SDL_GAMEPAD_BUTTON_MISC1] = "misc1",
+    [SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1] = "rightpaddle1", [SDL_GAMEPAD_BUTTON_LEFT_PADDLE1] = "leftpaddle1",
+    [SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2] = "rightpaddle2", [SDL_GAMEPAD_BUTTON_LEFT_PADDLE2] = "leftpaddle2",
+    [SDL_GAMEPAD_BUTTON_TOUCHPAD] = "touchpad", [SDL_GAMEPAD_BUTTON_MISC2] = "misc2",
+    [SDL_GAMEPAD_BUTTON_MISC3] = "misc3", [SDL_GAMEPAD_BUTTON_MISC4] = "misc4", [SDL_GAMEPAD_BUTTON_MISC5] = "misc5",
+    [SDL_GAMEPAD_BUTTON_MISC6] = "misc6", [BIND_PAD_LTRIGGER] = "lefttrigger", [BIND_PAD_RTRIGGER] = "righttrigger",
+};
+_Static_assert(SDL_GAMEPAD_BUTTON_COUNT <= BIND_PAD_LTRIGGER, "SDL has more gamepad buttons than bindings reserve");
+// As the menu shows them. The face buttons show the open gamepad's own labels when SDL knows them (face_label).
+static const char *const pad_text[BIND_PAD_CODES] = {
+    [SDL_GAMEPAD_BUTTON_SOUTH] = "FACE DOWN", [SDL_GAMEPAD_BUTTON_EAST] = "FACE RIGHT",
+    [SDL_GAMEPAD_BUTTON_WEST] = "FACE LEFT", [SDL_GAMEPAD_BUTTON_NORTH] = "FACE UP", [SDL_GAMEPAD_BUTTON_BACK] = "BACK",
+    [SDL_GAMEPAD_BUTTON_GUIDE] = "GUIDE", [SDL_GAMEPAD_BUTTON_START] = "START",
+    [SDL_GAMEPAD_BUTTON_LEFT_STICK] = "L STICK", [SDL_GAMEPAD_BUTTON_RIGHT_STICK] = "R STICK",
+    [SDL_GAMEPAD_BUTTON_LEFT_SHOULDER] = "L SHOULDER", [SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] = "R SHOULDER",
+    [SDL_GAMEPAD_BUTTON_DPAD_UP] = "D-PAD UP", [SDL_GAMEPAD_BUTTON_DPAD_DOWN] = "D-PAD DOWN",
+    [SDL_GAMEPAD_BUTTON_DPAD_LEFT] = "D-PAD LEFT", [SDL_GAMEPAD_BUTTON_DPAD_RIGHT] = "D-PAD RIGHT",
+    [SDL_GAMEPAD_BUTTON_MISC1] = "MISC", [SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1] = "R PADDLE 1",
+    [SDL_GAMEPAD_BUTTON_LEFT_PADDLE1] = "L PADDLE 1", [SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2] = "R PADDLE 2",
+    [SDL_GAMEPAD_BUTTON_LEFT_PADDLE2] = "L PADDLE 2", [SDL_GAMEPAD_BUTTON_TOUCHPAD] = "TOUCHPAD",
+    [SDL_GAMEPAD_BUTTON_MISC2] = "MISC 2", [SDL_GAMEPAD_BUTTON_MISC3] = "MISC 3", [SDL_GAMEPAD_BUTTON_MISC4] = "MISC 4",
+    [SDL_GAMEPAD_BUTTON_MISC5] = "MISC 5", [SDL_GAMEPAD_BUTTON_MISC6] = "MISC 6", [BIND_PAD_LTRIGGER] = "L TRIGGER",
+    [BIND_PAD_RTRIGGER] = "R TRIGGER",
+};
+// The open gamepad's SDL_GamepadButtonLabel of each face button (south, east, west, north), 0 (unknown) without one:
+// written by the window thread, read by the menu's paint on the present thread.
+static volatile int32_t face_label[4];
+
+// Keys whose SDL names hold a ',' (the list separator) or a '#' (settings.ini's comment) have names of our own there.
+static const struct { SDL_Scancode sc; const char *name; } key_names[] = {
+    {SDL_SCANCODE_COMMA, "Comma"}, {SDL_SCANCODE_NONUSHASH, "Hash"}, {SDL_SCANCODE_KP_COMMA, "Keypad Comma"},
+    {SDL_SCANCODE_KP_HASH, "Keypad Hash"},
+};
+
+static const char *key_name(int sc) {
+    for (size_t i = 0; i < sizeof key_names / sizeof *key_names; i++)
+        if ((int)key_names[i].sc == sc) return key_names[i].name;
+    return sc > 0 && sc < SDL_SCANCODE_COUNT ? SDL_GetScancodeName((SDL_Scancode)sc) : "";
+}
+
+static const char *code_name(int dev, int code) {
+    if (dev == BIND_KEY) return key_name(code);
+    return code >= 0 && code < BIND_PAD_CODES && pad_names[code] ? pad_names[code] : "";
+}
+
+// -1 when name is no key or gamepad input of dev
+static int code_of(int dev, const char *name) {
+    if (dev == BIND_PAD) {
+        for (int i = 0; i < BIND_PAD_CODES; i++)
+            if (pad_names[i] && !strcasecmp(pad_names[i], name)) return i;
+        return -1;
+    }
+    for (size_t i = 0; i < sizeof key_names / sizeof *key_names; i++)
+        if (!strcasecmp(key_names[i].name, name)) return key_names[i].sc;
+    SDL_Scancode sc = SDL_GetScancodeFromName(name);
+    return sc == SDL_SCANCODE_UNKNOWN ? -1 : (int)sc;
+}
+
+int input_action_count(void) { return ACT_N; }
+const char *input_action_label(int a) { return a >= 0 && a < ACT_N ? acts[a].label : ""; }
+int input_action_has_pad(int a) { return a >= 0 && a < ACT_N && acts[a].bit < 16; }
+int32_t input_bind_default(int a, int dev) {
+    return a < 0 || a >= ACT_N ? 0 : dev == BIND_KEY ? acts[a].key : acts[a].pad;
+}
+
+const char *input_bind_cfg(int a, int dev) {
+    static char names[ACT_N][2][32];   // written once, the same text every time
+    if (a < 0 || a >= ACT_N) return "";
+    if (!names[a][dev][0])
+        snprintf(names[a][dev], sizeof names[a][dev], "PLUCKOMP_%s_%s", dev == BIND_KEY ? "KEY" : "PAD", acts[a].name);
+    return names[a][dev];
+}
+
+int input_bind_code_ok(int dev, int code) {
+    if (dev == BIND_PAD)
+        return code >= 0 && code < BIND_PAD_CODES && pad_names[code] && code != SDL_GAMEPAD_BUTTON_GUIDE;
+    return code > 0 && code < SDL_SCANCODE_COUNT && code != SDL_SCANCODE_F1 && code != SDL_SCANCODE_F11 &&
+           code != SDL_SCANCODE_ESCAPE && *key_name(code);
+}
+
+// A settings.ini value: "none", or names separated by commas. 0 and *ok = 0 when it does not parse.
+static int32_t bind_parse(int dev, const char *v, int *ok) {
+    *ok = 1;
+    if (!strcasecmp(v, "none")) return 0;
+    int32_t packed = 0;
+    int n = 0;
+    for (const char *p = v; *p;) {
+        const char *e = p + strcspn(p, ",");
+        while (p < e && isspace((unsigned char)*p)) p++;
+        const char *t = e;
+        while (t > p && isspace((unsigned char)t[-1])) t--;
+        char name[48];
+        int code = -1;
+        if (t > p && t - p < (ptrdiff_t)sizeof name) {
+            snprintf(name, sizeof name, "%.*s", (int)(t - p), p);
+            code = code_of(dev, name);
+        }
+        if (code < 0 || n == BIND_MAX) {
+            *ok = 0;
+            return 0;
+        }
+        packed |= (int32_t)(code + 1) << (10 * n++);
+        p = *e ? e + 1 : e;
+    }
+    if (!n) *ok = 0;
+    return packed;
+}
+
+int32_t input_bind_get(int a, int dev) {
+    if (a < 0 || a >= ACT_N || (dev == BIND_PAD && !input_action_has_pad(a))) return 0;
+    const char *v = cfg_get(input_bind_cfg(a, dev));
+    int ok = 0;
+    int32_t packed = v ? bind_parse(dev, v, &ok) : 0;
+    return ok ? packed : input_bind_default(a, dev);
+}
+
+static void bind_ini(int dev, int32_t packed, char *buf, size_t cap) {
+    size_t len = 0;
+    buf[0] = 0;
+    for (int k = 0; k < BIND_MAX; k++) {
+        int c = bind_code(packed, k);
+        if (c >= 0 && len < cap)
+            len += (size_t)snprintf(buf + len, cap - len, "%s%s", len ? ", " : "", code_name(dev, c));
+    }
+    if (!len) snprintf(buf, cap, "none");
+}
+
+static void upper(char *s) {
+    for (; *s; s++)
+        if (*s >= 'a' && *s <= 'z') *s = (char)(*s - 'a' + 'A');
+}
+
+static const char *code_text(int dev, int code, char *buf, size_t cap) {
+    if (dev == BIND_PAD && code >= SDL_GAMEPAD_BUTTON_SOUTH && code <= SDL_GAMEPAD_BUTTON_NORTH) {
+        static const char *const labels[] = {
+            [SDL_GAMEPAD_BUTTON_LABEL_A] = "A", [SDL_GAMEPAD_BUTTON_LABEL_B] = "B", [SDL_GAMEPAD_BUTTON_LABEL_X] = "X",
+            [SDL_GAMEPAD_BUTTON_LABEL_Y] = "Y", [SDL_GAMEPAD_BUTTON_LABEL_CROSS] = "CROSS",
+            [SDL_GAMEPAD_BUTTON_LABEL_CIRCLE] = "CIRCLE", [SDL_GAMEPAD_BUTTON_LABEL_SQUARE] = "SQUARE",
+            [SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE] = "TRIANGLE",
+        };
+        int l = __atomic_load_n(&face_label[code], __ATOMIC_RELAXED);
+        if (l > 0 && l < (int)(sizeof labels / sizeof *labels) && labels[l]) return labels[l];
+    }
+    if (dev == BIND_PAD) return code < BIND_PAD_CODES && pad_text[code] ? pad_text[code] : "?";
+    snprintf(buf, cap, "%s", key_name(code));
+    upper(buf);
+    return buf;
+}
+
+void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_chars) {
+    char t[BIND_MAX][48], tmp[48];
+    int n = 0;
+    for (int k = 0; k < BIND_MAX; k++) {
+        int c = bind_code(packed, k);
+        if (c >= 0) snprintf(t[n++], sizeof t[0], "%s", code_text(dev, c, tmp, sizeof tmp));
+    }
+    if (!n) snprintf(buf, cap, "NONE");
+    else if (n == 1) snprintf(buf, cap, "%s", t[0]);
+    else {
+        snprintf(buf, cap, "%s / %s", t[0], t[1]);
+        if ((int)strlen(buf) > max_chars) snprintf(buf, cap, "%s +1", t[0]);
+    }
+    if (max_chars >= 0 && (size_t)max_chars < cap && (int)strlen(buf) > max_chars) buf[max_chars] = 0;
+}
+
+void input_bind_save(int a, int dev, int32_t packed) {
+    char v[128];
+    if (packed == input_bind_default(a, dev)) v[0] = 0;   // the line goes: the default applies again
+    else bind_ini(dev, packed, v, sizeof v);
+    cfg_set(input_bind_cfg(a, dev), v);
+}
+
 // ---- the gamepad (written on the window thread)
 static SDL_Gamepad *pad;
 static SDL_JoystickID pad_id;
-static volatile uint64_t pad_buttons;
+static volatile uint64_t pad_held;   // bit per SDL_GamepadButton held; the triggers are read from pad_axis
+// Each gamepad input's NpadButton bits (input_apply_bindings): written on the window thread, read by input_poll.
+static volatile uint64_t pad_act[BIND_PAD_CODES];
 // Buttons that went down since the last input_poll (gamepad and keyboard): a tap that begins and ends between two of
 // the game's polls (a key event pair can be milliseconds apart) still shows, for the next LATCH_POLLS polls; Pikmin 4
 // reads the controller twice a frame.
@@ -52,28 +278,8 @@ static uint64_t latch;      // latch_lock
 static int latch_left;      // latch_lock: polls the latch still shows in
 static volatile int32_t pad_axis[SDL_GAMEPAD_AXIS_COUNT];
 
-static uint64_t pad_bit(int b) {
-    switch (b) {
-    case SDL_GAMEPAD_BUTTON_EAST: return NPAD_A;
-    case SDL_GAMEPAD_BUTTON_SOUTH: return NPAD_B;
-    case SDL_GAMEPAD_BUTTON_NORTH: return NPAD_X;
-    case SDL_GAMEPAD_BUTTON_WEST: return NPAD_Y;
-    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return NPAD_STICK_L;
-    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return NPAD_STICK_R;
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return NPAD_L;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return NPAD_R;
-    case SDL_GAMEPAD_BUTTON_START: return NPAD_PLUS;
-    case SDL_GAMEPAD_BUTTON_BACK: return NPAD_MINUS;
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return NPAD_LEFT;
-    case SDL_GAMEPAD_BUTTON_DPAD_UP: return NPAD_UP;
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return NPAD_RIGHT;
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return NPAD_DOWN;
-    }
-    return 0;
-}
-
 static void pad_clear(void) {
-    __atomic_store_n(&pad_buttons, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_held, 0, __ATOMIC_RELAXED);
     for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++) __atomic_store_n(&pad_axis[i], 0, __ATOMIC_RELAXED);
 }
 
@@ -82,8 +288,8 @@ static void pad_resync(void) {
     if (!pad) return pad_clear();
     uint64_t b = 0;
     for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
-        if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) b |= pad_bit(i);
-    __atomic_store_n(&pad_buttons, b, __ATOMIC_RELAXED);
+        if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) b |= 1ull << i;
+    __atomic_store_n(&pad_held, b, __ATOMIC_RELAXED);
     for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++)
         __atomic_store_n(&pad_axis[i], SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i), __ATOMIC_RELAXED);
 }
@@ -96,6 +302,9 @@ static void pad_open(SDL_JoystickID id) {
         return;
     }
     pad_id = id;
+    for (int i = 0; i < 4; i++)
+        __atomic_store_n(&face_label[i], (int32_t)SDL_GetGamepadButtonLabel(pad, (SDL_GamepadButton)i),
+                         __ATOMIC_RELAXED);
     rt_log("input: gamepad \"%s\" is the Pro Controller", SDL_GetGamepadName(pad));
     pad_resync();
 }
@@ -106,6 +315,7 @@ static void pad_close(SDL_JoystickID id) {
     SDL_CloseGamepad(pad);
     pad = NULL;
     pad_id = 0;
+    for (int i = 0; i < 4; i++) __atomic_store_n(&face_label[i], 0, __ATOMIC_RELAXED);
     pad_clear();
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);   // the next one connected takes its place
@@ -113,49 +323,63 @@ static void pad_close(SDL_JoystickID id) {
     SDL_free(ids);
 }
 
-// ---- the keyboard (written on the window thread; map in docs/building.md)
+// The NpadButton bits of the gamepad inputs in held (a bit per code)
+static uint64_t pad_bits(uint64_t held) {
+    uint64_t b = 0;
+    for (int i = 0; held; i++, held >>= 1)
+        if (held & 1) b |= __atomic_load_n(&pad_act[i], __ATOMIC_RELAXED);
+    return b;
+}
+
+// ---- the keyboard (written on the window thread; the default map is in docs/building.md)
 static uint8_t key_down[SDL_SCANCODE_COUNT];   // window thread only
+static uint32_t key_act[SDL_SCANCODE_COUNT];   // window thread only: each key's NpadButton bits (input_apply_bindings)
 static volatile uint64_t key_buttons;
 static volatile int32_t key_stick[4];          // lx, ly, rx, ry
 
-static uint64_t key_bit(SDL_Scancode s) {
-    switch (s) {
-    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_SPACE: return NPAD_A;
-    case SDL_SCANCODE_BACKSPACE: case SDL_SCANCODE_ESCAPE: return NPAD_B;
-    case SDL_SCANCODE_X: return NPAD_X;
-    case SDL_SCANCODE_Y: return NPAD_Y;
-    case SDL_SCANCODE_Q: return NPAD_L;
-    case SDL_SCANCODE_E: return NPAD_R;
-    case SDL_SCANCODE_1: return NPAD_ZL;
-    case SDL_SCANCODE_3: return NPAD_ZR;
-    case SDL_SCANCODE_C: return NPAD_STICK_L;
-    case SDL_SCANCODE_V: return NPAD_STICK_R;
-    case SDL_SCANCODE_EQUALS: case SDL_SCANCODE_KP_PLUS: return NPAD_PLUS;
-    case SDL_SCANCODE_MINUS: case SDL_SCANCODE_KP_MINUS: return NPAD_MINUS;
-    case SDL_SCANCODE_LEFT: return NPAD_LEFT;
-    case SDL_SCANCODE_UP: return NPAD_UP;
-    case SDL_SCANCODE_RIGHT: return NPAD_RIGHT;
-    case SDL_SCANCODE_DOWN: return NPAD_DOWN;
-    default: return 0;
-    }
-}
-
-static void key_axes(SDL_Scancode left, SDL_Scancode right, SDL_Scancode down, SDL_Scancode up, int32_t *x, int32_t *y) {
-    int dx = key_down[right] - key_down[left], dy = key_down[up] - key_down[down];
+// A stick from its four direction bits (left, up, right, down from bit 0 of d)
+static void key_axes(uint32_t d, int32_t *x, int32_t *y) {
+    int dx = (int)(d >> 2 & 1) - (int)(d & 1), dy = (int)(d >> 1 & 1) - (int)(d >> 3 & 1);
     int32_t m = dx && dy ? KEY_DIAG : NPAD_STICK_MAX;
     *x = dx * m;
     *y = dy * m;
 }
 
 static void keys_publish(void) {
-    uint64_t b = 0;
+    uint32_t m = 0;
     for (int s = 0; s < SDL_SCANCODE_COUNT; s++)
-        if (key_down[s]) b |= key_bit((SDL_Scancode)s);
+        if (key_down[s]) m |= key_act[s];
     int32_t v[4];
-    key_axes(SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_S, SDL_SCANCODE_W, &v[0], &v[1]);
-    key_axes(SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_K, SDL_SCANCODE_I, &v[2], &v[3]);
-    __atomic_store_n(&key_buttons, b, __ATOMIC_RELAXED);
+    key_axes(m >> 16 & 15, &v[0], &v[1]);
+    key_axes(m >> 20 & 15, &v[2], &v[3]);
+    __atomic_store_n(&key_buttons, m & BUTTON_BITS, __ATOMIC_RELAXED);
     for (int i = 0; i < 4; i++) __atomic_store_n(&key_stick[i], v[i], __ATOMIC_RELAXED);
+}
+
+void input_apply_bindings(void) {
+    uint64_t pa[BIND_PAD_CODES] = {0};
+    memset(key_act, 0, sizeof key_act);
+    int changed = 0;
+    for (int a = 0; a < ACT_N; a++)
+        for (int dev = BIND_KEY; dev <= BIND_PAD; dev++) {
+            if (dev == BIND_PAD && !input_action_has_pad(a)) continue;
+            const char *v = cfg_get(input_bind_cfg(a, dev));
+            int ok = 0;
+            if (v) bind_parse(dev, v, &ok);
+            if (v && !ok) rt_log("input: %s=%s is not a binding (key or gamepad names separated by commas, or none); "
+                                 "the default stays", input_bind_cfg(a, dev), v);
+            int32_t packed = input_bind_get(a, dev);
+            changed += packed != input_bind_default(a, dev);
+            for (int k = 0; k < BIND_MAX; k++) {
+                int c = bind_code(packed, k);
+                if (c < 0) continue;
+                if (dev == BIND_KEY && c < SDL_SCANCODE_COUNT) key_act[c] |= 1u << acts[a].bit;
+                if (dev == BIND_PAD && c < BIND_PAD_CODES) pa[c] |= 1ull << acts[a].bit;
+            }
+        }
+    for (int i = 0; i < BIND_PAD_CODES; i++) __atomic_store_n(&pad_act[i], pa[i], __ATOMIC_RELAXED);
+    keys_publish();
+    rt_log("input: bindings in effect, %d changed from the defaults", changed);
 }
 
 // ---- SDL (window thread)
@@ -172,6 +396,7 @@ void input_apply_background(void) {
 }
 
 void input_sdl_init(void) {
+    input_apply_bindings();
     input_apply_background();   // before the gamepad subsystem, for joystick back ends that read it once at init
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         rt_log("input: SDL gamepad init failed (%s); keyboard only", SDL_GetError());
@@ -189,13 +414,13 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_REMOVED: pad_close(e->gdevice.which); break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (pad && e->gbutton.which == pad_id) {
-            uint64_t bit = pad_bit(e->gbutton.button);
+        if (pad && e->gbutton.which == pad_id && e->gbutton.button < SDL_GAMEPAD_BUTTON_COUNT) {
+            uint64_t bit = 1ull << e->gbutton.button;
             if (e->gbutton.down) {
-                __atomic_or_fetch(&pad_buttons, bit, __ATOMIC_RELAXED);
-                __atomic_or_fetch(&pressed, bit, __ATOMIC_RELAXED);
+                __atomic_or_fetch(&pad_held, bit, __ATOMIC_RELAXED);
+                __atomic_or_fetch(&pressed, pad_bits(bit), __ATOMIC_RELAXED);
             }
-            else __atomic_and_fetch(&pad_buttons, ~bit, __ATOMIC_RELAXED);
+            else __atomic_and_fetch(&pad_held, ~bit, __ATOMIC_RELAXED);
         }
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
@@ -206,7 +431,8 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_UP:
         if (e->key.repeat || e->key.scancode <= 0 || e->key.scancode >= SDL_SCANCODE_COUNT) break;
         key_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
-        if (e->type == SDL_EVENT_KEY_DOWN) __atomic_or_fetch(&pressed, key_bit(e->key.scancode), __ATOMIC_RELAXED);
+        if (e->type == SDL_EVENT_KEY_DOWN)
+            __atomic_or_fetch(&pressed, key_act[e->key.scancode] & BUTTON_BITS, __ATOMIC_RELAXED);
         keys_publish();
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:   // the key-ups (and without background input the button releases) go elsewhere
@@ -334,15 +560,18 @@ static void pad_stick(int ax, int ay, int32_t *x, int32_t *y) {
 }
 
 void input_poll(InputState *out) {
-    uint64_t b = __atomic_load_n(&pad_buttons, __ATOMIC_RELAXED) | __atomic_load_n(&key_buttons, __ATOMIC_RELAXED);
+    uint64_t held = __atomic_load_n(&pad_held, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN)
+        held |= 1ull << BIND_PAD_LTRIGGER;
+    if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN)
+        held |= 1ull << BIND_PAD_RTRIGGER;
+    uint64_t b = pad_bits(held) | __atomic_load_n(&key_buttons, __ATOMIC_RELAXED);
     plat_mutex_lock(&latch_lock);
     uint64_t p = __atomic_exchange_n(&pressed, 0, __ATOMIC_RELAXED);
     if (p) latch |= p, latch_left = LATCH_POLLS;
     b |= latch;
     if (latch_left && !--latch_left) latch = 0;
     plat_mutex_unlock(&latch_lock);
-    if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN) b |= NPAD_ZL;
-    if (__atomic_load_n(&pad_axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER], __ATOMIC_RELAXED) > TRIGGER_DOWN) b |= NPAD_ZR;
     int32_t s[2][2];
     pad_stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, &s[0][0], &s[0][1]);
     pad_stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, &s[1][0], &s[1][1]);

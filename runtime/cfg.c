@@ -57,7 +57,7 @@ static const struct { const char *name, *def; } defaults[] = {
 };
 
 // ---- settings.ini
-#define FILE_MAX 64
+#define FILE_MAX 128   // the settings and up to 40 bindings (input.c)
 static struct { char name[64]; const char *volatile value; } file_vals[FILE_MAX];   // value "" = removed
 static volatile int32_t file_n;
 static PlatMutex file_lock = PLAT_MUTEX_INIT;   // cfg_set and cfg_load; readers go without it

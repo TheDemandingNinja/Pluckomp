@@ -112,7 +112,8 @@ triggers ZL and ZR, Start and Back are + and -.
 | Left / right stick click | C / V |
 | + / - | `=` / `-` (and the keypad's + / -) |
 
-Keys go by their place on a US layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 switches between a window
+These are the defaults: the F1 menu's Controls tab (below) changes them. Keys go by their place on a US layout (SDL
+scancodes), so on AZERTY the left stick is Z Q S D. F11 switches between a window
 and fullscreen (the fullscreen kind last used, borderless at first) and saves the choice as the window mode.
 
 F1 opens and closes the menu (Resume, Settings, Quit game) over the game picture. On a gamepad Start and Back (+ and -)
@@ -152,6 +153,24 @@ The Display tab:
 | FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100. FSR 1's RCAS pass, or FSR 3.1's own | on Apply (next frame) |
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
 | VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen | on Apply (a new swapchain) |
+
+The Controls tab has a row per Switch button and stick direction with its keys and its gamepad inputs. Up / Down move
+(the list scrolls), Left / Right pick the keyboard or the gamepad column. Enter, A or a click on a cell waits for a
+key (keyboard column) or a gamepad button or trigger (gamepad column): the one pressed becomes that row's only input
+in the column, and leaves any other row that had it. Escape, an input of the other kind or a click cancels; F1, F11,
+Escape and Guide cannot be bound. Delete, the gamepad's top face button or a right click clears a cell. Reset all
+controls sets every row back to the defaults above. Like the other tabs, changes show in blue until Apply. The face
+buttons show the connected gamepad's own labels where SDL knows them (an Xbox pad's bottom button shows as A). The
+sticks themselves stay the gamepad's sticks; the menu's own controls do not change.
+
+The bindings go to `settings.ini` as `key_<name>` and `pad_<name>` (`PLUCKOMP_KEY_<NAME>`, `PLUCKOMP_PAD_<NAME>`;
+only those that differ from the default), names A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP DOWN LEFT RIGHT and,
+keys only, LS_UP LS_DOWN LS_LEFT LS_RIGHT RS_UP RS_DOWN RS_LEFT RS_RIGHT. The value is `none` or up to two inputs
+separated by commas: SDL key names (`Return`, `Left Shift`, `Keypad +`; `Comma` and `Hash` for `,` and `#`), and for
+the gamepad `south`, `east`, `west`, `north`, `back`, `start`, `leftstick`, `rightstick`, `leftshoulder`,
+`rightshoulder`, `dpup`, `dpdown`, `dpleft`, `dpright`, `lefttrigger`, `righttrigger`, `misc1`, `leftpaddle1`,
+`rightpaddle1`, `leftpaddle2`, `rightpaddle2`, `touchpad`. A value that does not parse is logged and the default
+stays. They take effect on Apply.
 
 The 3D is rendered at the game's own share of the window: 1600x900 of 1920x1080, so 3200x1800 in a 3840x2160 window.
 `PLUCKOMP_RENDER_SCALE` (a percentage of that, 25 to 400) changes it for tests, only when set in the environment; the

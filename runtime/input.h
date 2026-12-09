@@ -1,6 +1,7 @@
 // Host input for the connected controller (runtime/input.c): an SDL3 gamepad, the keyboard and an input script, merged
 // into one Switch npad state that ov_hid.c hands the game.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 union SDL_Event;
@@ -35,3 +36,33 @@ void input_apply_background(void);
 // menu.c, window thread: lets go of every key and gamepad button and stick (as losing the focus); resync 1 then reads
 // the gamepad's state again (as regaining it).
 void input_release(int resync);
+
+// ---- bindings: the keys and gamepad buttons of each Switch input (the F1 menu's Controls tab)
+// An action is one Switch button or one direction of a stick, numbered in the menu's order. Each has up to BIND_MAX
+// keys (settings.ini PLUCKOMP_KEY_<NAME>) and, for a button, up to BIND_MAX gamepad inputs (PLUCKOMP_PAD_<NAME>).
+// A binding is packed in an int32: code k + 1 in bits 10k..10k+9, 0 for no code. A key's code is its SDL scancode,
+// a gamepad input's an SDL_GamepadButton or BIND_PAD_LTRIGGER / BIND_PAD_RTRIGGER.
+enum { BIND_KEY, BIND_PAD };
+#define BIND_MAX 2
+#define BIND_PAD_LTRIGGER 32
+#define BIND_PAD_RTRIGGER 33
+#define BIND_PAD_CODES 34
+#define INPUT_ACTIONS 24   // input_action_count()
+int input_action_count(void);
+const char *input_action_label(int a);   // "A", "L STICK UP", ...
+int input_action_has_pad(int a);         // a button: gamepad inputs bind to it; the sticks' directions are the sticks'
+const char *input_bind_cfg(int a, int dev);   // the setting's name: PLUCKOMP_KEY_<NAME> or PLUCKOMP_PAD_<NAME>
+// The binding in use (settings, else the default), and the default.
+int32_t input_bind_get(int a, int dev);
+int32_t input_bind_default(int a, int dev);
+// 1 when the menu may capture code for a binding on dev: not F1, F11 or Escape (the menu's own, Escape cancels a
+// capture), not the gamepad's Guide (the menu's too). A default may still hold Escape.
+int input_bind_code_ok(int dev, int code);
+// The binding as the menu shows it ("RETURN / SPACE", "NONE"), fitting max_chars.
+void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_chars);
+// Window thread: saves the binding to settings.ini (the default removes the line). Call input_apply_bindings after.
+void input_bind_save(int a, int dev, int32_t packed);
+// Window thread: reads every binding from the settings and puts it in effect (input_sdl_init, the menu's Apply).
+void input_apply_bindings(void);
+static inline int bind_code(int32_t packed, int k) { return (int)((packed >> (10 * k)) & 1023) - 1; }
+static inline int32_t bind_pack1(int code) { return code + 1; }

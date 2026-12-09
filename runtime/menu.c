@@ -1,6 +1,7 @@
 // The F1 menu: a panel in the middle of the window, drawn over the game picture. Its main screen has Resume, Settings
-// and Quit game; Settings is a screen of tabs (Game, Display) whose rows change settings in <profile>/settings.ini
-// through cfg_set (cfg.c). A changed value is only shown (in blue) until Apply saves every changed value and puts it in
+// and Quit game; Settings is a screen of tabs (Game, Display, Controls) whose rows change settings in
+// <profile>/settings.ini through cfg_set (cfg.c). The Controls tab binds keys and gamepad buttons to the Switch's
+// buttons and stick directions (input.c bindings); its rows scroll. A changed value is only shown (in blue) until Apply saves every changed value and puts it in
 // effect; Back, or closing the menu, drops values not applied. Each row says whether Apply puts it in effect at once
 // or it is used at the next start. A row of the second kind whose applied value differs from the one the game started
 // with shows RESTART beside its value, and the main screen says a restart is due (restart_due).
@@ -65,6 +66,7 @@ typedef struct {
     int restart;              // read once: applies at the next start
     void (*apply)(void);      // window thread, after Apply saved the value: puts it in effect; NULL when read where used
     const Action *act;        // an action row: key, choices and n are unused
+    int bind;                 // a Controls row: input.c's action bind - 1, its keys and gamepad inputs; else 0
 } Row;
 
 static const Choice fps_choices[] = {
@@ -186,26 +188,51 @@ static const Row debug_rows[] = {
     {"", "MOVE UP", NULL, 0, "Enter lifts the player 3 m, out of a wall or floor they are stuck in.", 0, NULL, &up_act},
 };
 
-typedef struct { const char *name; const Row *rows; int n; } Tab;
+// ---- the Controls tab (input.c bindings): a row per Switch button and stick direction with its keys and gamepad
+// inputs side by side, the cell picked by Left / Right (g_col). Enter, A or a click on a cell waits for the next key
+// or gamepad button or trigger (capture_event), which becomes that cell's binding, moved off any other row of the
+// column that had it. Delete, the gamepad's top face button or a right click clears a cell. Changes wait for Apply.
+static const char *reset_text(char *buf, size_t cap) { (void)buf; (void)cap; return ""; }
+static void bind_reset(void);
+static const Action reset_act = {reset_text, NULL, bind_reset};
+#define B(i) {"", NULL, NULL, 0, NULL, 0, NULL, NULL, (i) + 1}
+static const Row control_rows[] = {
+    B(0), B(1), B(2), B(3), B(4), B(5), B(6), B(7), B(8), B(9), B(10), B(11),
+    B(12), B(13), B(14), B(15), B(16), B(17), B(18), B(19), B(20), B(21), B(22), B(23),
+    {"", "RESET ALL CONTROLS", NULL, 0,
+     "Enter sets every key and gamepad binding back to its default (Input in docs/building.md). Apply saves them.",
+     0, NULL, &reset_act},
+};
+#undef B
+_Static_assert(N(control_rows) == INPUT_ACTIONS + 1, "the Controls tab needs a row per input.c action");
+
+typedef struct { const char *name; const Row *rows; int n; int controls; } Tab;
 static const Tab tabs[] = {
-    {"GAME", game_rows, N(game_rows)}, {"DISPLAY", display_rows, N(display_rows)}, {"DEBUG", debug_rows, N(debug_rows)},
+    {"GAME", game_rows, N(game_rows)}, {"DISPLAY", display_rows, N(display_rows)},
+    {"CONTROLS", control_rows, N(control_rows), 1}, {"DEBUG", debug_rows, N(debug_rows)},
 };
 #define TAB_MAX N(tabs)
 #define TAB_COUNT tab_count()
 static int tab_count(void) { return TAB_MAX - !debug_menu_on(); }   // Debug, the last, only when turned on
-#define ROWS_MAX 10                     // the most rows a tab has; the panel's height is fixed for every tab
-_Static_assert(N(game_rows) <= ROWS_MAX && N(display_rows) <= ROWS_MAX && N(debug_rows) <= ROWS_MAX,
-               "a tab has more rows than ROWS_MAX");
+#define ROWS_MAX 10                     // the rows the panel shows; a tab with more scrolls (g_scroll)
+#define ROWS_ALLOC 32                   // the most rows a tab has
+_Static_assert(N(game_rows) <= ROWS_MAX && N(display_rows) <= ROWS_MAX && N(debug_rows) <= ROWS_MAX &&
+               N(control_rows) <= ROWS_ALLOC, "a tab has more rows than ROWS_MAX");
 
 // ---- state, written on the window thread
 enum { SCREEN_MAIN, SCREEN_SETTINGS };
-// g_row: a row of the tab, then the tab's row count for Apply and one more for Back.
-static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row;
+// g_row: a row of the tab, then the tab's row count for Apply and one more for Back. g_scroll: the tab's first row
+// shown. g_col: the Controls tab's column, BIND_KEY or BIND_PAD. g_capture: 1 while a Controls cell waits for its
+// new key or button.
+static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row, g_scroll, g_col, g_capture;
 // The values changed and not applied: the choice's index plus one, 0 for none.
-static volatile int32_t g_pending[TAB_MAX][ROWS_MAX];
+static volatile int32_t g_pending[TAB_MAX][ROWS_ALLOC];
+// The Controls tab's bindings changed and not applied: the packed binding (input.h) | BIND_PENDING, 0 for none.
+#define BIND_PENDING (1 << 30)
+static volatile int32_t g_bind[INPUT_ACTIONS][2];
 // A row read only at the start (Row.restart): the value the game started with, kept by apply_all before it first
 // saves another; NULL while none was applied. Written once on the window thread, read by the present's paint.
-static const char *volatile g_start_value[TAB_MAX][ROWS_MAX];
+static const char *volatile g_start_value[TAB_MAX][ROWS_ALLOC];
 static int stick_dir, stick_x;   // window thread: the left stick's last step on each axis (-1, 0, 1), one per push
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
@@ -213,8 +240,11 @@ static void st(volatile int32_t *p, int v) { __atomic_store_n(p, v, __ATOMIC_REL
 
 static void discard(void) {
     int n = 0;
+    st(&g_capture, 0);
     for (int t = 0; t < TAB_COUNT; t++)
         for (int r = 0; r < tabs[t].n; r++) n += __atomic_exchange_n(&g_pending[t][r], 0, __ATOMIC_RELAXED) != 0;
+    for (int a = 0; a < INPUT_ACTIONS; a++)
+        for (int d = 0; d < 2; d++) n += __atomic_exchange_n(&g_bind[a][d], 0, __ATOMIC_RELAXED) != 0;
     if (n) rt_log("menu: %d changed setting%s not applied, dropped", n, n == 1 ? "" : "s");
 }
 
@@ -236,7 +266,80 @@ static int any_pending(void) {
     for (int t = 0; t < TAB_COUNT; t++)
         for (int r = 0; r < tabs[t].n; r++)
             if (ld(&g_pending[t][r])) return 1;
+    for (int a = 0; a < INPUT_ACTIONS; a++)
+        if (ld(&g_bind[a][0]) || ld(&g_bind[a][1])) return 1;
     return 0;
+}
+
+// ---- the bindings the Controls tab shows: changed and not applied, else the ones in use
+static int32_t shown_bind(int a, int dev) {
+    int32_t p = ld(&g_bind[a][dev]);
+    return p ? p & ~BIND_PENDING : input_bind_get(a, dev);
+}
+
+// Shows packed as action a's binding on dev, to apply; the binding in use leaves nothing to apply.
+static void set_bind(int a, int dev, int32_t packed) {
+    st(&g_bind[a][dev], packed == input_bind_get(a, dev) ? 0 : packed | BIND_PENDING);
+}
+
+// The column a Controls row has its cursor in: the keyboard's on a stick direction, which has no gamepad column.
+static int bind_col(int a) { return input_action_has_pad(a) ? ld(&g_col) : BIND_KEY; }
+
+// code becomes action a's only input on dev and leaves every other action's binding on dev.
+static void bind_capture(int a, int dev, int code) {
+    st(&g_capture, 0);
+    for (int b = 0; b < INPUT_ACTIONS; b++) {
+        if (b == a || (dev == BIND_PAD && !input_action_has_pad(b))) continue;
+        int32_t old = shown_bind(b, dev), keep = 0;
+        int n = 0, moved = 0;
+        for (int k = 0; k < BIND_MAX; k++) {
+            int c = bind_code(old, k);
+            if (c == code) moved = 1;
+            else if (c >= 0) keep |= (int32_t)(c + 1) << (10 * n++);
+        }
+        if (moved) set_bind(b, dev, keep);
+    }
+    set_bind(a, dev, bind_pack1(code));
+    rt_log("menu: %s %s bound to code %d, to apply", input_action_label(a), dev == BIND_KEY ? "key" : "gamepad", code);
+}
+
+static void bind_reset(void) {
+    for (int a = 0; a < INPUT_ACTIONS; a++)
+        for (int d = BIND_KEY; d <= BIND_PAD; d++)
+            if (d == BIND_KEY || input_action_has_pad(a)) set_bind(a, d, input_bind_default(a, d));
+}
+
+// The Controls row under the cursor: its action, -1 elsewhere.
+static int cur_action(void) {
+    if (ld(&g_screen) != SCREEN_SETTINGS) return -1;
+    const Tab *t = &tabs[ld(&g_tab)];
+    int r = ld(&g_row);
+    return r < t->n && t->rows[r].bind ? t->rows[r].bind - 1 : -1;
+}
+
+static void bind_clear(void) {
+    int a = cur_action();
+    if (a >= 0) set_bind(a, bind_col(a), 0);
+}
+
+// ---- scrolling: the rows a tab shows and where
+static int rows_vis(int tab) { return tabs[tab].controls ? ROWS_MAX - 1 : ROWS_MAX; }   // Controls: a header row
+static int rows_top(int tab) { return tabs[tab].controls ? 1 : 0; }   // in rows, under the header
+
+// Selects row r of the current tab and scrolls it into view.
+static void set_row(int r) {
+    int tab = ld(&g_tab), vis = rows_vis(tab), sc = ld(&g_scroll), n = tabs[tab].n;
+    st(&g_row, r);
+    if (r >= n) r = n - 1;   // Apply and Back: the last rows stay in view
+    if (r < sc) sc = r;
+    if (r >= sc + vis) sc = r - vis + 1;
+    if (sc > n - vis) sc = n - vis;
+    st(&g_scroll, sc < 0 ? 0 : sc);
+}
+
+static void scroll_by(int d) {
+    int tab = ld(&g_tab), sc = ld(&g_scroll) + d, max = tabs[tab].n - rows_vis(tab);
+    st(&g_scroll, sc > max ? (max < 0 ? 0 : max) : sc < 0 ? 0 : sc);
 }
 
 // The gamepad button being handled (button), -1 outside it; and the one that closed the menu, eaten until it is let go
@@ -359,7 +462,7 @@ static void step(int tab, int row, int d, int wrap) {
 
 // Saves every changed value, then runs each distinct apply hook once (the window mode and the resolution share one).
 static void apply_all(void) {
-    void (*hooks[TAB_MAX * ROWS_MAX])(void);
+    void (*hooks[TAB_MAX * ROWS_ALLOC])(void);
     int nh = 0, n = 0;
     for (int t = 0; t < TAB_COUNT; t++)
         for (int k = 0; k < tabs[t].n; k++) {
@@ -378,8 +481,20 @@ static void apply_all(void) {
             for (int h = 0; h < nh; h++) seen |= hooks[h] == r->apply;
             if (r->apply && !seen) hooks[nh++] = r->apply;
         }
+    int nb = 0;
+    for (int a = 0; a < INPUT_ACTIONS; a++)
+        for (int d = BIND_KEY; d <= BIND_PAD; d++) {
+            int32_t p = __atomic_exchange_n(&g_bind[a][d], 0, __ATOMIC_RELAXED);
+            if (!p) continue;
+            if (cfg_from_env(input_bind_cfg(a, d)))
+                rt_log("menu: %s is set in the environment, which wins over the menu", input_bind_cfg(a, d));
+            input_bind_save(a, d, p & ~BIND_PENDING);
+            nb++;
+        }
+    n += nb;
     if (n) rt_log("menu: applied %d setting%s", n, n == 1 ? "" : "s");
     for (int h = 0; h < nh; h++) hooks[h]();
+    if (nb) input_apply_bindings();
 }
 
 // ---- moving
@@ -388,14 +503,16 @@ static void move(int d) {
         st(&g_sel, (ld(&g_sel) + d + ITEM_COUNT) % ITEM_COUNT);
     } else {
         int n = tabs[ld(&g_tab)].n + 2;   // the rows, Apply and Back
-        st(&g_row, (ld(&g_row) + d + n) % n);
+        set_row((ld(&g_row) + d + n) % n);
     }
 }
 
 static void switch_tab(int d) {
     if (ld(&g_screen) != SCREEN_SETTINGS) return;
     st(&g_tab, (ld(&g_tab) + d + TAB_COUNT) % TAB_COUNT);
-    st(&g_row, 0);
+    st(&g_scroll, 0);
+    st(&g_col, BIND_KEY);
+    set_row(0);
 }
 
 static void back(void) {
@@ -411,9 +528,12 @@ static void back(void) {
 // Left / right on the settings screen: d -1 or 1. On Apply and Back, which sit side by side, it moves between them.
 static void change(int d, int wrap) {
     if (ld(&g_screen) != SCREEN_SETTINGS) return;
-    int tab = ld(&g_tab), r = ld(&g_row), n = tabs[tab].n;
+    int tab = ld(&g_tab), r = ld(&g_row), n = tabs[tab].n, b = cur_action();
     const Action *a = r < n ? tabs[tab].rows[r].act : NULL;
-    if (a) {
+    if (b >= 0) {
+        if (wrap) st(&g_capture, 1);   // on the cell bind_col gives
+        else if (input_action_has_pad(b)) st(&g_col, d < 0 ? BIND_KEY : BIND_PAD);
+    } else if (a) {
         if (wrap) a->pick();
         else if (a->step) a->step(d);
     } else if (r < n) {
@@ -434,7 +554,8 @@ static void pick(void) {
     case ITEM_RESUME: set_open(0); break;
     case ITEM_SETTINGS:
         st(&g_screen, SCREEN_SETTINGS);
-        st(&g_row, 0);
+        st(&g_scroll, 0);
+        set_row(0);
         break;
     case ITEM_QUIT:
         rt_log("menu: quit game");
@@ -453,6 +574,7 @@ static void key(SDL_Scancode s) {
     case SDL_SCANCODE_E: case SDL_SCANCODE_PAGEDOWN: switch_tab(1); break;
     case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: pick(); break;
     case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: back(); break;
+    case SDL_SCANCODE_DELETE: bind_clear(); break;
     default: break;
     }
 }
@@ -468,6 +590,7 @@ static void button(int b) {
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: switch_tab(1); break;
     case SDL_GAMEPAD_BUTTON_EAST: pick(); break;
     case SDL_GAMEPAD_BUTTON_SOUTH: back(); break;
+    case SDL_GAMEPAD_BUTTON_NORTH: bind_clear(); break;
     default: break;
     }
     via_button = -1;
@@ -532,6 +655,45 @@ static int pad_toggle(const SDL_Event *e) {
 
 static void mouse(const SDL_Event *e);
 
+// While a Controls cell waits for its input (g_capture): the next key, for a keyboard cell, or gamepad button or
+// trigger pressed past half way, for a gamepad cell, becomes its binding. Escape, an input of the other kind or a
+// mouse click cancels; F11 still switches fullscreen. Inputs the menu keeps (input_bind_code_ok) are ignored.
+static int capture_event(const SDL_Event *e) {
+    int a = cur_action(), dev = a >= 0 ? bind_col(a) : BIND_KEY;
+    if (a < 0) {
+        st(&g_capture, 0);
+        return 0;
+    }
+    switch (e->type) {
+    case SDL_EVENT_KEY_DOWN:
+        if (e->key.scancode == SDL_SCANCODE_F11) return 0;
+        if (e->key.repeat) return 1;
+        if (dev != BIND_KEY || e->key.scancode == SDL_SCANCODE_ESCAPE) st(&g_capture, 0);
+        else if (input_bind_code_ok(BIND_KEY, e->key.scancode)) bind_capture(a, BIND_KEY, e->key.scancode);
+        return 1;
+    case SDL_EVENT_KEY_UP: return e->key.scancode != SDL_SCANCODE_F11;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (dev != BIND_PAD) st(&g_capture, 0);
+        else if (input_bind_code_ok(BIND_PAD, e->gbutton.button)) bind_capture(a, BIND_PAD, e->gbutton.button);
+        return 1;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (dev == BIND_PAD && e->gaxis.value > 16384) {
+            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) bind_capture(a, BIND_PAD, BIND_PAD_LTRIGGER);
+            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) bind_capture(a, BIND_PAD, BIND_PAD_RTRIGGER);
+        }
+        return 1;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+    case SDL_EVENT_MOUSE_WHEEL:
+        return 1;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        st(&g_capture, 0);
+        return 1;
+    }
+    return 0;
+}
+
 int menu_sdl_event(const SDL_Event *e) {
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1) {
         if (!e->key.repeat) set_open(!ld(&g_open));
@@ -541,6 +703,7 @@ int menu_sdl_event(const SDL_Event *e) {
     if (drain_event(e)) return 1;
     if (pad_toggle(e)) return 1;
     if (!ld(&g_open)) return 0;
+    if (ld(&g_capture)) return capture_event(e);
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F11) return 0;   // fullscreen stays with the window
@@ -578,7 +741,7 @@ int menu_sdl_event(const SDL_Event *e) {
 #define SET_W 270
 #define TABS_Y 22
 #define TAB_H 12
-#define TAB_W 60
+#define TAB_W 52
 #define ROWS_Y (TABS_Y + TAB_H + 6)
 #define ROW_H 14
 #define DESC_Y (ROWS_Y + ROWS_MAX * ROW_H + 4)
@@ -591,6 +754,10 @@ int menu_sdl_event(const SDL_Event *e) {
 #define SET_H (BACK_Y + ITEM_H + 6)
 #define MARGIN 8
 #define VALUE_W 126                     // the value column: "<", the text centred, ">"
+#define KEY_X 94                        // the Controls tab's keyboard and gamepad columns
+#define KEY_W 84
+#define PAD_X (KEY_X + KEY_W + 2)
+#define PAD_W (SET_W - MARGIN - PAD_X)
 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? SET_W : MAIN_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN_H + (any_restart_due() ? 10 : 0); }
@@ -624,12 +791,13 @@ static int panel_scale(int screen, int sw, int sh) {
 
 // ---- the mouse
 typedef enum { HIT_NONE, HIT_ITEM, HIT_TAB, HIT_ROW, HIT_APPLY, HIT_BACK } HitKind;
-typedef struct { HitKind kind; int index, minus, plus; } Hit;   // minus / plus: on a row's "<" / ">"
+// minus / plus: on a row's "<" / ">"; col: on a Controls row, the column (BIND_KEY, BIND_PAD), else -1
+typedef struct { HitKind kind; int index, minus, plus, col; } Hit;
 
 // What is under the mouse at window position (x, y) in window units. The panel sits in the middle of the window's
 // pixels as gfx_present.c draw_menu places it (the swapchain follows the window's size in pixels).
 static Hit hit_at(SDL_Window *win, float x, float y) {
-    Hit h = {HIT_NONE, -1, 0, 0};
+    Hit h = {HIT_NONE, -1, 0, 0, -1};
     int pw = 0, ph = 0, screen = ld(&g_screen);
     if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return h;
     int s = panel_scale(screen, pw, ph);
@@ -642,25 +810,31 @@ static Hit hit_at(SDL_Window *win, float x, float y) {
     if (screen == SCREEN_MAIN) {
         for (int i = 0; i < ITEM_COUNT; i++) {
             float top = ITEMS_Y + i * ITEM_H;
-            if (v >= top && v < top + ITEM_H - 2) return (Hit){HIT_ITEM, i, 0, 0};
+            if (v >= top && v < top + ITEM_H - 2) return (Hit){HIT_ITEM, i, 0, 0, -1};
         }
         return h;
     }
     if (v >= TABS_Y && v < TABS_Y + TAB_H) {
         int i = (int)((u - MARGIN) / (TAB_W + 2));
-        if (i >= 0 && i < TAB_COUNT && u - MARGIN - i * (TAB_W + 2) < TAB_W) return (Hit){HIT_TAB, i, 0, 0};
+        if (i >= 0 && i < TAB_COUNT && u - MARGIN - i * (TAB_W + 2) < TAB_W) return (Hit){HIT_TAB, i, 0, 0, -1};
         return h;
     }
-    const Tab *t = &tabs[ld(&g_tab)];
-    for (int i = 0; i < t->n; i++) {
-        float top = ROWS_Y + i * ROW_H;
-        if (v >= top && v < top + ROW_H - 2)
-            return (Hit){HIT_ROW, i, u >= W - MARGIN - VALUE_W && u < W - MARGIN - VALUE_W + 12,
-                         u >= W - MARGIN - 12 && u < W - MARGIN};
+    int tab = ld(&g_tab), sc = ld(&g_scroll);
+    const Tab *t = &tabs[tab];
+    for (int i = sc; i < t->n && i < sc + rows_vis(tab); i++) {
+        float top = ROWS_Y + (i - sc + rows_top(tab)) * ROW_H;
+        if (v < top || v >= top + ROW_H - 2) continue;
+        if (t->rows[i].bind) {
+            int a = t->rows[i].bind - 1;
+            int col = u >= PAD_X ? (input_action_has_pad(a) ? BIND_PAD : -1) : u >= KEY_X ? BIND_KEY : -1;
+            return (Hit){HIT_ROW, i, 0, 0, col};
+        }
+        return (Hit){HIT_ROW, i, u >= W - MARGIN - VALUE_W && u < W - MARGIN - VALUE_W + 12,
+                     u >= W - MARGIN - 12 && u < W - MARGIN, -1};
     }
     if (v >= BACK_Y && v < BACK_Y + ITEM_H - 2) {
-        if (u >= APPLY_X && u < APPLY_X + BACK_W) return (Hit){HIT_APPLY, 0, 0, 0};
-        if (u >= BACK_X && u < BACK_X + BACK_W) return (Hit){HIT_BACK, 0, 0, 0};
+        if (u >= APPLY_X && u < APPLY_X + BACK_W) return (Hit){HIT_APPLY, 0, 0, 0, -1};
+        if (u >= BACK_X && u < BACK_X + BACK_W) return (Hit){HIT_BACK, 0, 0, 0, -1};
     }
     return h;
 }
@@ -682,11 +856,22 @@ static void mouse(const SDL_Event *e) {
     case HIT_TAB:
         if (click && !right && h.index != ld(&g_tab)) {
             st(&g_tab, h.index);
-            st(&g_row, 0);
+            st(&g_scroll, 0);
+            st(&g_col, BIND_KEY);
+            set_row(0);
         }
         break;
     case HIT_ROW:
         st(&g_row, h.index);
+        if (tabs[ld(&g_tab)].rows[h.index].bind) {   // a Controls row: a click binds the cell, a right click clears it
+            if (h.col >= 0) st(&g_col, h.col);
+            if (click && h.col >= 0) {
+                if (right) bind_clear();
+                else st(&g_capture, 1);
+            }
+            if (wheel && e->wheel.y != 0) scroll_by(e->wheel.y > 0 ? -1 : 1);
+            break;
+        }
         // a click on "<" or ">" steps without wrapping round (on an action row it does not pick)
         if (click) change(right || h.minus ? -1 : 1, !right && !h.minus && !h.plus);
         if (wheel && e->wheel.y != 0) change(e->wheel.y > 0 ? 1 : -1, 0);
@@ -732,6 +917,7 @@ void menu_test_frame(uint64_t n) {
         st(&g_sel, ITEM_SETTINGS);
         st(&g_tab, page ? (int)page - 1 : 0);
         st(&g_row, 0);
+        st(&g_scroll, 0);
         st(&g_open, 1);
     } else if (k % 10 == 9) {
         const char *dir = cfg_get("PLUCKOMP_MENU_TEST_DIR");
@@ -826,6 +1012,49 @@ static void paint_main(const Canvas *cv) {
     if (any_restart_due()) text(cv, FOOT_Y + 10, "RESTART TO APPLY", C_WARN);
 }
 
+// A Controls row at y: the action, its keys, its gamepad inputs (a stick direction: the stick, dimmed). The cell
+// with the cursor is underlined on the selected row.
+static void paint_bind(const Canvas *cv, int a, int y, int selected) {
+    ui_text_at(cv, MARGIN + 4, y + 3, input_action_label(a), C_TEXT);
+    int col = bind_col(a), capture = selected && ld(&g_capture);
+    for (int d = BIND_KEY; d <= BIND_PAD; d++) {
+        int x = d == BIND_KEY ? KEY_X : PAD_X, w = d == BIND_KEY ? KEY_W : PAD_W;
+        char buf[64];
+        const char *v = buf;
+        Rgb c = C_TITLE;
+        if (d == BIND_PAD && !input_action_has_pad(a)) {
+            v = input_action_label(a)[0] == 'L' ? "L STICK" : "R STICK";
+            c = C_DIM;
+        } else if (capture && d == col) {
+            v = d == BIND_KEY ? "PRESS A KEY" : "PRESS BUTTON";
+            c = C_WARN;
+        } else {
+            int32_t p = shown_bind(a, d);
+            input_bind_text(d, p, buf, sizeof buf, (w + 1) / ADV);   // n characters take n * ADV - 1 units
+            c = ld(&g_bind[a][d]) ? C_PEND : cfg_from_env(input_bind_cfg(a, d)) ? C_WARN : p ? C_TITLE : C_DIM;
+        }
+        ui_text_at(cv, x + (w - ui_text_w(v)) / 2, y + 3, v, c);
+        if (selected && d == col) ui_fill(cv, x + 2, y + 11, w - 4, 1, C_BORDER);
+    }
+}
+
+// The description of the Controls row of action a
+static const char *bind_desc(int a, char *buf, size_t cap) {
+    const char *label = input_action_label(a);
+    int dev = bind_col(a);
+    if (ld(&g_capture)) {
+        snprintf(buf, cap, dev == BIND_KEY ? "Press the key for %s. Escape cancels."
+                                           : "Press the gamepad button or trigger for %s. Escape cancels.", label);
+    } else if (cfg_from_env(input_bind_cfg(a, dev))) {
+        snprintf(buf, cap, "%s is set in the environment, which wins over this menu.", input_bind_cfg(a, dev));
+    } else {
+        snprintf(buf, cap, "Left / Right pick a column. Enter or A, then press the new key or button. Delete or the "
+                           "top face button clears.%s",
+                 input_action_has_pad(a) ? "" : " The gamepad's stick always works.");
+    }
+    return buf;
+}
+
 static void paint_settings(const Canvas *cv) {
     int tab = ld(&g_tab), sel = ld(&g_row);
     const Tab *t = &tabs[tab];
@@ -839,11 +1068,24 @@ static void paint_settings(const Canvas *cv) {
     }
     if (TAB_COUNT > 1) ui_text_at(cv, SET_W - MARGIN - ui_text_w("Q / E"), TABS_Y + 3, "Q / E", C_DIM);
     ui_fill(cv, MARGIN, TABS_Y + TAB_H + 2, SET_W - 2 * MARGIN, 1, C_DIM);
-    int vx = SET_W - MARGIN - VALUE_W;
-    for (int i = 0; i < t->n; i++) {
+    int vx = SET_W - MARGIN - VALUE_W, sc = ld(&g_scroll), vis = rows_vis(tab);
+    if (t->controls) {
+        ui_text_at(cv, KEY_X + (KEY_W - ui_text_w("KEYBOARD")) / 2, ROWS_Y + 3, "KEYBOARD", C_DIM);
+        ui_text_at(cv, PAD_X + (PAD_W - ui_text_w("GAMEPAD")) / 2, ROWS_Y + 3, "GAMEPAD", C_DIM);
+    }
+    if (t->n > vis) {   // the scroll bar, in the right margin
+        int top = ROWS_Y + rows_top(tab) * ROW_H, h = vis * ROW_H - 2;
+        ui_fill(cv, SET_W - MARGIN + 2, top, 2, h, C_TAB);
+        ui_fill(cv, SET_W - MARGIN + 2, top + h * sc / t->n, 2, h * vis / t->n, C_DIM);
+    }
+    for (int i = sc; i < t->n && i < sc + vis; i++) {
         const Row *r = &t->rows[i];
-        int y = ROWS_Y + i * ROW_H;
+        int y = ROWS_Y + (i - sc + rows_top(tab)) * ROW_H;
         if (i == sel) ui_fill(cv, MARGIN, y, SET_W - 2 * MARGIN, ROW_H - 2, C_SEL);
+        if (r->bind) {
+            paint_bind(cv, r->bind - 1, y, i == sel);
+            continue;
+        }
         int unused = !r->act && row_unused(r) != NULL;
         ui_text_at(cv, MARGIN + 4, y + 3, r->label, unused ? C_DIM : C_TEXT);
         char buf[48];
@@ -868,7 +1110,12 @@ static void paint_settings(const Canvas *cv) {
         }
     }
     ui_fill(cv, MARGIN, DESC_Y - 3, SET_W - 2 * MARGIN, 1, C_DIM);
-    if (sel < t->n) {
+    if (sel < t->n && t->rows[sel].bind) {
+        char d[320];
+        int a = t->rows[sel].bind - 1;
+        text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, bind_desc(a, d, sizeof d),
+                  ld(&g_capture) || cfg_from_env(input_bind_cfg(a, bind_col(a))) ? C_WARN : C_DIM);
+    } else if (sel < t->n) {
         const Row *r = &t->rows[sel];
         if (!r->act && cfg_from_env(r->key)) {
             char note[160];
