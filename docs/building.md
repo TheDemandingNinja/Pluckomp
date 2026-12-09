@@ -112,15 +112,18 @@ triggers ZL and ZR, Start and Back are + and -.
 | Left / right stick click | C / V |
 | + / - | `=` / `-` (and the keypad's + / -) |
 
-These are the defaults: the F1 menu's Controls tab (below) changes them. Keys go by their place on a US layout (SDL
+These are the defaults: the F1 menu's Map controls page (below) changes them. Keys go by their place on a US layout (SDL
 scancodes), so on AZERTY the left stick is Z Q S D. F11 switches between a window
 and fullscreen (the fullscreen kind last used, borderless at first) and saves the choice as the window mode.
 
 F1 opens and closes the menu (Resume, Settings, Quit game) over the game picture. On a gamepad Start and Back (+ and -)
 pressed together do the same, and so does the Guide button where the system leaves it to the game (Steam Deck keeps it).
 The game sees the first of Start and Back before the second comes. While the menu is open the game gets no input and
-keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or A picks, Escape,
-Backspace or B goes back or closes it. The mouse works too: hovering an option selects it, a left click picks it. Quit
+keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or the gamepad's confirm
+button picks, Escape, Backspace or its back button goes back or closes it. The confirm button is the right face button
+and the back button the bottom one, as on a Switch; the Controls tab's Button style (`PLUCKOMP_MENU_BUTTONS`:
+`nintendo`, the default, `playstation`, `xbox`) swaps them for the menu, on Apply. The game's own buttons stay as
+bound. The mouse works too: hovering an option selects it, a left click picks it. Quit
 game ends the game as closing the window does.
 
 Settings is a screen of tabs (Q / E, Page Up / Page Down or L / R switch them; a click on a tab opens it). On a row,
@@ -154,12 +157,14 @@ The Display tab:
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
 | VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen | on Apply (a new swapchain) |
 
-The Controls tab has a row per Switch button and stick direction with its keys and its gamepad inputs. Up / Down move
-(the list scrolls), Left / Right pick the keyboard or the gamepad column. Enter, A or a click on a cell waits for a
+The Controls tab has Button style (above) and Map controls, whose Enter or click opens a page of its own (Back returns
+to the Controls tab, keeping its changes until Apply or leaving Settings). That page has a row per Switch button and
+stick direction with its keys and its gamepad inputs. Up / Down move
+(the list scrolls), Left / Right pick the keyboard or the gamepad column. Enter, the confirm button or a click on a cell waits for a
 key (keyboard column) or a gamepad button or trigger (gamepad column): the one pressed becomes that row's only input
 in the column, and leaves any other row that had it. Escape, an input of the other kind or a click cancels; F1, F11,
 Escape and Guide cannot be bound. Delete, the gamepad's top face button or a right click clears a cell. Reset all
-controls sets every row back to the defaults above. Like the other tabs, changes show in blue until Apply. The face
+controls sets every row back to the defaults above. Like the tabs, changes show in blue until Apply. The face
 buttons show the connected gamepad's own labels where SDL knows them (an Xbox pad's bottom button shows as A). The
 sticks themselves stay the gamepad's sticks; the menu's own controls do not change.
 

@@ -1,8 +1,9 @@
 // The F1 menu: a panel in the middle of the window, drawn over the game picture. Its main screen has Resume, Settings
 // and Quit game; Settings is a screen of tabs (Game, Display, Controls) whose rows change settings in
-// <profile>/settings.ini through cfg_set (cfg.c). The Controls tab binds keys and gamepad buttons to the Switch's
-// buttons and stick directions (input.c bindings); its rows scroll. A changed value is only shown (in blue) until Apply saves every changed value and puts it in
-// effect; Back, or closing the menu, drops values not applied. Each row says whether Apply puts it in effect at once
+// <profile>/settings.ini through cfg_set (cfg.c). The Controls tab holds the menu's button style and Map controls,
+// which opens a screen of its own (the Map controls page, TAB_MAP) binding keys and gamepad buttons to the Switch's
+// buttons and stick directions (input.c bindings); its rows scroll. A changed value is only shown (in blue) until Apply
+// saves every changed value and puts it in effect; Back, or closing the menu, drops values not applied. Each row says whether Apply puts it in effect at once
 // or it is used at the next start. A row of the second kind whose applied value differs from the one the game started
 // with shows RESTART beside its value, and the main screen says a restart is due (restart_due).
 //
@@ -17,8 +18,10 @@
 // Main screen: Up / Down (or W / S, the keypad's 8 / 2) move, Enter or Space picks, Escape or Backspace closes.
 // Settings: Up / Down move between rows, Left / Right (A / D) change the value, Enter or Space steps it forward, Q / E
 // (Page Up / Page Down) switch tabs, Escape or Backspace goes back.
-// Gamepad: the d-pad or the left stick moves and changes, A (the east button, as input.c maps it) picks or steps,
-// B (south) goes back or closes, L / R switch tabs.
+// Gamepad: the d-pad or the left stick moves and changes, the confirm button picks or steps, the back button goes
+// back or closes, L / R switch tabs. Which face buttons those are is the Controls tab's Button style
+// (PLUCKOMP_MENU_BUTTONS, menu_confirm): Nintendo, the default, confirms with the right one and backs with the bottom
+// one; PlayStation and Xbox the other way round. The game's own buttons are input.c's and do not change with it.
 // Mouse: hovering an item selects it; a left click picks it, or on a row steps its value (on "<" back, elsewhere
 // forward); a right click on a row steps back; a click on a tab opens it.
 //
@@ -99,6 +102,10 @@ static const Choice aspect_choices[] = {{"fit", "FIT"}, {"stretch", "STRETCH"}};
 // PLUCKOMP_GAME_ASPECT (gfx_res.c rt_game_width), read when the game sets its resolution
 static const Choice game_aspect_choices[] = {
     {"16:9", "16:9"}, {"21:9", "21:9"}, {"32:9", "32:9"}, {"window", "WINDOW"},
+};
+// PLUCKOMP_MENU_BUTTONS (menu_confirm): the face buttons this menu confirms and goes back with, read at each press
+static const Choice button_style_choices[] = {
+    {"nintendo", "NINTENDO"}, {"playstation", "PLAYSTATION"}, {"xbox", "XBOX"},
 };
 
 // The present mode is picked when the swapchain is made: the next present makes a new one.
@@ -188,15 +195,17 @@ static const Row debug_rows[] = {
     {"", "MOVE UP", NULL, 0, "Enter lifts the player 3 m, out of a wall or floor they are stuck in.", 0, NULL, &up_act},
 };
 
-// ---- the Controls tab (input.c bindings): a row per Switch button and stick direction with its keys and gamepad
-// inputs side by side, the cell picked by Left / Right (g_col). Enter, A or a click on a cell waits for the next key
+// ---- the Map controls page (input.c bindings), opened from the Controls tab: a row per Switch button and stick
+// direction with its keys and gamepad inputs side by side, the cell picked by Left / Right (g_col). Enter, A or a click on a cell waits for the next key
 // or gamepad button or trigger (capture_event), which becomes that cell's binding, moved off any other row of the
 // column that had it. Delete, the gamepad's top face button or a right click clears a cell. Changes wait for Apply.
 static const char *reset_text(char *buf, size_t cap) { (void)buf; (void)cap; return ""; }
+static const char *open_text(char *buf, size_t cap) { (void)buf; (void)cap; return "OPEN"; }
 static void bind_reset(void);
-static const Action reset_act = {reset_text, NULL, bind_reset};
+static void map_open(void);
+static const Action reset_act = {reset_text, NULL, bind_reset}, map_act = {open_text, NULL, map_open};
 #define B(i) {"", NULL, NULL, 0, NULL, 0, NULL, NULL, (i) + 1}
-static const Row control_rows[] = {
+static const Row map_rows[] = {
     B(0), B(1), B(2), B(3), B(4), B(5), B(6), B(7), B(8), B(9), B(10), B(11),
     B(12), B(13), B(14), B(15), B(16), B(17), B(18), B(19), B(20), B(21), B(22), B(23),
     {"", "RESET ALL CONTROLS", NULL, 0,
@@ -204,30 +213,45 @@ static const Row control_rows[] = {
      0, NULL, &reset_act},
 };
 #undef B
-_Static_assert(N(control_rows) == INPUT_ACTIONS + 1, "the Controls tab needs a row per input.c action");
+_Static_assert(N(map_rows) == INPUT_ACTIONS + 1, "the Map controls page needs a row per input.c action");
 
+#define MAP_ROW 1   // the Controls tab's Map controls row, which Back on the page returns to
+static const Row control_rows[] = {
+    {"PLUCKOMP_MENU_BUTTONS", "BUTTON STYLE", button_style_choices, N(button_style_choices),
+     "Nintendo: right confirms, bottom goes back. PlayStation, Xbox: bottom confirms, right goes back. This menu "
+     "only. Takes effect on Apply.", 0},
+    {"", "MAP CONTROLS", NULL, 0,
+     "Enter opens the list of the Switch's buttons and stick directions, to bind keys and gamepad buttons to them.",
+     0, NULL, &map_act},
+};
+
+// The pages of the settings screen. The tab bar shows the first TAB_COUNT; Debug only when turned on, and Map
+// controls, the last, never: it is opened from the Controls tab's row and has the screen to itself.
 typedef struct { const char *name; const Row *rows; int n; int controls; } Tab;
 static const Tab tabs[] = {
     {"GAME", game_rows, N(game_rows)}, {"DISPLAY", display_rows, N(display_rows)},
-    {"CONTROLS", control_rows, N(control_rows), 1}, {"DEBUG", debug_rows, N(debug_rows)},
+    {"CONTROLS", control_rows, N(control_rows)}, {"DEBUG", debug_rows, N(debug_rows)},
+    {"MAP CONTROLS", map_rows, N(map_rows), 1},
 };
 #define TAB_MAX N(tabs)
+#define TAB_CONTROLS 2
+#define TAB_MAP (TAB_MAX - 1)
 #define TAB_COUNT tab_count()
-static int tab_count(void) { return TAB_MAX - !debug_menu_on(); }   // Debug, the last, only when turned on
+static int tab_count(void) { return TAB_MAX - 1 - !debug_menu_on(); }   // Debug, the last of the bar, when turned on
 #define ROWS_MAX 10                     // the rows the panel shows; a tab with more scrolls (g_scroll)
 #define ROWS_ALLOC 32                   // the most rows a tab has
 _Static_assert(N(game_rows) <= ROWS_MAX && N(display_rows) <= ROWS_MAX && N(debug_rows) <= ROWS_MAX &&
-               N(control_rows) <= ROWS_ALLOC, "a tab has more rows than ROWS_MAX");
+               N(control_rows) <= ROWS_MAX && N(map_rows) <= ROWS_ALLOC, "a tab has more rows than ROWS_MAX");
 
 // ---- state, written on the window thread
 enum { SCREEN_MAIN, SCREEN_SETTINGS };
 // g_row: a row of the tab, then the tab's row count for Apply and one more for Back. g_scroll: the tab's first row
-// shown. g_col: the Controls tab's column, BIND_KEY or BIND_PAD. g_capture: 1 while a Controls cell waits for its
-// new key or button.
+// shown; g_tab TAB_MAP is the Map controls page. g_col: that page's column, BIND_KEY or BIND_PAD. g_capture: 1 while
+// a cell of it waits for its new key or button.
 static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row, g_scroll, g_col, g_capture;
 // The values changed and not applied: the choice's index plus one, 0 for none.
 static volatile int32_t g_pending[TAB_MAX][ROWS_ALLOC];
-// The Controls tab's bindings changed and not applied: the packed binding (input.h) | BIND_PENDING, 0 for none.
+// The Map controls page's bindings changed and not applied: the packed binding (input.h) | BIND_PENDING, 0 for none.
 #define BIND_PENDING (1 << 30)
 static volatile int32_t g_bind[INPUT_ACTIONS][2];
 // A row read only at the start (Row.restart): the value the game started with, kept by apply_all before it first
@@ -271,7 +295,7 @@ static int any_pending(void) {
     return 0;
 }
 
-// ---- the bindings the Controls tab shows: changed and not applied, else the ones in use
+// ---- the bindings the Map controls page shows: changed and not applied, else the ones in use
 static int32_t shown_bind(int a, int dev) {
     int32_t p = ld(&g_bind[a][dev]);
     return p ? p & ~BIND_PENDING : input_bind_get(a, dev);
@@ -282,7 +306,7 @@ static void set_bind(int a, int dev, int32_t packed) {
     st(&g_bind[a][dev], packed == input_bind_get(a, dev) ? 0 : packed | BIND_PENDING);
 }
 
-// The column a Controls row has its cursor in: the keyboard's on a stick direction, which has no gamepad column.
+// The column a Map controls row has its cursor in: the keyboard's on a stick direction, which has no gamepad column.
 static int bind_col(int a) { return input_action_has_pad(a) ? ld(&g_col) : BIND_KEY; }
 
 // code becomes action a's only input on dev and leaves every other action's binding on dev.
@@ -309,7 +333,7 @@ static void bind_reset(void) {
             if (d == BIND_KEY || input_action_has_pad(a)) set_bind(a, d, input_bind_default(a, d));
 }
 
-// The Controls row under the cursor: its action, -1 elsewhere.
+// The Map controls row under the cursor: its action, -1 elsewhere.
 static int cur_action(void) {
     if (ld(&g_screen) != SCREEN_SETTINGS) return -1;
     const Tab *t = &tabs[ld(&g_tab)];
@@ -323,7 +347,7 @@ static void bind_clear(void) {
 }
 
 // ---- scrolling: the rows a tab shows and where
-static int rows_vis(int tab) { return tabs[tab].controls ? ROWS_MAX - 1 : ROWS_MAX; }   // Controls: a header row
+static int rows_vis(int tab) { return tabs[tab].controls ? ROWS_MAX - 1 : ROWS_MAX; }   // Map controls: a header row
 static int rows_top(int tab) { return tabs[tab].controls ? 1 : 0; }   // in rows, under the header
 
 // Selects row r of the current tab and scrolls it into view.
@@ -497,6 +521,14 @@ static void apply_all(void) {
     if (nb) input_apply_bindings();
 }
 
+// ---- the button style
+// 1 when the menu's confirm button is the bottom one (PlayStation, Xbox), 0 for the right one (Nintendo, the default).
+// The value applied, read at each press.
+static int menu_confirm_south(void) { return strcmp(cfg_value("PLUCKOMP_MENU_BUTTONS"), "nintendo") != 0 &&
+                                             *cfg_value("PLUCKOMP_MENU_BUTTONS"); }
+static int menu_confirm(void) { return menu_confirm_south() ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST; }
+static int menu_cancel(void) { return menu_confirm_south() ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH; }
+
 // ---- moving
 static void move(int d) {
     if (ld(&g_screen) == SCREEN_MAIN) {
@@ -508,15 +540,27 @@ static void move(int d) {
 }
 
 static void switch_tab(int d) {
-    if (ld(&g_screen) != SCREEN_SETTINGS) return;
+    if (ld(&g_screen) != SCREEN_SETTINGS || ld(&g_tab) == TAB_MAP) return;
     st(&g_tab, (ld(&g_tab) + d + TAB_COUNT) % TAB_COUNT);
     st(&g_scroll, 0);
     st(&g_col, BIND_KEY);
     set_row(0);
 }
 
+// The Controls tab's Map controls row: the page of bindings, at its first row. Changes on either wait for Apply.
+static void map_open(void) {
+    st(&g_tab, TAB_MAP);
+    st(&g_scroll, 0);
+    st(&g_col, BIND_KEY);
+    set_row(0);
+}
+
 static void back(void) {
-    if (ld(&g_screen) == SCREEN_SETTINGS) {
+    if (ld(&g_screen) == SCREEN_SETTINGS && ld(&g_tab) == TAB_MAP) {   // back to the Controls tab, changes kept
+        st(&g_tab, TAB_CONTROLS);
+        st(&g_scroll, 0);
+        set_row(MAP_ROW);
+    } else if (ld(&g_screen) == SCREEN_SETTINGS) {
         discard();
         st(&g_screen, SCREEN_MAIN);
         st(&g_sel, ITEM_SETTINGS);
@@ -588,10 +632,11 @@ static void button(int b) {
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: change(1, 0); break;
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: switch_tab(-1); break;
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: switch_tab(1); break;
-    case SDL_GAMEPAD_BUTTON_EAST: pick(); break;
-    case SDL_GAMEPAD_BUTTON_SOUTH: back(); break;
     case SDL_GAMEPAD_BUTTON_NORTH: bind_clear(); break;
-    default: break;
+    default:
+        if (b == menu_confirm()) pick();
+        else if (b == menu_cancel()) back();
+        break;
     }
     via_button = -1;
 }
@@ -815,6 +860,7 @@ static Hit hit_at(SDL_Window *win, float x, float y) {
         return h;
     }
     if (v >= TABS_Y && v < TABS_Y + TAB_H) {
+        if (ld(&g_tab) == TAB_MAP) return h;   // the page has no tab bar
         int i = (int)((u - MARGIN) / (TAB_W + 2));
         if (i >= 0 && i < TAB_COUNT && u - MARGIN - i * (TAB_W + 2) < TAB_W) return (Hit){HIT_TAB, i, 0, 0, -1};
         return h;
@@ -854,7 +900,7 @@ static void mouse(const SDL_Event *e) {
         if (click && !right) pick();
         break;
     case HIT_TAB:
-        if (click && !right && h.index != ld(&g_tab)) {
+        if (click && !right && h.index != ld(&g_tab) && ld(&g_tab) != TAB_MAP) {
             st(&g_tab, h.index);
             st(&g_scroll, 0);
             st(&g_col, BIND_KEY);
@@ -863,7 +909,7 @@ static void mouse(const SDL_Event *e) {
         break;
     case HIT_ROW:
         st(&g_row, h.index);
-        if (tabs[ld(&g_tab)].rows[h.index].bind) {   // a Controls row: a click binds the cell, a right click clears it
+        if (tabs[ld(&g_tab)].rows[h.index].bind) {   // a Map controls row: a click binds the cell, a right click clears it
             if (h.col >= 0) st(&g_col, h.col);
             if (click && h.col >= 0) {
                 if (right) bind_clear();
@@ -890,7 +936,7 @@ static void mouse(const SDL_Event *e) {
 
 // ---- test hook
 // PLUCKOMP_MENU_TEST=<present>: at that present the menu opens on its main screen, 10 presents later on the Settings
-// screen at its first tab, and each tab after that 10 presents apart; the last present of each page saves the window
+// screen at its first tab, and each tab after that, then the Map controls page, 10 presents apart; the last present of each page saves the window
 // image as menu-test-main.png, menu-test-<tab>.png in PLUCKOMP_MENU_TEST_DIR (default: the working directory). 30
 // presents after the last page the menu closes. The game's input is left alone (no input_release), so a run with an input script keeps its clock.
 void menu_test_frame(uint64_t n) {
@@ -902,10 +948,11 @@ void menu_test_frame(uint64_t n) {
     }
     if (!at || n < at) return;
     uint64_t k = n - at, page = k / 10;
-    if (page > (uint64_t)TAB_COUNT) {
+    int pages = TAB_COUNT + 1;   // the tabs and Map controls
+    if (page > (uint64_t)pages) {
         // The host's presents can trail the game's by a few at a high frame rate: the last shot is only taken at
         // the host present that follows the request, so the menu stays open a while longer.
-        if (k == (TAB_COUNT + 4) * 10ull) {
+        if (k == (pages + 4) * 10ull) {
             st(&g_open, 0);
             at = 0;
             rt_log("menu: test hook: closed");
@@ -915,7 +962,7 @@ void menu_test_frame(uint64_t n) {
     if (k % 10 == 0) {
         st(&g_screen, page ? SCREEN_SETTINGS : SCREEN_MAIN);
         st(&g_sel, ITEM_SETTINGS);
-        st(&g_tab, page ? (int)page - 1 : 0);
+        st(&g_tab, !page ? 0 : (int)page == pages ? TAB_MAP : (int)page - 1);
         st(&g_row, 0);
         st(&g_scroll, 0);
         st(&g_open, 1);
@@ -923,8 +970,8 @@ void menu_test_frame(uint64_t n) {
         const char *dir = cfg_get("PLUCKOMP_MENU_TEST_DIR");
         char path[1024], name[32];
         if (page) {
-            snprintf(name, sizeof name, "%s", tabs[page - 1].name);
-            for (char *p = name; *p; p++) *p = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p);
+            snprintf(name, sizeof name, "%s", tabs[(int)page == pages ? TAB_MAP : page - 1].name);
+            for (char *p = name; *p; p++) *p = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p == ' ' ? '-' : *p);
         } else {
             snprintf(name, sizeof name, "main");
         }
@@ -1012,7 +1059,7 @@ static void paint_main(const Canvas *cv) {
     if (any_restart_due()) text(cv, FOOT_Y + 10, "RESTART TO APPLY", C_WARN);
 }
 
-// A Controls row at y: the action, its keys, its gamepad inputs (a stick direction: the stick, dimmed). The cell
+// A Map controls row at y: the action, its keys, its gamepad inputs (a stick direction: the stick, dimmed). The cell
 // with the cursor is underlined on the selected row.
 static void paint_bind(const Canvas *cv, int a, int y, int selected) {
     ui_text_at(cv, MARGIN + 4, y + 3, input_action_label(a), C_TEXT);
@@ -1038,7 +1085,7 @@ static void paint_bind(const Canvas *cv, int a, int y, int selected) {
     }
 }
 
-// The description of the Controls row of action a
+// The description of the Map controls row of action a
 static const char *bind_desc(int a, char *buf, size_t cap) {
     const char *label = input_action_label(a);
     int dev = bind_col(a);
@@ -1048,8 +1095,8 @@ static const char *bind_desc(int a, char *buf, size_t cap) {
     } else if (cfg_from_env(input_bind_cfg(a, dev))) {
         snprintf(buf, cap, "%s is set in the environment, which wins over this menu.", input_bind_cfg(a, dev));
     } else {
-        snprintf(buf, cap, "Left / Right pick a column. Enter or A, then press the new key or button. Delete or the "
-                           "top face button clears.%s",
+        snprintf(buf, cap, "Left / Right pick a column. Enter or the confirm button, then press the new key or "
+                           "button. Delete or the top face button clears.%s",
                  input_action_has_pad(a) ? "" : " The gamepad's stick always works.");
     }
     return buf;
@@ -1058,15 +1105,16 @@ static const char *bind_desc(int a, char *buf, size_t cap) {
 static void paint_settings(const Canvas *cv) {
     int tab = ld(&g_tab), sel = ld(&g_row);
     const Tab *t = &tabs[tab];
-    text(cv, TITLE_Y, "SETTINGS", C_TITLE);
+    text(cv, TITLE_Y, tab == TAB_MAP ? "MAP CONTROLS" : "SETTINGS", C_TITLE);
     debug_mark(cv, SET_W);
-    for (int i = 0; i < TAB_COUNT; i++) {
+    for (int i = 0; i < TAB_COUNT && tab != TAB_MAP; i++) {
         int x = MARGIN + i * (TAB_W + 2);
         ui_fill(cv, x, TABS_Y, TAB_W, TAB_H, i == tab ? C_SEL : C_TAB);
         if (i == tab) ui_fill(cv, x, TABS_Y + TAB_H - 1, TAB_W, 1, C_BORDER);
         ui_text_at(cv, x + (TAB_W - ui_text_w(tabs[i].name)) / 2, TABS_Y + 3, tabs[i].name, i == tab ? C_TEXT : C_DIM);
     }
-    if (TAB_COUNT > 1) ui_text_at(cv, SET_W - MARGIN - ui_text_w("Q / E"), TABS_Y + 3, "Q / E", C_DIM);
+    if (tab == TAB_MAP) ui_text_at(cv, MARGIN, TABS_Y + 3, "CONTROLS >", C_DIM);
+    else if (TAB_COUNT > 1) ui_text_at(cv, SET_W - MARGIN - ui_text_w("Q / E"), TABS_Y + 3, "Q / E", C_DIM);
     ui_fill(cv, MARGIN, TABS_Y + TAB_H + 2, SET_W - 2 * MARGIN, 1, C_DIM);
     int vx = SET_W - MARGIN - VALUE_W, sc = ld(&g_scroll), vis = rows_vis(tab);
     if (t->controls) {
@@ -1091,7 +1139,8 @@ static void paint_settings(const Canvas *cv) {
         char buf[48];
         if (r->act) {
             const char *v = r->act->text(buf, sizeof buf);
-            ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, C_TITLE);
+            // Map controls' OPEN is a hint, not a value: dimmed
+            ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, r->act == &map_act ? C_DIM : C_TITLE);
             if (i == sel && r->act->step) {
                 ui_text_at(cv, vx + 2, y + 3, "<", C_TEXT);
                 ui_text_at(cv, vx + VALUE_W - 7, y + 3, ">", C_TEXT);
@@ -1136,7 +1185,8 @@ static void paint_settings(const Canvas *cv) {
                   "Rows marked for the next start need a restart.", C_DIM);
     } else {
         text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
-                  "Back to the main screen. Changed values not applied are dropped.", C_DIM);
+                  tab == TAB_MAP ? "Back to the Controls tab. Changed bindings stay until Apply, or until Settings is left."
+                                 : "Back to the main screen. Changed values not applied are dropped.", C_DIM);
     }
     int pending = any_pending();
     if (sel == t->n) ui_fill(cv, APPLY_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);

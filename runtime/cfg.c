@@ -32,6 +32,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_ASPECT", "fit"},
     {"PLUCKOMP_FPS_LIMIT", "30"},        // frame_rate.c: 30 is the game's own fixed 30 fps
     {"PLUCKOMP_FPS_OVERLAY", "0"},       // menu.c: the frame rate in the window's top left corner
+    {"PLUCKOMP_MENU_BUTTONS", "nintendo"},   // menu.c menu_confirm: the F1 menu's confirm and back buttons
     // Rendering resolution (gfx_res.c, vk_texture.c render_scale_of)
     {"PLUCKOMP_RENDER_SCALE", "100"}, {"PLUCKOMP_DYNAMIC_RES", "0"},
     {"PLUCKOMP_GAME_ASPECT", "16:9"},   // gfx_res.c rt_game_width: the game's own aspect ratio
