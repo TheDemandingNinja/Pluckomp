@@ -35,7 +35,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Vulkan renderer for the game's NVN graphics, with a shader cache kept across runs and updates
 - Game audio (Wwise and UE4's mixer) and movies played on the host
 - NSP and XCI input (cartridge or eShop dumps), with the v2.0.0 update applied
-- Gamepad (face buttons by position, as on a Switch controller) and keyboard
+- Gamepad (face buttons by position, as on a Switch controller) with rumble, and keyboard
 - Saves kept across runs and updates
 - Launcher that builds the game from your files, starts it and updates it from GitHub Releases
 - The game, its menus and HUD rendered at the window's resolution
@@ -46,7 +46,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Planned features
 
 - Linux builds
-- Mouse controls, input remapping, rumble and gyro
+- Mouse controls and gyro
 - More settings in the F1 menu
 - Mods in the formats emulator mods use (RomFS replacements, ExeFS patches)
 

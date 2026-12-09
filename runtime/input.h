@@ -33,6 +33,12 @@ void input_sdl_event(const union SDL_Event *e);
 // Window thread: reads PLUCKOMP_BACKGROUND_INPUT and has SDL deliver gamepad events in the background or not (at
 // input_sdl_init, and the F1 menu's Apply).
 void input_apply_background(void);
+// ---- rumble: the game's vibration (ov_hid.c) on the open gamepad's motors
+// Any thread: the controller's vibration now, as the amplitudes (0..1) of its low (160 Hz) and high (320 Hz) bands.
+// They drive the gamepad's low and high frequency motors, scaled by PLUCKOMP_RUMBLE.
+void input_rumble(float low, float high);
+// Window thread: reads PLUCKOMP_RUMBLE, the strength in percent, 0 for none (input_sdl_init, the menu's Apply).
+void input_apply_rumble(void);
 // menu.c, window thread: lets go of every key and gamepad button and stick (as losing the focus); resync 1 then reads
 // the gamepad's state again (as regaining it).
 void input_release(int resync);

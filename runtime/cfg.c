@@ -25,6 +25,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_OPERATION_MODE", "docked"},   // ov_system.c: nn::oe::GetOperationMode
     {"PLUCKOMP_ASSUME_FOCUS", "1"},      // ov_system.c: report focus while the window has none
     {"PLUCKOMP_BACKGROUND_INPUT", "0"},  // input.c: 1 reads the gamepad while the window has no focus
+    {"PLUCKOMP_RUMBLE", "100"},          // input.c input_apply_rumble: the gamepad's rumble strength in percent
     {"PLUCKOMP_AUDIO", "1"},             // audio_sdl.c: 0 plays no sound in a windowed run (no device opened)
     // Window and present (gfx_present.c, gfx_window_sdl.c)
     // PLUCKOMP_WINDOW_MODE has no default here: unset, gfx_cfg_window_mode falls back to the older PLUCKOMP_FULLSCREEN.

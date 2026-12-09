@@ -111,7 +111,7 @@ once the game calls them.
 | `nn::time` | 16 (`ov_system.c`) | host clock and zone | none |
 | `nn::account` | 11 (`ov_system.c`, `ov_services.c`) | one local user; no network service account | none |
 | `nn::aoc` | 4 (`ov_system.c`, `ov_services.c`) | no add-on content | none |
-| `nn::hid` | 30 (`ov_hid.c`) | one connected Pro Controller (player 1) driven by the host's gamepad, keyboard and input script (`input.c`); the game reads it through `GetNpadState` (full key, id No1) twice a frame. No nn::hid keyboard, mouse or touch input; `ShowControllerSupport` returns at once | `VibrationTarget` |
+| `nn::hid` | 31 (`ov_hid.c`) | one connected Pro Controller (player 1) driven by the host's gamepad, keyboard and input script (`input.c`); the game reads it through `GetNpadState` (full key, id No1) twice a frame. Its two vibration devices are the gamepad's rumble (`SendVibrationValue`, and `detail::SendVibrationValues`, which `VibrationNode::Update` sends the `VibrationTarget` values with). No nn::hid keyboard, mouse or touch input; `ShowControllerSupport` returns at once | none |
 | `nn::socket` | 25 (`ov_services.c`) | no network: `Socket` fails with ENETDOWN | none |
 | `nn::nifm`, `nn::bcat`, `nn::ldn` | 14 (`ov_services.c`) | no network: a submitted request stays on hold for 100 ms, then resolves unavailable; no delivery cache, no local wireless | `nn::nsd::ResolveEx`, `nn::ssl` |
 | `nn::vi`, `nv` | 8 (`ov_services.c`) | display and layer identities, 60 Hz vsync event, graphics allocators recorded | none |

@@ -99,6 +99,12 @@ Gamepad buttons go by position, as on a Switch controller: the right face button
 X, the left one Y, whatever is printed on them (an Xbox pad's B is the Switch's A). The shoulders are L and R, the
 triggers ZL and ZR, Start and Back are + and -.
 
+The controller's two vibration motors are the gamepad's rumble: the game's low band (160 Hz) drives the gamepad's low
+frequency motor and its high band (320 Hz) the high frequency one, the stronger of the left and right motors in each.
+`PLUCKOMP_RUMBLE` (the Controls tab's Rumble row) scales it in percent: `0` (Off), `50` (Low), `100` (Normal, the
+default), `150` (Strong); by hand 0 to 200. The gamepad stays still while another window has the focus, unless
+Gamepad in background is on. A gamepad SDL cannot rumble is logged once (`input: gamepad ... cannot rumble`).
+
 | Switch | Keys |
 |---|---|
 | Left stick | W A S D |
@@ -122,7 +128,7 @@ The game sees the first of Start and Back before the second comes. While the men
 keeps running behind it. Up / Down (or W / S, the d-pad, the left stick) move, Enter, Space or the gamepad's confirm
 button picks, Escape, Backspace or its back button goes back or closes it. The confirm button is the right face button
 and the back button the bottom one, as on a Switch; the Controls tab's Button style (`PLUCKOMP_MENU_BUTTONS`:
-`nintendo`, the default, `playstation`, `xbox`) swaps them for the menu, on Apply. The game's own buttons stay as
+`nintendo`, the default, or `playstation` for PlayStation / Xbox; the older `xbox` does the same) swaps them for the menu, on Apply. The game's own buttons stay as
 bound. The mouse works too: hovering an option selects it, a left click picks it. Quit
 game ends the game as closing the window does.
 
@@ -158,7 +164,7 @@ The Display tab:
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
 | VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen | on Apply (a new swapchain) |
 
-The Controls tab has Button style (above) and Map controls, whose Enter or click opens a page of its own (Back returns
+The Controls tab has Button style (above), Rumble (`PLUCKOMP_RUMBLE`, see Input; on Apply) and Map controls, whose Enter or click opens a page of its own (Back returns
 to the Controls tab, keeping its changes until Apply or leaving Settings). That page has a row per Switch button and
 stick direction with its keys and its gamepad inputs. Up / Down move
 (the list scrolls), Left / Right pick the keyboard or the gamepad column. Enter, the confirm button or a click on a cell waits for a

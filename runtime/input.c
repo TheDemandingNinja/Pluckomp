@@ -20,6 +20,9 @@
 // while another window has the focus (issue 15). Regaining the focus reads the gamepad's state again. The keyboard
 // stays the focused window's: reading it in the background would take a system-wide hook.
 //
+// Rumble: the game's vibration (input_rumble, below) runs the open gamepad's motors, scaled by PLUCKOMP_RUMBLE (the
+// Controls tab's Rumble row).
+//
 // The input script (--input-script FILE) is for headless runs: it presses buttons on given presents, so a run with
 // --frames N is the same every time. One entry per line, '#' starts a comment:
 //   FIRST[-LAST] NAME...    hold NAMEs from present FIRST through LAST (FIRST alone: that one present)
@@ -279,7 +282,9 @@ void input_bind_save(int a, int dev, int32_t packed) {
 }
 
 // ---- the gamepad (written on the window thread)
-static SDL_Gamepad *pad;
+static SDL_Gamepad *pad;   // set and cleared under rumble_lock too, which input_rumble reads it under
+static PlatMutex rumble_lock = PLAT_MUTEX_INIT;
+static void rumble_reset(void);
 static SDL_JoystickID pad_id;
 static volatile uint64_t pad_held;   // bit per SDL_GamepadButton held; the triggers are read from pad_axis
 // Each gamepad input's NpadButton bits (input_apply_bindings): written on the window thread, read by input_poll.
@@ -312,11 +317,15 @@ static void pad_resync(void) {
 
 static void pad_open(SDL_JoystickID id) {
     if (pad) return;
-    pad = SDL_OpenGamepad(id);
-    if (!pad) {
+    SDL_Gamepad *g = SDL_OpenGamepad(id);
+    if (!g) {
         rt_log("input: cannot open gamepad %u (%s)", (unsigned)id, SDL_GetError());
         return;
     }
+    plat_mutex_lock(&rumble_lock);
+    pad = g;
+    rumble_reset();
+    plat_mutex_unlock(&rumble_lock);
     pad_id = id;
     for (int i = 0; i < 4; i++)
         __atomic_store_n(&face_label[i], (int32_t)SDL_GetGamepadButtonLabel(pad, (SDL_GamepadButton)i),
@@ -329,8 +338,11 @@ static void pad_open(SDL_JoystickID id) {
 static void pad_close(SDL_JoystickID id) {
     if (!pad || id != pad_id) return;
     rt_log("input: gamepad \"%s\" disconnected", SDL_GetGamepadName(pad));
+    plat_mutex_lock(&rumble_lock);
     SDL_CloseGamepad(pad);
     pad = NULL;
+    rumble_reset();
+    plat_mutex_unlock(&rumble_lock);
     pad_id = 0;
     for (int i = 0; i < 4; i++) __atomic_store_n(&face_label[i], 0, __ATOMIC_RELAXED);
     __atomic_store_n(&pad_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
@@ -347,6 +359,82 @@ static uint64_t pad_bits(uint64_t held) {
     for (int i = 0; held; i++, held >>= 1)
         if (held & 1) b |= __atomic_load_n(&pad_act[i], __ATOMIC_RELAXED);
     return b;
+}
+
+// ---- rumble
+// input_rumble comes from ov_hid.c on the SDK's vibration thread, about every 5 ms; SDL_RumbleGamepad may be called
+// from any thread, and rumble_lock keeps the gamepad open meanwhile. Each rumble report is a USB or Bluetooth write,
+// so a value goes out only when a motor's strength moved by more than RUMBLE_STEP since the last one sent, or to renew
+// a running rumble every RUMBLE_RENEW_MS. Each lasts RUMBLE_MS, so the motors stop by themselves when the game stops
+// sending (a load, a hang). While another window has the focus and Gamepad in background is off, the motors stay
+// still, as the game hears no buttons then either.
+#define RUMBLE_MS 250
+#define RUMBLE_RENEW_MS 100
+#define RUMBLE_STEP 512
+#define RUMBLE_PCT_MAX 200
+static float rumble_want[2];       // rumble_lock: the game's low and high band amplitudes, 0..1
+static uint16_t rumble_sent[2];    // rumble_lock: the low and high frequency motors' strengths last sent
+static uint64_t rumble_at;         // rumble_lock: when they were sent (plat_now_ms)
+static int rumble_pct = 100;       // rumble_lock: PLUCKOMP_RUMBLE
+static int rumble_muted;           // rumble_lock: the window lost the focus without Gamepad in background
+static int rumble_failed;          // rumble_lock: the open gamepad has no rumble (logged once)
+
+static uint16_t rumble_strength(float amp, int pct) {
+    float a = amp * (float)pct / 100.0f;
+    return a >= 1.0f ? 0xffff : a > 0.0f ? (uint16_t)(a * 65535.0f) : 0;
+}
+
+// rumble_lock held: sends the motors' strengths now when they changed enough, a running rumble is due for renewal,
+// or force.
+static void rumble_push(int force) {
+    uint16_t v[2] = {0, 0};
+    if (pad && !rumble_muted)
+        for (int i = 0; i < 2; i++) v[i] = rumble_strength(rumble_want[i], rumble_pct);
+    uint64_t now = plat_now_ms();
+    int on = v[0] || v[1], was = rumble_sent[0] || rumble_sent[1];
+    int moved = abs((int)v[0] - rumble_sent[0]) > RUMBLE_STEP || abs((int)v[1] - rumble_sent[1]) > RUMBLE_STEP;
+    if (!force && !moved && (on ? now - rumble_at < RUMBLE_RENEW_MS : !was)) return;
+    rumble_sent[0] = v[0], rumble_sent[1] = v[1];
+    rumble_at = now;
+    if (!pad || rumble_failed) return;
+    if (!SDL_RumbleGamepad(pad, v[0], v[1], RUMBLE_MS)) {
+        rumble_failed = 1;
+        rt_log("input: gamepad \"%s\" cannot rumble (%s)", SDL_GetGamepadName(pad), SDL_GetError());
+    } else if (on) {
+        static int logged;
+        if (!logged++) rt_log("input: first rumble, low %u high %u of 65535", v[0], v[1]);
+    }
+}
+
+// rumble_lock held: a gamepad was opened or closed, so nothing has been sent to the one now open
+static void rumble_reset(void) {
+    rumble_sent[0] = rumble_sent[1] = 0;
+    rumble_failed = 0;
+}
+
+void input_rumble(float low, float high) {
+    plat_mutex_lock(&rumble_lock);
+    rumble_want[0] = low;
+    rumble_want[1] = high;
+    rumble_push(0);
+    plat_mutex_unlock(&rumble_lock);
+}
+
+void input_apply_rumble(void) {
+    int pct = cfg_int("PLUCKOMP_RUMBLE");
+    pct = pct < 0 ? 0 : pct > RUMBLE_PCT_MAX ? RUMBLE_PCT_MAX : pct;
+    plat_mutex_lock(&rumble_lock);
+    rumble_pct = pct;
+    rumble_push(1);
+    plat_mutex_unlock(&rumble_lock);
+    rt_log("input: rumble %d%%", pct);
+}
+
+static void rumble_mute(int on) {
+    plat_mutex_lock(&rumble_lock);
+    rumble_muted = on;
+    rumble_push(1);
+    plat_mutex_unlock(&rumble_lock);
 }
 
 // ---- the keyboard (written on the window thread; the default map is in docs/building.md)
@@ -415,6 +503,7 @@ void input_apply_background(void) {
 
 void input_sdl_init(void) {
     input_apply_bindings();
+    input_apply_rumble();
     input_apply_background();   // before the gamepad subsystem, for joystick back ends that read it once at init
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         rt_log("input: SDL gamepad init failed (%s); keyboard only", SDL_GetError());
@@ -455,9 +544,11 @@ void input_sdl_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:   // the key-ups (and without background input the button releases) go elsewhere
         input_release(background);
+        rumble_mute(!background);
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
         pad_resync();
+        rumble_mute(0);
         break;
     }
 }

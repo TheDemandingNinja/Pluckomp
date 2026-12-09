@@ -21,7 +21,7 @@
 // Gamepad: the d-pad or the left stick moves and changes, the confirm button picks or steps, the back button goes
 // back or closes, L / R switch tabs. Which face buttons those are is the Controls tab's Button style
 // (PLUCKOMP_MENU_BUTTONS, menu_confirm): Nintendo, the default, confirms with the right one and backs with the bottom
-// one; PlayStation and Xbox the other way round. The game's own buttons are input.c's and do not change with it.
+// one; PlayStation / Xbox the other way round. The game's own buttons are input.c's and do not change with it.
 // Mouse: hovering an item selects it; a left click picks it, or on a row steps its value (on "<" back, elsewhere
 // forward); a right click on a row steps back; a click on a tab opens it.
 //
@@ -103,10 +103,14 @@ static const Choice aspect_choices[] = {{"fit", "FIT"}, {"stretch", "STRETCH"}};
 static const Choice game_aspect_choices[] = {
     {"16:9", "16:9"}, {"21:9", "21:9"}, {"32:9", "32:9"}, {"window", "WINDOW"},
 };
-// PLUCKOMP_MENU_BUTTONS (menu_confirm): the face buttons this menu confirms and goes back with, read at each press
+// PLUCKOMP_MENU_BUTTONS (menu_confirm): the face buttons this menu confirms and goes back with, read at each press.
+// PlayStation and Xbox pads put their confirm button in the same place, so one choice covers both; the older value
+// "xbox" still works and shows as it (row_value).
 static const Choice button_style_choices[] = {
-    {"nintendo", "NINTENDO"}, {"playstation", "PLAYSTATION"}, {"xbox", "XBOX"},
+    {"nintendo", "NINTENDO"}, {"playstation", "PLAYSTATION / XBOX"},
 };
+// PLUCKOMP_RUMBLE (input.c input_apply_rumble): the gamepad's rumble strength in percent
+static const Choice rumble_choices[] = {{"0", "OFF"}, {"50", "LOW"}, {"100", "NORMAL"}, {"150", "STRONG"}};
 
 // The present mode is picked when the swapchain is made: the next present makes a new one.
 static void apply_vsync(void) { gfx_window_mark_dirty(); }
@@ -215,11 +219,14 @@ static const Row map_rows[] = {
 #undef B
 _Static_assert(N(map_rows) == INPUT_ACTIONS + 1, "the Map controls page needs a row per input.c action");
 
-#define MAP_ROW 1   // the Controls tab's Map controls row, which Back on the page returns to
+#define MAP_ROW 2   // the Controls tab's Map controls row, which Back on the page returns to
 static const Row control_rows[] = {
     {"PLUCKOMP_MENU_BUTTONS", "BUTTON STYLE", button_style_choices, N(button_style_choices),
-     "Nintendo: right confirms, bottom goes back. PlayStation, Xbox: bottom confirms, right goes back. This menu "
+     "Nintendo: right confirms, bottom goes back. PlayStation / Xbox: bottom confirms, right goes back. This menu "
      "only. Takes effect on Apply.", 0},
+    {"PLUCKOMP_RUMBLE", "RUMBLE", rumble_choices, N(rumble_choices),
+     "How strongly the gamepad rumbles when the game vibrates the controller. Off: never. Takes effect on Apply.", 0,
+     input_apply_rumble},
     {"", "MAP CONTROLS", NULL, 0,
      "Enter opens the list of the Switch's buttons and stick directions, to bind keys and gamepad buttons to them.",
      0, NULL, &map_act},
@@ -401,6 +408,8 @@ static int drain_event(const SDL_Event *e) {
 // the older PLUCKOMP_FULLSCREEN then).
 static const char *row_value(const Row *r) {
     if (r->choices == window_mode_choices) return gfx_window_mode_name(gfx_cfg_window_mode());
+    // The Button style once had a separate "xbox" value; it confirms as "playstation" does (menu_confirm_south)
+    if (r->choices == button_style_choices && !strcmp(cfg_value(r->key), "xbox")) return "playstation";
     return cfg_value(r->key);
 }
 
@@ -522,7 +531,7 @@ static void apply_all(void) {
 }
 
 // ---- the button style
-// 1 when the menu's confirm button is the bottom one (PlayStation, Xbox), 0 for the right one (Nintendo, the default).
+// 1 when the menu's confirm button is the bottom one (PlayStation / Xbox), 0 for the right one (Nintendo, the default).
 // The value applied, read at each press.
 static int menu_confirm_south(void) { return strcmp(cfg_value("PLUCKOMP_MENU_BUTTONS"), "nintendo") != 0 &&
                                              *cfg_value("PLUCKOMP_MENU_BUTTONS"); }
