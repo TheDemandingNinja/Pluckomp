@@ -126,7 +126,8 @@ and the back button the bottom one, as on a Switch; the Controls tab's Button st
 bound. The mouse works too: hovering an option selects it, a left click picks it. Quit
 game ends the game as closing the window does.
 
-Settings is a screen of tabs (Q / E, Page Up / Page Down or L / R switch them; a click on a tab opens it). On a row,
+Settings is a screen of tabs (Q / E, Page Up / Page Down or the gamepad's shoulder buttons switch them, and the hint
+beside the tabs names the connected gamepad's: L / R, L1/R1 or LB/RB; a click on a tab opens it). On a row,
 Left / Right (A / D, the d-pad, the left stick, the mouse wheel) change the value, Enter, Space, A or a click step it
 forward, a click on `<` or a right click steps back. A changed value shows in blue and does nothing yet: Apply (under
 the rows, beside Back) saves every changed value, on any tab, and puts it in effect; Back or closing the menu drops

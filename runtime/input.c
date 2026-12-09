@@ -117,6 +117,8 @@ static const char *const pad_text[BIND_PAD_CODES] = {
 // The open gamepad's SDL_GamepadButtonLabel of each face button (south, east, west, north), 0 (unknown) without one:
 // written by the window thread, read by the menu's paint on the present thread.
 static volatile int32_t face_label[4];
+// The open gamepad's SDL_GamepadType, SDL_GAMEPAD_TYPE_UNKNOWN (0) without one: written and read as face_label is.
+static volatile int32_t pad_type;
 
 // Keys whose SDL names hold a ',' (the list separator) or a '#' (settings.ini's comment) have names of our own there.
 static const struct { SDL_Scancode sc; const char *name; } key_names[] = {
@@ -239,6 +241,20 @@ static const char *code_text(int dev, int code, char *buf, size_t cap) {
     return buf;
 }
 
+const char *input_shoulder_text(void) {
+    switch (__atomic_load_n(&pad_type, __ATOMIC_RELAXED)) {
+    case SDL_GAMEPAD_TYPE_UNKNOWN: return "Q / E";
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return "L1/R1";
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return "L / R";
+    default: return "LB/RB";   // Xbox pads, and SDL's standard layout, which is the Xbox one
+    }
+}
+
 void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_chars) {
     char t[BIND_MAX][48], tmp[48];
     int n = 0;
@@ -305,6 +321,7 @@ static void pad_open(SDL_JoystickID id) {
     for (int i = 0; i < 4; i++)
         __atomic_store_n(&face_label[i], (int32_t)SDL_GetGamepadButtonLabel(pad, (SDL_GamepadButton)i),
                          __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_type, (int32_t)SDL_GetGamepadType(pad), __ATOMIC_RELAXED);
     rt_log("input: gamepad \"%s\" is the Pro Controller", SDL_GetGamepadName(pad));
     pad_resync();
 }
@@ -316,6 +333,7 @@ static void pad_close(SDL_JoystickID id) {
     pad = NULL;
     pad_id = 0;
     for (int i = 0; i < 4; i++) __atomic_store_n(&face_label[i], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pad_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
     pad_clear();
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);   // the next one connected takes its place

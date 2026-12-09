@@ -60,6 +60,9 @@ int32_t input_bind_default(int a, int dev);
 int input_bind_code_ok(int dev, int code);
 // The binding as the menu shows it ("RETURN / SPACE", "NONE"), fitting max_chars.
 void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_chars);
+// The menu's hint for switching tabs: the open gamepad's shoulder buttons by its type ("L1/R1", "LB/RB",
+// "L / R"), the keys Q / E without one. At most as wide as "Q / E", which fits beside the Debug tab.
+const char *input_shoulder_text(void);
 // Window thread: saves the binding to settings.ini (the default removes the line). Call input_apply_bindings after.
 void input_bind_save(int a, int dev, int32_t packed);
 // Window thread: reads every binding from the settings and puts it in effect (input_sdl_init, the menu's Apply).

@@ -1114,7 +1114,10 @@ static void paint_settings(const Canvas *cv) {
         ui_text_at(cv, x + (TAB_W - ui_text_w(tabs[i].name)) / 2, TABS_Y + 3, tabs[i].name, i == tab ? C_TEXT : C_DIM);
     }
     if (tab == TAB_MAP) ui_text_at(cv, MARGIN, TABS_Y + 3, "CONTROLS >", C_DIM);
-    else if (TAB_COUNT > 1) ui_text_at(cv, SET_W - MARGIN - ui_text_w("Q / E"), TABS_Y + 3, "Q / E", C_DIM);
+    else if (TAB_COUNT > 1) {   // the connected gamepad's shoulder buttons, Q / E without one
+        const char *hint = input_shoulder_text();
+        ui_text_at(cv, SET_W - MARGIN - ui_text_w(hint), TABS_Y + 3, hint, C_DIM);
+    }
     ui_fill(cv, MARGIN, TABS_Y + TAB_H + 2, SET_W - 2 * MARGIN, 1, C_DIM);
     int vx = SET_W - MARGIN - VALUE_W, sc = ld(&g_scroll), vis = rows_vis(tab);
     if (t->controls) {
