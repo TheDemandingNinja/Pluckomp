@@ -58,6 +58,49 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_PIPE_SKIP", "fullscreen"}, {"PLUCKOMP_PIPE_WAIT", "default"},
 };
 
+// ---- Steam Deck
+#ifdef __linux__
+// On a Steam Deck these replace the defaults above; the environment and settings.ini still win (cfg_value). The
+// Deck's screen is 1280x800: borderless covers it (in Game Mode gamescope shows the window over the whole screen, in
+// Desktop Mode the window covers the monitor), and the present letterboxes the 16:9 picture into it
+// (gfx_present.c gfx_fit_rect). Handheld console mode has the game render at the console's handheld 720 lines, which
+// the 800-line screen shows at a scale of 1.11 (gfx_res.c), where docked renders for 1080 and is scaled down.
+static const struct { const char *name, *def; } deck_defaults[] = {
+    {"PLUCKOMP_WINDOW_SIZE", "1280x800"},
+    {"PLUCKOMP_FULLSCREEN", "1"},   // borderless while PLUCKOMP_WINDOW_MODE is unset (gfx_present.c gfx_cfg_window_mode)
+    {"PLUCKOMP_OPERATION_MODE", "handheld"},
+};
+
+// 1 on a Steam Deck: SteamDeck=1 in the environment (Steam sets it on the Deck; set it by hand to test the defaults
+// on another machine), or the DMI board name of the LCD (Jupiter) or OLED (Galileo) Deck. SteamDeck=0 says no
+// whatever the board. Read once; a race between two first readers gives both the same answer.
+static int steam_deck(const char **why) {
+    static volatile int deck = -1;
+    static const char *reason = "";
+    if (deck < 0) {
+        const char *e = getenv("SteamDeck");
+        int d = 0;
+        if (e && *e) {
+            d = !strcmp(e, "1");
+            reason = d ? "SteamDeck=1" : "";
+        } else {
+            char board[64] = "";
+            FILE *f = fopen("/sys/class/dmi/id/board_name", "r");
+            if (f) {
+                if (!fgets(board, sizeof board, f)) board[0] = 0;
+                fclose(f);
+            }
+            board[strcspn(board, "\r\n")] = 0;
+            if (!strcmp(board, "Jupiter")) d = 1, reason = "board Jupiter";
+            if (!strcmp(board, "Galileo")) d = 1, reason = "board Galileo";
+        }
+        deck = d;
+    }
+    if (why) *why = reason;
+    return deck;
+}
+#endif
+
 // ---- settings.ini
 #define FILE_MAX 128   // the settings and up to 40 bindings (input.c)
 static struct { char name[64]; const char *volatile value; } file_vals[FILE_MAX];   // value "" = removed
@@ -189,6 +232,11 @@ const char *cfg_file_get(const char *name) { return file_get(name); }
 const char *cfg_value(const char *name) {
     const char *v = cfg_get(name);
     if (v) return v;
+#ifdef __linux__
+    if (steam_deck(NULL))
+        for (unsigned i = 0; i < sizeof deck_defaults / sizeof *deck_defaults; i++)
+            if (!strcmp(deck_defaults[i].name, name)) return deck_defaults[i].def;
+#endif
     for (unsigned i = 0; i < sizeof defaults / sizeof *defaults; i++)
         if (!strcmp(defaults[i].name, name)) return defaults[i].def;
     return "";
@@ -212,4 +260,10 @@ extern char **environ;   // Windows: stdlib.h declares it
 void cfg_init(void) {
     for (char **e = environ; e && *e; e++)
         if (!strncmp(*e, "PLUCKOMP_", 9)) rt_log("cfg: %s", *e);
+#ifdef __linux__
+    const char *why;
+    if (steam_deck(&why))
+        rt_log("cfg: Steam Deck (%s): defaults window size %s, window mode borderless, console mode %s", why,
+               deck_defaults[0].def, deck_defaults[2].def);
+#endif
 }

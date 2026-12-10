@@ -413,6 +413,125 @@ python tests/launcher/fake_releases.py --root build/launcher/releases     # buil
 
 and set `api = 'http://127.0.0.1:8765'` in the test folder's `launcher.toml`. `--rate KIB` slows downloads.
 
+## Steam, the Steam Runtime and the Steam Deck (Linux)
+
+### What the binary needs
+
+`objdump -T pluckomp` asks for glibc 2.38 at most: the `__isoc23_*` names glibc 2.38's headers give `strtol`,
+`strtoul`, `sscanf` and `fscanf`, and `arc4random` (2.36). libstdc++ is linked statically and nothing asks for
+`GLIBCXX`. The libraries it names are `libvulkan.so.1`, `libSDL3.so.0`, `libvpx.so.9`, `libopus.so.0`, `libz.so.1`,
+`libm`, `libgcc_s` and `libc`. The shader translator (`xlate/pluckomp_xlate`, NativeAOT) asks for glibc 2.34 and
+`libm` only.
+
+On Linux `tools/build_game.py` copies `libSDL3.so.0`, `libvpx.so.9` and `libopus.so.0` beside the binary, with their
+licences in `licenses/`, and links with an RPATH of `$ORIGIN` (DT_RPATH, which the loader searches before
+`LD_LIBRARY_PATH`), so the build folder carries what SteamOS or an older Steam Runtime lacks; `--no-bundle` leaves
+them out. The Vulkan loader, zlib and glibc always come from the system or the runtime. A copied folder also needs the
+translator: the runtime looks for `xlate/pluckomp_xlate` in the folders above the binary (runtime/gfx_shader.c
+init_paths), so keep `xlate/` beside the build folder.
+
+Where it runs: SteamOS 3 and SteamLinuxRuntime_4 (Debian 13, glibc 2.41, which also ships SDL3 3.4.18, libvpx 9 and
+Opus). Steam Linux Runtime 3.0 (sniper, Debian 12) has glibc 2.36, too old for a build made on Ubuntu 24.04 (glibc
+2.39), and so is the SDL3 built here. Supporting sniper would mean building in its SDK container
+(`registry.gitlab.steamos.cloud/steamrt/sniper/sdk` with podman or docker); SteamLinuxRuntime_4 needs nothing.
+
+### In SteamLinuxRuntime_4
+
+With Steam's SteamLinuxRuntime_4 installed (it is a tool in the Steam library), its entry point runs a command in the
+runtime's container (pressure-vessel). The home folder is shared; another folder the build reads, such as a checkout
+on another drive that holds `build/extract`, must be named:
+
+```
+SLR=~/.steam/steam/steamapps/common/SteamLinuxRuntime_4
+cd ~/pluckomp-linux/<title>-v<version>
+PRESSURE_VESSEL_FILESYSTEMS_RW=/mnt/shared $SLR/_v2-entry-point --verb=waitforexitandrun -- ./pluckomp --selftest
+PRESSURE_VESSEL_FILESYSTEMS_RW=/mnt/shared $SLR/_v2-entry-point --verb=waitforexitandrun -- \
+  ./pluckomp --frames 4000 --profile ~/pluckomp-linux/runs/slr/profile --input-script tests/input/level_skip.txt
+```
+
+(`tests/input/level_skip.txt` from the checkout.) `ldd` inside the container shows the bundled SDL3, libvpx and Opus
+and the runtime's own glibc and Vulkan loader. `--selftest`, `--boot` and the level_skip run to present 4000 pass in
+it, at the same pacing as on the host.
+
+### As a non-Steam game
+
+Add it with Steam's Games > Add a Non-Steam Game to My Library (Browse, then the file). Point it at a small script
+rather than the binary, so the run gets its trace, its profile and its log:
+
+```
+#!/bin/bash
+cd ~/pluckomp-linux/<title>-v<version>
+export PLUCKOMP_TRACE=gfx,perf
+exec ./pluckomp --profile ~/pluckomp-linux/steam-profile > ~/pluckomp-linux/steam.log 2>&1
+```
+
+For gamescope, the game's Properties > Launch Options take it as a prefix, with gamescope's WSI layer in the game's
+environment as `~/pluckomp-linux/runs/gs.sh` sets it up:
+
+```
+~/pluckomp-linux/runs/gs.sh 60 -- %command%
+```
+
+What Steam does to a native non-Steam game (Steam client of December 2026): it starts it on the host, not in a
+runtime, with an empty `LD_LIBRARY_PATH`; it preloads `gameoverlayrenderer.so` (the 32-bit copy fails to preload with
+a harmless `wrong ELF class` line) and turns on its overlay and Fossilize Vulkan layers, both of which load; it sets
+`SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1` and a list of ignored devices, so with Steam Input on, SDL sees
+Steam's virtual pad in place of the real one. Under gamescope the game gets the overlay's environment variable but
+neither the preload nor the overlay layer. Measured on this desktop (RTX 4060, X11, a 75 Hz monitor; level_skip to
+present 4000 at 30 fps, 1280x720 window):
+
+| Run | Present modes offered | Mode | Mean | 1% low | Median 60-present interval |
+|---|---|---|---|---|---|
+| Steam Linux Runtime 4, no Steam | fifo, fifo_relaxed, immediate, fifo_latest_ready | fifo_latest_ready | 29.5 fps | 24.5 fps | - |
+| Steam, plain | fifo, fifo_relaxed, immediate, fifo_latest_ready | fifo_latest_ready | 29.4 fps | 24.0 fps | 33.33 ms |
+| Steam, nested gamescope -r 60 | mailbox, fifo_latest_ready, fifo | mailbox | 29.2 fps | 14.4 fps | 33.36 ms |
+| nested gamescope -r 60, no Steam | mailbox, fifo_latest_ready, fifo | mailbox | 29.6 fps | 21.2 fps | 33.37 ms |
+
+The longest present is the level's load (1.2-1.5 s) in every run. The lower 1% low of the gamescope run under Steam comes from two stretches of 12 frames of 70-100 ms each early on (frames 197-208 and 330-342), spent in none of the waits the perf trace counts; the same run outside Steam has none. One run each on a desktop in use, so the cause is not isolated. The window keeps its size under Steam, F1 opens and
+closes the menu, and the menu test's pages save as without Steam. Opening the overlay itself (Shift+Tab) was not tried.
+
+### Steam Deck defaults
+
+On a Steam Deck (`SteamDeck=1` in the environment, which Steam sets there, or the DMI board name `Jupiter` or `Galileo`
+in `/sys/class/dmi/id/board_name`; `SteamDeck=0` turns it off) the Linux build starts from other defaults
+(runtime/cfg.c deck_defaults): window size 1280x800, borderless, and the handheld console mode. The log says so in a
+`cfg: Steam Deck (...)` line. The environment and `settings.ini` still win over them, as over every default.
+
+Handheld fits the Deck's screen better: the game draws its field at the console's handheld 1280x720 and the render
+scale takes it to 1422x800 for the 800-line screen with no upscale, where docked draws 1600x900, which the scale
+turns into 1185x667 and FSR 1 upscales to 1422x800. The present then fits the 16:9 picture into 1280x720 between bars.
+To try the defaults on another machine, set `SteamDeck=1` and run in a 1280x800 nested gamescope, where borderless gets
+the Deck's screen size (on a larger monitor borderless takes the monitor's size):
+
+```
+SteamDeck=1 PLUCKOMP_MENU_TEST=300 PLUCKOMP_MENU_TEST_DIR=~/pluckomp-linux/runs/deck \
+  ~/pluckomp-linux/runs/gs.sh 60 -- ./pluckomp --frames 4000 --shot ~/pluckomp-linux/runs/deck/last.png \
+  --profile ~/pluckomp-linux/runs/deck/profile --input-script tests/input/level_skip.txt
+```
+
+### Checks that need a Deck
+
+Each with an empty profile of its own and `PLUCKOMP_TRACE=gfx,perf`; compare the `gfx: present mode`, `gfx: monitor
+refresh rate` and `shown: run` lines. In Game Mode, use the script above as the non-Steam game (Launch Options
+`PLUCKOMP_TRACE=gfx,perf %command%` work too) and read the log over SSH or in Desktop Mode.
+
+1. Game Mode present modes and cadence at each refresh rate: set the Quick Access menu's refresh rate to 60, then 40
+   (and 90 on an OLED Deck), frame limit off, and run level_skip to present 4000:
+   `PLUCKOMP_TRACE=gfx,perf ./pluckomp --frames 4000 --profile ~/runs/gm60/profile --input-script level_skip.txt > ~/runs/gm60/log.txt 2>&1`.
+   At 60 Hz the `refreshes per frame` should be mostly 2, at 40 Hz alternating 1 and 2 (30 fps does not divide 40),
+   at 90 Hz mostly 3.
+2. Desktop Mode: the same run from Konsole, borderless and then `PLUCKOMP_WINDOW_MODE=fullscreen`, to see the modes
+   KWin offers and whether mailbox is among them.
+3. Steam's frame limiter with mailbox: in Game Mode at 60 Hz, set the limiter to 30 and run once with the default
+   (`PLUCKOMP_VK_PRESENT=mailbox`) and once with `PLUCKOMP_VK_PRESENT=fifo`; compare the 1% low and `changes` of the
+   `shown: run` lines, and whether `PLUCKOMP_FPS_LIMIT=0` with the limiter alone paces as well.
+4. Memory mode on the APU: `auto` picks `import` there (`mem: mode` line). Run level_skip with
+   `PLUCKOMP_MEMORY=import` and with `PLUCKOMP_MEMORY=mirror`, and compare the mean, the 1% low and the
+   `frametime:` lines.
+5. Steam Input with the Deck's own controls: `input: SDL gamepads, 1 connected` with Steam's virtual pad, the game's
+   buttons, and the F1 menu from Start and Back pressed together (the Deck keeps Guide). Not checked here: no gamepad
+   was connected to this desktop.
+
 ## Checks
 
 - `python tools/check_content.py` - the content guard CI runs

@@ -17,7 +17,8 @@ int cfg_set(const char *name, const char *value);
 int cfg_from_env(const char *name);
 // Logs the PLUCKOMP_* variables the environment sets. Called once at start.
 void cfg_init(void);
-// The setting's value: the environment's, else the default in cfg.c's table ("" for a key without a row).
+// The setting's value: the environment's, else settings.ini's, else the default in cfg.c's table (on a Steam Deck
+// its Deck table first, Linux only); "" for a key without a row.
 const char *cfg_value(const char *name);
 // cfg_value parsed: "0" is false, anything else true; an int that does not parse gives 0.
 int cfg_bool(const char *name);

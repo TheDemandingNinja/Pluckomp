@@ -43,6 +43,18 @@ UCRT = TOOLCHAIN / 'bin' if TOOLCHAIN else Path(r'C:\msys64\ucrt64\bin')
 CLANG64 = TOOLCHAIN or Path(r'C:\msys64\clang64')
 # DLLs pluckomp.exe loads from its own folder: SDL3 and the libiconv it imports.
 RUNTIME_DLLS = [CLANG64 / 'bin' / 'SDL3.dll', CLANG64 / 'bin' / 'libiconv-2.dll'] if WIN else []
+# Linux: the shared libraries copied beside the binary (rpath $ORIGIN, LINK_FLAGS) so that it runs where they are
+# missing or older: SteamOS itself, the Steam Runtime's scout LD_LIBRARY_PATH runtime Steam starts a non-Steam game
+# in. SteamLinuxRuntime_4 has all three, SDL3 3.4.18 against the 3.4.20 the build pins. The Vulkan loader, zlib and
+# the C library always come from the system or the runtime: the loader must match the system's drivers.
+BUNDLED_SOS = [] if WIN else ['libSDL3.so.0', 'libvpx.so.9', 'libopus.so.0']
+# Their licences, copied into licenses/ beside them: SDL3's as its install from source put it (tools/setup_linux.sh),
+# libvpx's and Opus's Debian copyright files (libvpx's carries the WebM patent grant).
+BUNDLED_LICENSES = [] if WIN else [
+    (Path('/usr/local/share/licenses/SDL3/LICENSE.txt'), 'SDL3.txt'),
+    (Path('/usr/share/doc/libvpx9/copyright'), 'libvpx.txt'),
+    (Path('/usr/share/doc/libopus0/copyright'), 'opus.txt'),
+]
 
 # Flags for generated code as TotK Recomp builds it (LAS Recomp's GENFLAGS plus -march for the FP/SIMD lowering).
 GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', '-fvisibility=hidden',
@@ -58,7 +70,10 @@ if WIN:
     LINK_FLAGS += ['-L', str(CLANG64 / 'lib')]
 else:
     # tools/setup_linux.sh installs SDL3 into /usr/local, which clang, unlike gcc, does not search for libraries.
-    LINK_FLAGS += ['-L/usr/local/lib']
+    # The binary looks for libraries in its own folder first (BUNDLED_SOS), with DT_RPATH, which unlike DT_RUNPATH is
+    # searched before LD_LIBRARY_PATH: the Steam Runtime's LD_LIBRARY_PATH (scout) carries an older libopus and no
+    # libvpx.so.9 or SDL3. $$ is Ninja's escape for $, and the quotes keep the shell from expanding $ORIGIN.
+    LINK_FLAGS += ['-L/usr/local/lib', "-Wl,-rpath,'$$ORIGIN'", '-Wl,--disable-new-dtags']
 LINK_LIBS = (['-lbcrypt', '-lsynchronization', '-lntdll', '-lwinmm', '-lvulkan-1', '-lSDL3', '-luser32', '-lgdi32',
               '-lshell32', '-lole32', '-l:libvpx.a', '-l:libz.a', '-l:libopus.a', '-l:libwinpthread.a', '-Wl,-Bstatic', '-lc++', '-Wl,-Bdynamic'] if WIN
              else ['-lvulkan', '-lSDL3', '-lvpx', '-lz', '-lopus', '-l:libstdc++.a', '-lm', '-ldl'])
@@ -230,6 +245,21 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
     return '\n'.join(lines)
 
 
+def system_so(soname):
+    """The file the dynamic linker's cache gives for soname (ldconfig -p), the one the binary was linked against."""
+    out = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        name, _, path = line.strip().partition(' => ')
+        if name.split(' ', 1)[0] == soname and 'x86-64' in name:
+            return Path(path).resolve()
+    return None
+
+
+def copy_if_changed(src, dst):
+    if not dst.is_file() or dst.stat().st_size != src.stat().st_size or dst.stat().st_mtime < src.stat().st_mtime:
+        shutil.copy2(src, dst)
+
+
 def free_ram():
     if WIN:
         import ctypes
@@ -256,6 +286,8 @@ def main():
     ap.add_argument('--jobs', type=int, help='parallel generated-code compiles (default: by free memory)')
     ap.add_argument('--runtime-only', action='store_true', help='compile runtime/ only, no generated code, no link')
     ap.add_argument('--keep-going', action='store_true', help='build what does not depend on a failed step')
+    ap.add_argument('--no-bundle', action='store_true',
+                    help='Linux: do not copy SDL3, libvpx and Opus beside the binary (it then uses the system\'s)')
     ap.add_argument('--target',help='ninja target to build instead of the default (generated, runtime)')
     args = ap.parse_args()
 
@@ -287,8 +319,18 @@ def main():
             dst = out / dll.name
             if not dll.is_file():
                 sys.exit(f'{dll} not found: install the MSYS2 CLANG64 packages (docs/building.md)')
-            if not dst.is_file() or dst.stat().st_size != dll.stat().st_size or dst.stat().st_mtime < dll.stat().st_mtime:
-                shutil.copy2(dll, dst)
+            copy_if_changed(dll, dst)
+        for so in ([] if args.no_bundle else BUNDLED_SOS):   # copied under the soname the binary asks for
+            src = system_so(so)
+            if not src:
+                sys.exit(f'{so} not found by ldconfig: run tools/setup_linux.sh (docs/building.md)')
+            copy_if_changed(src, out / so)
+        if not args.no_bundle and BUNDLED_LICENSES:
+            (out / 'licenses').mkdir(exist_ok=True)
+            for src, name in BUNDLED_LICENSES:
+                if not src.is_file():
+                    sys.exit(f'{src} not found: the licence of a bundled library (run tools/setup_linux.sh)')
+                copy_if_changed(src, out / 'licenses' / name)
     sys.exit(rc)
 
 
