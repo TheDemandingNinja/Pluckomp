@@ -3,8 +3,8 @@
     python installer/build_launcher.py [--out DIR] [--version X.Y.Z] [--repo OWNER/NAME]
 
 Compiles installer/src/*.c (plat_win.c or plat_linux.c) with the same clang and libraries as tools/build_game.py:
-on Windows the CLANG64 ones (PLUCKOMP_TOOLCHAIN when set, else MSYS2), on Linux the system's, as tools/setup_linux.sh
-installs them. The Linux launcher looks for libraries in its own folder first (an RPATH of $ORIGIN), where SDL3 and its
+on Windows the CLANG64 ones (PLUCKOMP_TOOLCHAIN when set, else MSYS2), on Linux those of the player's toolchain
+(installer/toolchain_linux.py, PLUCKOMP_TOOLCHAIN) or else the system's, as tools/setup_linux.sh installs them. The Linux launcher looks for libraries in its own folder first (an RPATH of $ORIGIN), where SDL3 and its
 licence are copied, and loads libcurl at run time (installer/src/plat_linux.c). The version (default: VERSION) and the
 repository whose releases it updates from are built in. Output: build/launcher/bin/ unless --out names another folder.
 Standard library only.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from build_game import CLANG64, system_so, tool  # noqa: E402
+from build_game import CLANG64, ROOTFS, SYSROOT, system_so, tool  # noqa: E402
 
 SRC = ROOT / "installer" / "src"
 WIN = os.name == "nt"
@@ -27,7 +27,7 @@ DLLS = ["SDL3.dll", "libiconv-2.dll"]
 # Linux: SDL3 beside the launcher, as tools/build_game.py bundles it with the game, with its licence as
 # tools/setup_linux.sh installed it.
 SOS = ["libSDL3.so.0"]
-SDL_LICENSE = Path("/usr/local/share/licenses/SDL3/LICENSE.txt")
+SDL_LICENSE = ROOTFS / "usr" / "local" / "share" / "licenses" / "SDL3" / "LICENSE.txt"
 
 
 def sources() -> list[str]:
@@ -38,9 +38,12 @@ def sources() -> list[str]:
 def build_linux(a, out: Path) -> None:
     cc = tool("clang")
     exe = out / "Pluckomp"
+    # With the toolchain, its sysroot only (whose usr/local/include clang searches); else the system and /usr/local.
+    where = [f"--sysroot={SYSROOT}", f"-L{SYSROOT / 'usr' / 'local' / 'lib'}"] if SYSROOT else \
+        ["-I/usr/local/include", "-L/usr/local/lib"]
     cmd = [cc, "-std=gnu11", "-O2", "-g0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
-           f'-DPLUCKOMP_VERSION="{a.version}"', f'-DPLUCKOMP_REPO="{a.repo}"', "-I/usr/local/include",
-           "-fuse-ld=lld", "-L/usr/local/lib", *sources(), "-o", str(exe),
+           f'-DPLUCKOMP_VERSION="{a.version}"', f'-DPLUCKOMP_REPO="{a.repo}"', *where,
+           "-fuse-ld=lld", *sources(), "-o", str(exe),
            "-lSDL3", "-lz", "-ldl", "-lm", "-pthread", "-Wl,-rpath,$ORIGIN", "-Wl,--disable-new-dtags"]
     print(" ".join(cmd), flush=True)
     if subprocess.run(cmd).returncode:

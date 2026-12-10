@@ -36,6 +36,12 @@ EXE = 'pluckomp.exe' if WIN else 'pluckomp'
 # come from its bin/ and the CLANG64 libraries below from its include/ and lib/, whatever else is installed.
 TOOLCHAIN = Path(os.environ['PLUCKOMP_TOOLCHAIN']) if os.environ.get('PLUCKOMP_TOOLCHAIN') else None
 UCRT = TOOLCHAIN / 'bin' if TOOLCHAIN else Path(r'C:\msys64\ucrt64\bin')
+# On Linux the player's toolchain (installer/toolchain_linux.py) is a sysroot of Ubuntu 24.04 packages: clang and lld in
+# usr/lib/llvm-20/bin, Ninja in usr/bin, glibc, libstdc++ and the runtime's libraries under usr/, SDL3, the Vulkan
+# headers and VMA under usr/local/, laid out as tools/setup_linux.sh installs them on a developer's machine. The
+# launcher runs us with its libraries on LD_LIBRARY_PATH (installer/src/tasks.c run_cmd).
+SYSROOT = TOOLCHAIN if TOOLCHAIN and not WIN else None
+ROOTFS = SYSROOT or Path('/')
 # The Vulkan headers and loader import library, SDL3, the Vulkan Memory Allocator header, glslc and spirv-val come from
 # MSYS2 CLANG64 (packages mingw-w64-clang-x86_64-vulkan-devel, -sdl3, -vulkan-memory-allocator, -shaderc,
 # -spirv-tools). Its headers are searched after the compiler's own (-idirafter), so its C library headers never
@@ -51,9 +57,9 @@ BUNDLED_SOS = [] if WIN else ['libSDL3.so.0', 'libvpx.so.9', 'libopus.so.0']
 # Their licences, copied into licenses/ beside them: SDL3's as its install from source put it (tools/setup_linux.sh),
 # libvpx's and Opus's Debian copyright files (libvpx's carries the WebM patent grant).
 BUNDLED_LICENSES = [] if WIN else [
-    (Path('/usr/local/share/licenses/SDL3/LICENSE.txt'), 'SDL3.txt'),
-    (Path('/usr/share/doc/libvpx9/copyright'), 'libvpx.txt'),
-    (Path('/usr/share/doc/libopus0/copyright'), 'opus.txt'),
+    (ROOTFS / 'usr/local/share/licenses/SDL3/LICENSE.txt', 'SDL3.txt'),
+    (ROOTFS / 'usr/share/doc/libvpx9/copyright', 'libvpx.txt'),
+    (ROOTFS / 'usr/share/doc/libopus0/copyright', 'opus.txt'),
 ]
 
 # Flags for generated code as TotK Recomp builds it (LAS Recomp's GENFLAGS plus -march for the FP/SIMD lowering).
@@ -73,7 +79,14 @@ else:
     # The binary looks for libraries in its own folder first (BUNDLED_SOS), with DT_RPATH, which unlike DT_RUNPATH is
     # searched before LD_LIBRARY_PATH: the Steam Runtime's LD_LIBRARY_PATH (scout) carries an older libopus and no
     # libvpx.so.9 or SDL3. $$ is Ninja's escape for $, and the quotes keep the shell from expanding $ORIGIN.
-    LINK_FLAGS += ['-L/usr/local/lib', "-Wl,-rpath,'$$ORIGIN'", '-Wl,--disable-new-dtags']
+    if SYSROOT:   # headers and libraries from the toolchain's sysroot only, its usr/local/ included
+        GEN_FLAGS.append(f'--sysroot={SYSROOT}')
+        RT_FLAGS.append(f'--sysroot={SYSROOT}')
+        CXX_FLAGS.append(f'--sysroot={SYSROOT}')
+        LINK_FLAGS += [f'--sysroot={SYSROOT}', f'-L{SYSROOT / "usr" / "local" / "lib"}']
+    else:
+        LINK_FLAGS.append('-L/usr/local/lib')
+    LINK_FLAGS += ["-Wl,-rpath,'$$ORIGIN'", '-Wl,--disable-new-dtags']
 LINK_LIBS = (['-lbcrypt', '-lsynchronization', '-lntdll', '-lwinmm', '-lvulkan-1', '-lSDL3', '-luser32', '-lgdi32',
               '-lshell32', '-lole32', '-l:libvpx.a', '-l:libz.a', '-l:libopus.a', '-l:libwinpthread.a', '-Wl,-Bstatic', '-lc++', '-Wl,-Bdynamic'] if WIN
              else ['-lvulkan', '-lSDL3', '-lvpx', '-lz', '-lopus', '-l:libstdc++.a', '-lm', '-ldl'])
@@ -83,8 +96,13 @@ JOB_MEM = 400 * 2**20
 
 
 def tool(name):
-    """A tool from MSYS2 UCRT64 when it is there, else from PATH."""
+    """A tool from the player's toolchain or MSYS2 UCRT64 when it is there, else from PATH."""
     exe = name + ('.exe' if WIN else '')
+    if SYSROOT:
+        for d in (SYSROOT / 'usr' / 'lib' / 'llvm-20' / 'bin', SYSROOT / 'usr' / 'bin'):
+            if (d / exe).exists():
+                return str(d / exe)
+        sys.exit(f'{name} not found in the toolchain {SYSROOT}')
     if (WIN or TOOLCHAIN) and (UCRT / exe).exists():
         return str(UCRT / exe)
     if TOOLCHAIN:
@@ -198,7 +216,7 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
         'ninja_required_version = 1.10',
         f'builddir = {ninja_path(out)}',
         f'cc = {cmd_path(cc)}',
-        f'genflags = {" ".join(GEN_FLAGS)} {inc}',
+        f'genflags = {" ".join(cmd_path(f) for f in GEN_FLAGS)} {inc}',
         f'rtflags = {" ".join(cmd_path(f) for f in RT_FLAGS)} {inc}',
         f'cxx = {cmd_path(cxx)}',
         f'cxxflags = {" ".join(cmd_path(f) for f in CXX_FLAGS)} {inc} {FFX_INC}',
@@ -246,7 +264,13 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
 
 
 def system_so(soname):
-    """The file the dynamic linker's cache gives for soname (ldconfig -p), the one the binary was linked against."""
+    """The file the dynamic linker's cache gives for soname (ldconfig -p), the one the binary was linked against;
+    with the player's toolchain, the toolchain's."""
+    if SYSROOT:
+        for d in ('usr/local/lib', 'usr/lib/x86_64-linux-gnu'):
+            if (SYSROOT / d / soname).exists():
+                return (SYSROOT / d / soname).resolve()
+        return None
     out = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True).stdout
     for line in out.splitlines():
         name, _, path = line.strip().partition(' => ')

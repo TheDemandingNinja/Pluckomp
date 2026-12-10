@@ -5,6 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
+#ifndef _WIN32
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 // ---- strings
 
@@ -498,6 +503,37 @@ static int safe_name(const char *name) {
 
 #define ZERR(...) (snprintf(err, errcap, __VA_ARGS__), rc = -1)
 
+#ifndef _WIN32
+// A symbolic link entry (Unix mode S_IFLNK; its data is the target), unpacked as a file at path: replaced by the link.
+// The Linux toolchain keeps its packages' links (installer/toolchain_linux.py). Only a relative target that stays
+// inside the archive's folder is made, so no later entry can be written outside it through a link.
+static int make_link(const char *path, const char *name, char *err, size_t errcap) {
+    int rc = 0;
+    size_t n = 0;
+    char *to = read_file(path, &n);
+    if (!to || !n || to[0] == '/' || strlen(to) != n) {
+        free(to);
+        return ZERR("refusing link %s", name);
+    }
+    // The depth of the link's folder inside the archive, then each part of the target.
+    int depth = 0;
+    for (const char *c = name; *c; c++)
+        if (*c == '/') depth++;
+    for (const char *p = to; *p && depth >= 0;) {
+        const char *e = strchr(p, '/');
+        size_t k = e ? (size_t)(e - p) : strlen(p);
+        if (k == 2 && p[0] == '.' && p[1] == '.') depth--;
+        else if (k && !(k == 1 && p[0] == '.')) depth++;
+        p += k + (e ? 1 : 0);
+        if (!e) break;
+    }
+    if (depth < 0) ZERR("refusing link %s -> %s: it leaves the folder", name, to);
+    else if (unlink(path) || symlink(to, path)) ZERR("cannot make link %s: %s", path, strerror(errno));
+    free(to);
+    return rc;
+}
+#endif
+
 int unzip(const char *zip, const char *dir, void (*progress)(uint64_t, uint64_t), char *err, size_t errcap) {
     int rc = 0;
     SDL_IOStream *io = SDL_IOFromFile(zip, "rb");
@@ -644,6 +680,14 @@ int unzip(const char *zip, const char *dir, void (*progress)(uint64_t, uint64_t)
         if (method == 8) inflateEnd(&z);
         if (!SDL_CloseIO(o) && !rc) ZERR("cannot write %s (disk full?)", target);
         if (!rc && (written != usize || got_crc != crc)) ZERR("%s: %s fails its CRC", zip, name);
+#ifndef _WIN32
+        // Unix mode bits, from an archive made on Unix (or saying so): links, and programs to keep executable.
+        if (!rc && rd16(e + 4) >> 8 == 3) {
+            unsigned mode = rd32(e + 38) >> 16;
+            if ((mode & 0170000) == 0120000) rc = make_link(target, name, err, errcap);
+            else if (mode & 0111 && chmod(target, 0755)) ZERR("cannot make %s executable", target);
+        }
+#endif
         done_bytes += usize;
         if (progress) progress(done_bytes, total);
     }

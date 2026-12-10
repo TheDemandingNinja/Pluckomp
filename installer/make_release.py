@@ -1,7 +1,8 @@
 """Build a release's assets from our code: the launcher zip, the toolchain zip and release.json.
 
     python installer/make_release.py --launcher build/launcher/bin --xlate build/xlate --toolchain build/launcher/toolchain
-    python3 installer/make_release.py --platform linux --launcher build/launcher/bin --xlate build/xlate
+    python3 installer/make_release.py --platform linux --launcher build/launcher/bin --xlate build/xlate \
+        --toolchain build/launcher/toolchain-linux.zip
     python installer/make_release.py --merge build/release-windows build/release-linux --out build/release
 
 writes into build/release/ (--out):
@@ -12,9 +13,9 @@ writes into build/release/ (--out):
                                                   DLLs, game.json, toolchain.json)
     pluckomp-toolchain-<id16>-windows-x64.zip     the toolchain (installer/toolchain.py)
     Pluckomp-<version>-linux-x64.zip              (--platform linux) Pluckomp, libSDL3.so.0, README.txt and
-                                                  versions/<version>/ as above, without toolchain.json: the Linux
-                                                  launcher builds with the system's tools (installer/src/tasks.c
-                                                  ensure_tools), so there is no toolchain asset
+                                                  versions/<version>/ as above
+    pluckomp-toolchain-<id16>-linux-x64.zip       (--platform linux) the toolchain zip installer/toolchain_linux.py
+                                                  made, copied under its id
     release.json                                  version, SHA-256 and size of each asset
     SHA256SUMS
 
@@ -122,12 +123,23 @@ def merge(dirs: list[Path], out: Path) -> None:
     print(f"release {version} -> {out}")
 
 
+def linux_toolchain_zip(made: Path, out: Path) -> tuple[str, Path]:
+    """The zip installer/toolchain_linux.py --zip made, under the name of its id."""
+    with zipfile.ZipFile(made) as z:
+        tc_id = z.read("toolchain.id").decode().strip()
+    path = out / f"pluckomp-toolchain-{tc_id[:16]}-linux-x64.zip"
+    if made.resolve() != path.resolve():
+        shutil.copyfile(made, path)
+    return tc_id, path
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--platform", choices=["windows", "linux"], default="linux" if sys.platform == "linux" else "windows")
     ap.add_argument("--launcher", type=Path, help="folder with the built launcher and its libraries")
     ap.add_argument("--xlate", type=Path, default=ROOT / "build" / "xlate", help="folder with the built translator and .id")
-    ap.add_argument("--toolchain", type=Path, help="Windows: toolchain folder (installer/toolchain.py --out)")
+    ap.add_argument("--toolchain", type=Path, help="toolchain folder (Windows: installer/toolchain.py --out) or zip "
+                                                    "(Linux: installer/toolchain_linux.py --zip)")
     ap.add_argument("--src", type=Path, default=ROOT, help="checkout to take the code from")
     ap.add_argument("--version", help="release version (default: VERSION of --src)")
     ap.add_argument("--out", type=Path, default=ROOT / "build" / "release")
@@ -137,18 +149,19 @@ def main() -> None:
         merge(a.merge, a.out.resolve())
         return
     plat = a.platform
-    if not a.launcher or (plat == "windows" and not a.toolchain):
-        ap.error("--launcher is needed, and on Windows --toolchain")
+    if not a.launcher or not a.toolchain:
+        ap.error("--launcher and --toolchain are needed")
     unix = plat == "linux"
     src = a.src.resolve()
     version = a.version or (src / "VERSION").read_text().strip()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
 
-    tc_id, tc_zip, tc_info = None, None, None
     if plat == "windows":
         tc_id, tc_zip = toolchain_zip(a.toolchain.resolve(), out)
-        tc_info = {"id": tc_id, "asset": tc_zip.name, "sha256": sha256(tc_zip), "size": tc_zip.stat().st_size}
+    else:
+        tc_id, tc_zip = linux_toolchain_zip(a.toolchain.resolve(), out)
+    tc_info = {"id": tc_id, "asset": tc_zip.name, "sha256": sha256(tc_zip), "size": tc_zip.stat().st_size}
 
     entries: list[tuple[str, bytes, Path | None]] = []   # archive name, bytes, file checked
     for name in LAUNCHER_FILES[plat]:
@@ -174,8 +187,7 @@ def main() -> None:
         f = a.launcher / "licenses" / "SDL3.txt"
         entries.append((base + "licenses/SDL3/LICENSE.txt", f.read_bytes(), f))
     entries.append((base + "game.json", (ROOT / "installer" / "game.json").read_bytes(), ROOT / "installer" / "game.json"))
-    if tc_info:
-        entries.append((base + "toolchain.json", (json.dumps(tc_info, indent=2) + "\n").encode(), None))
+    entries.append((base + "toolchain.json", (json.dumps(tc_info, indent=2) + "\n").encode(), None))
 
     bad = []
     for arc, _, path in entries:
@@ -192,7 +204,7 @@ def main() -> None:
             add(z, arc, data, unix)
     tmp.replace(zip_path)
 
-    assets = {p.name: {"sha256": sha256(p), "size": p.stat().st_size} for p in (zip_path, tc_zip) if p}
+    assets = {p.name: {"sha256": sha256(p), "size": p.stat().st_size} for p in (zip_path, tc_zip)}
     write_manifest(out, version, tc_id, assets)
     for k, v in assets.items():
         print(f"{k}: {v['size'] / 2**20:.1f} MiB, sha256 {v['sha256']}")

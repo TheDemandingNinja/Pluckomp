@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
-#include <unistd.h>
+#include <gnu/libc-version.h>
 #endif
 
 Status g_status;
@@ -486,7 +486,6 @@ static void zip_progress(uint64_t done, uint64_t total) {
     if (total) set_frac((float)((double)done / (double)total));
 }
 
-#ifdef _WIN32
 static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
     char *text = read_file(P("versions/%s/toolchain.json", ver), NULL);
     Json *j = text ? json_parse(text) : NULL;
@@ -549,7 +548,6 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
     json_free(j);
     return rc;
 }
-#endif
 
 // ---- running the tools
 
@@ -658,14 +656,24 @@ static int run_cmd(const char *tc, const char *const *argv, const char *cwd, Pro
     const char *sysroot = SDL_getenv("SystemRoot") ? SDL_getenv("SystemRoot") : "C:\\Windows";
     snprintf(path, sizeof path, "PATH=%s;%s\\System32;%s", bin, sysroot, sysroot);
     snprintf(tcvar, sizeof tcvar, "PLUCKOMP_TOOLCHAIN=%s", tc);
-#else
-    // The system's clang, Ninja and libraries (ensure_tools), with the launcher's Python environment first. An empty
-    // PLUCKOMP_TOOLCHAIN makes tools/build_game.py take its tools from PATH.
-    const char *sys = SDL_getenv("PATH");
-    snprintf(path, sizeof path, "PATH=%s:%s", bin, sys && *sys ? sys : "/usr/local/bin:/usr/bin:/bin");
-    snprintf(tcvar, sizeof tcvar, "PLUCKOMP_TOOLCHAIN=");
-#endif
     const char *env[] = {path, tcvar, NULL};
+#else
+    // The toolchain is a sysroot of Ubuntu 24.04 packages (installer/toolchain_linux.py): its programs in usr/bin
+    // and usr/lib/llvm-20/bin, its libraries, except glibc's, on LD_LIBRARY_PATH, and the host's glibc beneath them.
+    // OPENSSL_MODULES names the toolchain's OpenSSL providers: its libcrypto looks in Ubuntu's
+    // /usr/lib/x86_64-linux-gnu/ossl-modules, which SteamOS and other non-Debian systems lack, and cryptography
+    // (tools/nx's AES) fails to load without the legacy provider.
+    char ld[PATH_CAP * 3 + 32], ossl[PATH_CAP + 64];
+    const char *sys = SDL_getenv("PATH");
+    snprintf(path, sizeof path, "PATH=%s/usr/bin:%s/usr/lib/llvm-20/bin:%s", tc, tc,
+             sys && *sys ? sys : "/usr/bin:/bin");
+    snprintf(ld, sizeof ld, "LD_LIBRARY_PATH=%s/usr/lib/x86_64-linux-gnu:%s/usr/local/lib:%s/usr/lib/llvm-20/lib", tc,
+             tc, tc);
+    snprintf(ossl, sizeof ossl, "OPENSSL_MODULES=%s/usr/lib/x86_64-linux-gnu/ossl-modules", tc);
+    snprintf(tcvar, sizeof tcvar, "PLUCKOMP_TOOLCHAIN=%s", tc);
+    (void)bin;
+    const char *env[] = {path, ld, ossl, tcvar, NULL};
+#endif
     PlatProc *proc = plat_run_piped(argv, cwd ? cwd : P("work/src"), env, err, sizeof err);
     if (!proc) return fail("cannot start %s: %s", argv[0], err);
     char chunk[4096], line[4096];
@@ -708,7 +716,7 @@ static int run_cmd(const char *tc, const char *const *argv, const char *cwd, Pro
 #ifdef _WIN32
 #define PY_REL "bin/python.exe"
 #else
-#define PY_REL "bin/python"
+#define PY_REL "usr/bin/python3.12"   // Ubuntu's, which finds its library from where it is
 #endif
 
 // Runs the toolchain's Python on a script in work/src. -E -s: none of the player's own PYTHON* variables or user site
@@ -733,120 +741,20 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
     return code ? explain(what, code, t) : 0;
 }
 
-#ifndef _WIN32
-// ---- Linux: the system's build tools and a Python environment of the launcher's own
-//
-// The Linux launcher downloads no toolchain: it builds with the clang, lld, Ninja, Python and libraries
-// tools/setup_linux.sh installs (or the distribution's equivalents), and keeps the Python packages the tools import in
-// a virtual environment, toolchain/python, made with the system's Python and filled from PyPI.
 
-// The packages of requirements.txt that the install runs (the rest are for the differential tests).
-static const char *const PY_PACKAGES[] = {"cryptography>=42", "lz4>=4", "numpy>=1.26", NULL};
-static const char *const SYS_TOOLS[] = {"python3", "clang", "clang++", "ld.lld", "ninja", NULL};
-static const struct {
-    const char *what, *header;
-} SYS_HEADERS[] = {{"SDL3", "SDL3/SDL.h"},         {"Vulkan headers", "vulkan/vulkan.h"},
-                   {"Vulkan Memory Allocator", "vk_mem_alloc.h"}, {"libvpx", "vpx/vpx_decoder.h"},
-                   {"Opus", "opus/opus.h"},          {"zlib", "zlib.h"}};
-
-// The program name finds on PATH, as a shell would.
-static int which(const char *name, char *out, size_t cap) {
-    const char *path = SDL_getenv("PATH");
-    if (!path || !*path) path = "/usr/local/bin:/usr/bin:/bin";
-    for (const char *p = path; *p;) {
-        const char *e = strchr(p, ':');
-        size_t n = e ? (size_t)(e - p) : strlen(p);
-        char dir[PATH_CAP];
-        snprintf(dir, sizeof dir, "%.*s", (int)n, p);
-        if (n) {
-            path_join(out, cap, dir, name);
-            if (file_exists(out) && !access(out, X_OK)) return 1;
-        }
-        p += n + (e ? 1 : 0);
-        if (!e) break;
-    }
-    return 0;
-}
-
-static int ensure_tools(const char *ver, char *tc, size_t cap) {
-    char missing[512] = "", found[PATH_CAP];
-    for (int i = 0; SYS_TOOLS[i]; i++)
-        if (!which(SYS_TOOLS[i], found, sizeof found)) {
-            size_t k = strlen(missing);
-            snprintf(missing + k, sizeof missing - k, "%s%s", k ? ", " : "", SYS_TOOLS[i]);
-        }
-    for (size_t i = 0; i < SDL_arraysize(SYS_HEADERS); i++) {
-        char a[PATH_CAP], b[PATH_CAP];
-        path_join(a, sizeof a, "/usr/local/include", SYS_HEADERS[i].header);
-        path_join(b, sizeof b, "/usr/include", SYS_HEADERS[i].header);
-        if (!file_exists(a) && !file_exists(b)) {
-            size_t k = strlen(missing);
-            snprintf(missing + k, sizeof missing - k, "%s%s", k ? ", " : "", SYS_HEADERS[i].what);
-        }
-    }
-    if (missing[0])
-        return fail("the build needs tools this system does not have: %s. On Ubuntu 24.04 or Linux Mint 22 run "
-                    "'bash %s' in a terminal (it installs them with sudo), then press Install again; on another "
-                    "distribution install the same packages",
-                    missing, P("versions/%s/tools/setup_linux.sh", ver));
-    ui_log("build tools: clang, lld, Ninja, Python and the libraries are installed");
-
-    str_copy(tc, cap, P("toolchain/python"));
-    Buf want = {0};
-    for (int i = 0; PY_PACKAGES[i]; i++) buf_printf(&want, "%s\n", PY_PACKAGES[i]);
-    char *have = read_file(P("toolchain/python/pluckomp-packages.txt"), NULL);
-    char py[PATH_CAP];
-    path_join(py, sizeof py, tc, PY_REL);
-    int ok = have && !strcmp(have, want.s) && file_exists(py);
-    free(have);
-    if (ok) {
-        ui_log("Python environment toolchain/python is there");
-        buf_free(&want);
-        return 0;
-    }
-    remove_tree(tc);
-    mkdirs(P("toolchain"));
-    Tail t = {0};
-    long long code = 0;
-    char py3[PATH_CAP];
-    which("python3", py3, sizeof py3);
-    if (run_cmd(tc, (const char *[]){py3, "-m", "venv", tc, NULL}, g_dir, PK_NONE, 0, &t, NULL, &code)) goto out;
-    if (code) {
-        if (has(&t, "ensurepip"))   // Debian and Ubuntu split venv's pip installer into python3-venv
-            fail("Python's venv module is missing: install python3-venv (sudo apt install python3-venv on Ubuntu and "
-                 "Linux Mint), then press Install again");
-        else explain("Making the Python environment", code, &t);
-        goto out;
-    }
-    const char *pip[16] = {py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--progress-bar",
-                           "off"};
-    int n = 8;
-    for (int i = 0; PY_PACKAGES[i] && n < 15; i++) pip[n++] = PY_PACKAGES[i];
-    pip[n] = NULL;
-    t.n = 0;
-    ui_log("installing the Python packages the tools import, from PyPI");
-    if (run_cmd(tc, pip, g_dir, PK_NONE, 0, &t, NULL, &code)) goto out;
-    if (code) {
-        explain("Installing the Python packages", code, &t);
-        goto out;
-    }
-    if (write_file(P("toolchain/python/pluckomp-packages.txt"), want.s, want.n)) {
-        fail("cannot write toolchain/python/pluckomp-packages.txt");
-        goto out;
-    }
-    buf_free(&want);
-    return 0;
-out:
-    buf_free(&want);
-    remove_tree(tc);   // half made: the next install starts it again
-    return -1;
-}
-#endif
 
 // ---- install
 
 static int preflight(const Game *g) {
     const Settings *s = &g_settings;
+#ifndef _WIN32
+    // The toolchain's programs are Ubuntu 24.04's and run on the host's glibc. The newest symbol version they and
+    // their libraries ask for is GLIBC_2.38, the same as the game's (docs/building.md, What the binary needs).
+    if (version_cmp(gnu_get_libc_version(), "2.38") < 0)
+        return fail("this system's C library is glibc %s, and the build tools and the game need 2.38 or newer. Update "
+                    "the system and try again",
+                    gnu_get_libc_version());
+#endif
 #ifdef _WIN32
     size_t dir_len = utf16_len(g_dir);
     if (dir_len > INSTALL_DIR_MAX)
@@ -956,11 +864,7 @@ static int build_and_install(const char *ver, int first, int total, const char *
     step(i++, total, "Toolchain");
     kill_point("step:toolchain");
     char tc[PATH_CAP];
-#ifdef _WIN32
     if (ensure_toolchain(ver, tc, sizeof tc)) return -1;
-#else
-    if (ensure_tools(ver, tc, sizeof tc)) return -1;
-#endif
     int changed = 0;
     mkdirs(P("work"));
     if (sync_tree(P("versions/%s", ver), P("work/src"), &changed)) return fail("cannot sync work/src: %s", SDL_GetError());

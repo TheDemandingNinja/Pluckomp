@@ -365,32 +365,50 @@ calls are in `installer/src/plat_win.c` and `installer/src/plat_linux.c`.
   assets in `build/release/`: `Pluckomp-<version>-windows-x64.zip`, `pluckomp-toolchain-<id>-windows-x64.zip`,
   `release.json` and `SHA256SUMS`. The code is the files git tracks (`--src` picks another checkout), the translator
   comes from `build/xlate` (`--xlate`), and every packed file passes `tools/check_content.py`'s checks. On Linux
-  (`--platform linux`, the default there) it makes `Pluckomp-<version>-linux-x64.zip` and no toolchain zip, with the
-  launcher and translator marked executable. `--merge DIR... --out DIR` combines the release folders of both platforms
+  (`--platform linux`, the default there) it makes `Pluckomp-<version>-linux-x64.zip` and
+  `pluckomp-toolchain-<id>-linux-x64.zip`, with the
+  launcher and translator marked executable, and takes `--toolchain` as the zip `installer/toolchain_linux.py` made.
+  `--merge DIR... --out DIR` combines the release folders of both platforms
   into one `release.json` and `SHA256SUMS`.
 
 ### Linux
 
-The Linux launcher downloads no toolchain: building with the player's own system is what tools/setup_linux.sh already
-sets up, and a portable Linux toolchain (compiler, glibc sysroot, Python) is a much larger asset to make and pin.
-Its Toolchain step (installer/src/tasks.c ensure_tools) checks that `python3`, `clang`, `clang++`, `ld.lld` and `ninja`
-are on PATH and that the SDL3, Vulkan, VMA, libvpx, Opus and zlib headers are in `/usr/local/include` or `/usr/include`;
-if any is missing it fails with the list and the path of `versions/<version>/tools/setup_linux.sh` to run. Then it
-makes a Python virtual environment in `toolchain/python` with the system's `python3 -m venv` (Debian and Ubuntu need
-`python3-venv`, which setup_linux.sh installs) and installs `cryptography`, `lz4` and `numpy` into it from PyPI;
-`toolchain/python/pluckomp-packages.txt` records the list, and a changed list makes the environment again. The tools
-run with that environment first on PATH and an empty `PLUCKOMP_TOOLCHAIN`, so tools/build_game.py takes clang and
-Ninja from PATH and bundles SDL3, libvpx and Opus into the game as for a developer build. The .NET SDK is not needed:
-the translator comes prebuilt in the release.
+The Linux launcher works as the Windows one does, with a toolchain asset of its own, so that it installs on a machine
+with no compiler, headers or Python packages, a Steam Deck included.
+
+- `python installer/toolchain_linux.py --zip build/launcher/toolchain-linux.zip --sdl3 /usr/local` - the toolchain:
+  Ubuntu 24.04 packages from snapshot.ubuntu.com (clang 20 and lld, glibc's headers and libraries, libstdc++, Ninja,
+  Python 3.12 with numpy, cryptography and lz4, libvpx, Opus, zlib and the Vulkan loader), each checked against the
+  SHA-256 in `installer/toolchain-linux.lock`; the Vulkan headers 1.4.363 and VMA 3.5.0 from their tags; and SDL3
+  3.4.20 from an install prefix (`--sdl3`; `tools/setup_linux.sh` builds one into `/usr/local`). `--lock SNAPSHOT`
+  resolves the packages again in that snapshot (`YYYYMMDDTHHMMSSZ`) and rewrites the lock; `--cache DIR` keeps the
+  downloads; `--extract ZIP DIR` unpacks a toolchain zip as the launcher does. Needs Python 3.14+ or the `zstd`
+  command. About 154 MiB zipped,
+  511 MiB unpacked.
+- The zip is a sysroot: `usr/` from the packages, with glibc's own shared libraries and loader moved to `lib/` and
+  `lib64/`, where its `libc.so` linker script names them, and `usr/local/` with SDL3, the Vulkan headers and VMA. Its
+  symbolic links are zip entries with the Unix link mode, which the launcher's unzip makes again (only links that stay
+  inside the folder). Package licences are in `usr/share/doc/<package>/copyright`.
+- The tools run from it on the host's glibc: the launcher puts `usr/bin` and `usr/lib/llvm-20/bin` first on PATH and
+  `usr/lib/x86_64-linux-gnu`, `usr/local/lib` and `usr/lib/llvm-20/lib` (not `lib/`) on LD_LIBRARY_PATH, sets
+  `OPENSSL_MODULES` to `usr/lib/x86_64-linux-gnu/ossl-modules` (Ubuntu's libcrypto looks for its providers in
+  `/usr/lib/x86_64-linux-gnu/ossl-modules`, which SteamOS lacks, and `cryptography` fails without the legacy one)
+  and `PLUCKOMP_TOOLCHAIN`, and runs Ubuntu's `usr/bin/python3.12`, which finds its library beside itself. The newest
+  glibc symbol version the toolchain's programs and libraries need is 2.38, the same as the game's, and the install
+  checks the host has it.
+- With `PLUCKOMP_TOOLCHAIN` set on Linux, `tools/build_game.py` and `installer/build_launcher.py` take clang, lld and
+  Ninja from the toolchain and compile and link with `--sysroot` set to it, and the game bundles the toolchain's SDL3,
+  libvpx and Opus. The game it builds needs glibc 2.38, as before.
+- `tests/linux_toolchain_smoke.py`, run with the toolchain's Python in that environment, imports the packages and
+  compiles all of `runtime/` with the toolchain against a made-up module layout; the release workflow runs it on
+  Ubuntu and in an Arch Linux container, the base of SteamOS.
 
 Other differences from Windows: downloads go through the system's `libcurl.so.4`, loaded at run time (HTTPS only,
 redirects to HTTPS only); the build tools run in a process group of their own that the launcher ends when it exits or
 gets SIGINT, SIGTERM or SIGHUP, and that the kernel's parent-death signal ends if the launcher is killed; the game
 starts in a session of its own (`setsid`), so it outlives the launcher; programs copied into `game/` are made
 executable again (`plat_make_executable`); and the DLSS download is not offered yet, as the launcher has no pinned
-`libnvidia-ngx-dlss.so` to fetch. SteamOS has no compiler or headers, so on a Steam Deck the launcher's install needs
-a development container (distrobox with Ubuntu 24.04, for example) or a build made on another machine
-(tools/package_linux.py).
+`libnvidia-ngx-dlss.so` to fetch.
 
 ### Settings file
 
@@ -433,7 +451,8 @@ For each install the launcher writes `work/extract.toml` from it for `tools/extr
 `.github/workflows/release.yml` runs on a pushed tag `v<VERSION>` (or by hand): its Windows job builds the toolchain,
 the translator and the launcher (with the toolchain it ships) and runs `make_release.py`; its Linux job, on Ubuntu
 24.04, runs `tools/setup_linux.sh` (with `PLUCKOMP_SKIP_DOTNET=1`, .NET coming from `actions/setup-dotnet`) and builds
-the Linux translator, launcher and zip; its publish job merges the two (`make_release.py --merge`) and attaches the
+the Linux toolchain (with the SDL3 that script built), smoke-tests it on Ubuntu and in Arch Linux, and builds the
+Linux translator, the launcher (with the toolchain it ships) and the zip; its publish job merges the two (`make_release.py --merge`) and attaches the
 assets to a **draft** release whose body is `docs/releases/<VERSION>.md` (the run fails without it). Running it again for the same
 tag replaces the assets and notes of that draft; a published release is left alone. Publishing the draft on GitHub is what makes it the latest release the launchers see. By hand, the
 same: `installer/toolchain.py --out`, `tools/build_xlate.py`, `installer/build_launcher.py` with `PLUCKOMP_TOOLCHAIN`,

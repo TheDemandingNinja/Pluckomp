@@ -62,30 +62,65 @@ jobs:
           retention-days: 7
 
   linux:
-    # Ubuntu 24.04, the system tools/setup_linux.sh is written for: the launcher and translator need glibc 2.39 at most,
-    # which SteamOS 3 and current distributions have.
+    # Ubuntu 24.04, the system tools/setup_linux.sh is written for and the toolchain's packages come from.
     runs-on: ubuntu-24.04
+    env:
+      TC: ${{ github.workspace }}/build/launcher/toolchain-linux
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"   # installer/toolchain_linux.py unpacks zstd
 
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
       - name: Content guard
-        run: python3 tools/check_content.py
+        run: python tools/check_content.py
 
-      - name: Build tools (clang 20, lld, SDL3 3.4.20 and the rest; .NET from setup-dotnet)
+      - name: Build tools (clang 20 for NativeAOT, SDL3 3.4.20 into /usr/local; .NET from setup-dotnet)
         run: PLUCKOMP_SKIP_DOTNET=1 bash tools/setup_linux.sh
 
-      - name: Shader translator
-        run: python3 tools/build_xlate.py
+      - uses: actions/cache@v4
+        with:
+          path: build/linux-toolchain-cache
+          key: toolchain-linux-${{ hashFiles('installer/toolchain-linux.lock') }}
 
-      - name: Launcher
-        run: python3 installer/build_launcher.py --out build/launcher/bin
+      - name: Toolchain (pinned Ubuntu 24.04 packages, SDL3 from /usr/local)
+        run: |
+          python installer/toolchain_linux.py --zip build/launcher/toolchain-linux.zip --cache build/linux-toolchain-cache --sdl3 /usr/local
+          python installer/toolchain_linux.py --extract build/launcher/toolchain-linux.zip "$TC"
+
+      - name: Toolchain smoke test (its Python and packages; runtime/ compiled with it)
+        run: |
+          PATH="$TC/usr/bin:$TC/usr/lib/llvm-20/bin:$PATH" \
+          LD_LIBRARY_PATH="$TC/usr/lib/x86_64-linux-gnu:$TC/usr/local/lib:$TC/usr/lib/llvm-20/lib" \
+          OPENSSL_MODULES="$TC/usr/lib/x86_64-linux-gnu/ossl-modules" \
+          PLUCKOMP_TOOLCHAIN="$TC" "$TC/usr/bin/python3.12" -E -s tests/linux_toolchain_smoke.py
+
+      - name: Toolchain smoke test in Arch Linux (the base of SteamOS)
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w archlinux:latest bash -c '
+            TC=/w/build/launcher/toolchain-linux
+            PATH="$TC/usr/bin:$TC/usr/lib/llvm-20/bin:$PATH" \
+            LD_LIBRARY_PATH="$TC/usr/lib/x86_64-linux-gnu:$TC/usr/local/lib:$TC/usr/lib/llvm-20/lib" \
+            OPENSSL_MODULES="$TC/usr/lib/x86_64-linux-gnu/ossl-modules" \
+            PLUCKOMP_TOOLCHAIN="$TC" "$TC/usr/bin/python3.12" -E -s tests/linux_toolchain_smoke.py'
+
+      - name: Shader translator
+        run: python tools/build_xlate.py
+
+      - name: Launcher, built with the toolchain it ships
+        run: |
+          PATH="$TC/usr/bin:$TC/usr/lib/llvm-20/bin:$PATH" \
+          LD_LIBRARY_PATH="$TC/usr/lib/x86_64-linux-gnu:$TC/usr/local/lib:$TC/usr/lib/llvm-20/lib" \
+          OPENSSL_MODULES="$TC/usr/lib/x86_64-linux-gnu/ossl-modules" \
+          PLUCKOMP_TOOLCHAIN="$TC" "$TC/usr/bin/python3.12" -E -s installer/build_launcher.py --out build/launcher/bin
 
       - name: Release assets
-        run: python3 installer/make_release.py --platform linux --launcher build/launcher/bin --xlate build/xlate --out build/release
+        run: python installer/make_release.py --platform linux --launcher build/launcher/bin --xlate build/xlate --toolchain build/launcher/toolchain-linux.zip --out build/release
 
       - uses: actions/upload-artifact@v4
         with:
@@ -127,7 +162,7 @@ jobs:
           tag="v$version"
           notes="docs/releases/$version.md"
           test -f "$notes" || { echo "missing $notes"; exit 1; }
-          assets=(build/release/Pluckomp-*-windows-x64.zip build/release/Pluckomp-*-linux-x64.zip build/release/pluckomp-toolchain-*.zip build/release/release.json build/release/SHA256SUMS)
+          assets=(build/release/Pluckomp-*-windows-x64.zip build/release/Pluckomp-*-linux-x64.zip build/release/pluckomp-toolchain-*-windows-x64.zip build/release/pluckomp-toolchain-*-linux-x64.zip build/release/release.json build/release/SHA256SUMS)
           if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
             test "$draft" = "true" || { echo "$tag is already published"; exit 1; }
             gh release view "$tag" --json assets --jq '.assets[].name' | while read -r name; do

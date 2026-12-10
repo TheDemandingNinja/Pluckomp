@@ -147,8 +147,10 @@ to ship), archives are read with zlib (already linked into the runtime), hashes 
 Python or C# would need its own interpreter or runtime before the toolchain exists, and it is the launcher that
 fetches the toolchain and replaces itself; C on SDL3 is one small executable with two DLLs. The platform calls are in
 `installer/src/plat_win.c` and `installer/src/plat_linux.c`. The Linux launcher (`Pluckomp`, with `libSDL3.so.0`)
-downloads through the system's libcurl and fetches no toolchain: it builds with the system's clang, Ninja, Python and
-libraries (`tools/setup_linux.sh`) and keeps the Python packages in a virtual environment of its own, `toolchain/python`
+downloads through the system's libcurl, and its toolchain asset is a sysroot of pinned Ubuntu 24.04 packages
+(`installer/toolchain_linux.py`, `installer/toolchain-linux.lock`): clang, lld, Ninja, glibc's and libstdc++'s
+development files, Python 3.12 with its packages, and the runtime's libraries, run from the launcher's folder on the
+host's glibc. A Steam Deck has no compiler and a read-only system, so this is what lets it install there
 (docs/building.md, Launcher, Linux).
 
 #### Release and folder layout
@@ -161,8 +163,8 @@ A release carries these assets:
   id and SHA-256). Made by `installer/make_release.py` from the files git tracks plus the two built programs, and
   checked with `tools/check_content.py`. This is the file a player downloads and unzips.
 - `pluckomp-toolchain-<id>-windows-x64.zip`: the toolchain.
-- `Pluckomp-<version>-linux-x64.zip`: the Linux launcher (`Pluckomp`, `libSDL3.so.0`) and `versions/<version>/` as
-  above, with the Linux translator and without `toolchain.json`.
+- `Pluckomp-<version>-linux-x64.zip` and `pluckomp-toolchain-<id>-linux-x64.zip`: the Linux launcher (`Pluckomp`,
+  `libSDL3.so.0`) and `versions/<version>/` as above, with the Linux translator, and the Linux toolchain.
 - `release.json`: the version and the SHA-256 and size of each asset, of both platforms. The launcher checks every download against it
   (the launcher zip) or against `toolchain.json` (the toolchain) before it unpacks anything.
 
