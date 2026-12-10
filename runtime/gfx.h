@@ -151,6 +151,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n);
 // movie decoders owe
 void movie_tick(Cpu *c);
 void gfx_present_shot(const char *path);                   // gfx_present.c: the next present's window image as a PNG
+int gfx_present_shot_pending(void);                       // 1 until that PNG is saved
 void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);   // boot.c; fatal on a write error
 int gfx_replay_async(void);                                // vk_backend.c: PLUCKOMP_REPLAY_ASYNC in effect
 void vk_pipeline_async_enable(void);                       // vk_pipeline.c: pipelines build in the background

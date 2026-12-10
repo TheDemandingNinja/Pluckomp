@@ -294,7 +294,9 @@ their movement takes 1/30 s for a frame (its stuck checks, the move target), the
 (`recomp/patches.py`, issue 9).
 
 `PLUCKOMP_MENU_TEST=N` opens the menu at present N and saves each page as `menu-test-<page>.png` (in
-`PLUCKOMP_MENU_TEST_DIR`, default the working directory), 10 presents apart, and closes it 30 presents later.
+`PLUCKOMP_MENU_TEST_DIR`, default the working directory), and closes it 30 presents after the last. A page is shot
+once the present thread has painted it, and the next page waits for the saved shot (and at least 10 presents), so
+slow presents after a load cannot shift the pages (runtime/menu.c menu_test_frame).
 
 The F1 menu has a hidden Debug tab for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
 `debug_menu = 1` typed into `settings.ini` in the profile turns it on, read at start; nothing else does, and the menu
@@ -426,9 +428,45 @@ and set `api = 'http://127.0.0.1:8765'` in the test folder's `launcher.toml`. `-
 On Linux `tools/build_game.py` copies `libSDL3.so.0`, `libvpx.so.9` and `libopus.so.0` beside the binary, with their
 licences in `licenses/`, and links with an RPATH of `$ORIGIN` (DT_RPATH, which the loader searches before
 `LD_LIBRARY_PATH`), so the build folder carries what SteamOS or an older Steam Runtime lacks; `--no-bundle` leaves
-them out. The Vulkan loader, zlib and glibc always come from the system or the runtime. A copied folder also needs the
-translator: the runtime looks for `xlate/pluckomp_xlate` in the folders above the binary (runtime/gfx_shader.c
-init_paths), so keep `xlate/` beside the build folder.
+them out. The Vulkan loader, zlib and glibc always come from the system or the runtime. The build folder also needs
+the translator: the runtime looks for `xlate/pluckomp_xlate` in the folders above the binary (runtime/gfx_shader.c
+init_paths), so keep `xlate/` beside the build folder, or package it.
+
+### A folder to copy to a Deck
+
+`tools/package_linux.py` (Linux only) makes a folder that runs on its own:
+
+```
+.venv-linux/bin/python tools/package_linux.py --build ~/pluckomp-linux/<title>-v<version> --out ~/pluckomp-linux/deck/Pluckomp
+```
+
+It holds `pluckomp` with the bundled libraries and `licenses/` (with this project's licence and notices), the
+translator (`pluckomp_xlate` and `pluckomp_xlate.id` beside `pluckomp`, which init_paths tries first), the build's
+`shader-cache/` and `pipeline-keys.bin`, `pluckomp.sh` and a README; `--no-caches` leaves the two caches out. 446 MiB
+for v2.0.0 (136 MiB as a .tar.gz), of which `pluckomp` is 407 MiB. The caches are safe to carry: a shader whose cache
+key differs on the other machine (another translator, other host answers, runtime/gfx_shader.c gfx_shader_set_host)
+is translated again there from its stored input (`shader-cache/in/`), and the boot prewarm builds the pipelines met
+here from `pipeline-keys.bin`. `pipeline-cache.bin` is not copied: it is the driver's own blob, which another GPU or
+driver rejects by its header.
+
+`pluckomp.sh [GAME_DIR] [options]` passes `--exefs`, `--romfs` and `--profile ./profile`; the binary's own default
+paths point into the checkout it was built from (`modules.c` `rt_default_exefs`, `rt_default_romfs`). GAME_DIR holds
+the game's `exefs/` and `romfs/` (`build/extract/<title>/<version>/`, 11 GB for v2.0.0, copied separately); without it
+the first line of `game-dir.txt` beside the script names it, else `./game`. A `--profile` among the options wins. The
+log goes to `logs/pluckomp.log` and Mesa's shader cache to `mesa-cache/` in the folder.
+
+What the folder carries from the game: `pluckomp` is the game's code recompiled, and `modules.c` bakes into it the
+module layout, the ExeFS files' SHA-256 (checked at load) and the two default paths; the shader cache holds the game's
+shaders (`in/`) and their SPIR-V. Nothing else: no ExeFS, RomFS or keys. Like the build folder, it is for the user's
+own machines and stays out of the repository (the tool refuses an `--out` inside the checkout). The Switch's shared
+fonts, which only Chinese and Korean text needs, are read from `shared-fonts/` beside the binary or
+`<romfs>/../../firmware/shared-fonts` (runtime/ov_system.c ov_shared_font_dir); the tool copies none.
+
+Checked from a copy at `~/pluckomp-linux/deck-copy/Pluckomp` with the game in its `game/`: `--selftest` and the
+level_skip run to present 4000 in SteamLinuxRuntime_4 (`ldd` there shows the folder's SDL3, libvpx and Opus),
+`strace` of a 600-present run shows no file access under the checkout, and with an empty `PLUCKOMP_SHADER_CACHE` the
+shaders come from the folder's `pluckomp_xlate`. Run as a non-Steam game through `pluckomp.sh` it passes level_skip
+too.
 
 Where it runs: SteamOS 3 and SteamLinuxRuntime_4 (Debian 13, glibc 2.41, which also ships SDL3 3.4.18, libvpx 9 and
 Opus). Steam Linux Runtime 3.0 (sniper, Debian 12) has glibc 2.36, too old for a build made on Ubuntu 24.04 (glibc
@@ -487,11 +525,36 @@ present 4000 at 30 fps, 1280x720 window):
 | Steam, nested gamescope -r 60 | mailbox, fifo_latest_ready, fifo | mailbox | 29.2 fps | 14.4 fps | 33.36 ms |
 | nested gamescope -r 60, no Steam | mailbox, fifo_latest_ready, fifo | mailbox | 29.6 fps | 21.2 fps | 33.37 ms |
 
-The longest present is the level's load (1.2-1.5 s) in every run. The lower 1% low of the gamescope run under Steam
-comes from two stretches of 12 frames of 70-100 ms each early on (frames 197-208 and 330-342), spent in none of the
-waits the perf trace counts; the same run outside Steam has none. One run each on a desktop in use, so the cause is not
-isolated. The window keeps its size under Steam, F1 opens and closes the menu, and the menu test's pages save as without
-Steam. Opening the overlay itself (Shift+Tab) was not tried.
+The longest present is the level's load (1.2-1.5 s) in every run. The first Steam + gamescope run (14.4 fps 1% low)
+had two stretches of 12 frames of 70-100 ms each early on (presents 197-208 and 330-342) that the perf trace's waits
+do not cover. Repeated on an idle desktop, alternating, they did not come back:
+
+| Run (idle desktop) | Mean | 1% low | Max |
+|---|---|---|---|
+| Steam, nested gamescope -r 60, run 1 | 29.5 fps | 21.2 fps | 1186 ms |
+| nested gamescope -r 60, no Steam, run 1 | 29.5 fps | 21.1 fps | 1251 ms |
+| Steam, nested gamescope -r 60, run 2 | 29.5 fps | 21.2 fps | 1185 ms |
+| nested gamescope -r 60, no Steam, run 2 | 29.4 fps | 21.2 fps | 1384 ms |
+
+In all four the presents over 60 ms fall in the same places, the loads and scene changes around presents 600-720,
+1020-1080, 1200-1260 and 1440-1500, so the 1% low under gamescope (21 against 24-25 fps without it) is gamescope's
+and the game's, not Steam's. The first run's stretches came from something else on the desktop at the time; with
+nothing to reproduce, Steam's Fossilize layer (`ENABLE_VK_LAYER_VALVE_steam_fossilize_1=0`) was not tried. The window
+keeps its size under Steam, F1 opens and closes the menu, and the menu test's pages save as without Steam. Opening the overlay itself (Shift+Tab) was not tried.
+
+Steam Input, with a DualSense on USB and the "Pluckomp plain" shortcut (Steam client of December 2026). In each case
+the game reports one pad, `input: gamepad "DualSense Wireless Controller" is the Pro Controller`; its buttons and
+sticks work, it rumbles (`input: first rumble`), and Options and Create together open and close the F1 menu:
+
+| Controller setting of the shortcut | What SDL sees |
+|---|---|
+| Default | the real DualSense (054c:0ce6), read directly: Steam made no virtual pad for it and does not list it in `SDL_GAMECONTROLLER_IGNORE_DEVICES` |
+| Enable Steam Input | Steam's virtual pad (28de:11ff, "Microsoft X-Box 360 pad 0"), which SDL names after the real pad; the DualSense is on the ignore list |
+| Disable Steam Input | the real DualSense, as with the default |
+
+Over Bluetooth the pad did not come up at all on this desktop: BlueZ refused its HID link ("Rejected connection from
+!bonded device"), as the pairing had not bonded; pairing it again from `bluetoothctl` (pair, trust, connect) or a USB
+cable fixes that.
 
 ### Steam Deck defaults
 
@@ -534,8 +597,9 @@ refresh rate` and `shown: run` lines. In Game Mode, use the script above as the 
    `PLUCKOMP_MEMORY=import` and with `PLUCKOMP_MEMORY=mirror`, and compare the mean, the 1% low and the
    `frametime:` lines.
 5. Steam Input with the Deck's own controls: `input: SDL gamepads, 1 connected` with Steam's virtual pad, the game's
-   buttons, and the F1 menu from Start and Back pressed together (the Deck keeps Guide). Not checked here: no gamepad
-   was connected to this desktop.
+   buttons, rumble, and the F1 menu from Start and Back pressed together (the Deck keeps Guide). On this desktop a
+   DualSense passed all of that with Steam Input on and off (above); the Deck's built-in controls only come through
+   Steam Input.
 
 ## Checks
 

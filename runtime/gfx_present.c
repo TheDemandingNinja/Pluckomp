@@ -825,6 +825,13 @@ void gfx_present_shot(const char *path) {
     plat_rmutex_unlock(&g_pl);
 }
 
+int gfx_present_shot_pending(void) {
+    plat_rmutex_lock(&g_pl);
+    int pending = g_shot_path[0] != 0;
+    plat_rmutex_unlock(&g_pl);
+    return pending;
+}
+
 void vk_present_flip(void) {
     plat_rmutex_lock(&g_pl);
     flip_one();

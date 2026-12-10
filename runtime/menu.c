@@ -139,7 +139,11 @@ static const Row display_rows[] = {
      "monitors. Window: the window's shape. Applies at the next start.", 1},
     {"PLUCKOMP_ASPECT", "ASPECT RATIO", aspect_choices, N(aspect_choices),
      "Fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
-     "window. Takes effect on Apply.", 0, gfx_res_apply},   // on Linux the game resolution follows the fitted picture
+     "window. Takes effect on Apply.", 0,
+#ifdef __linux__
+     gfx_res_apply   // on Linux the game resolution follows the fitted picture (gfx_res.c out_scale_of)
+#endif
+    },
     // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
     {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
      "The window's size, or the monitor's mode in fullscreen. The game, its menus and HUD render at it. "
@@ -951,49 +955,77 @@ static void mouse(const SDL_Event *e) {
 }
 
 // ---- test hook
-// PLUCKOMP_MENU_TEST=<present>: at that present the menu opens on its main screen, 10 presents later on the Settings
-// screen at its first tab, and each tab after that, then the Map controls page, 10 presents apart; the last present of each page saves the window
-// image as menu-test-main.png, menu-test-<tab>.png in PLUCKOMP_MENU_TEST_DIR (default: the working directory). 30
-// presents after the last page the menu closes. The game's input is left alone (no input_release), so a run with an input script keeps its clock.
+// PLUCKOMP_MENU_TEST=<present>: at that present the menu opens on its main screen, then the Settings screen at each
+// tab in turn, then the Map controls page; each page's window image is saved as menu-test-main.png,
+// menu-test-<tab>.png in PLUCKOMP_MENU_TEST_DIR (default: the working directory). A page is shot once it is on
+// screen: menu_paint counts the panels it paints (g_paints), and the shot is asked for after the second paint that
+// began after the page was set (the first may have read the page before), so the present that takes it (the one after
+// the request, gfx_present.c present_image) shows that page. The next page waits until the shot is saved and at least
+// 10 game presents have passed, so slow presents (after a load, under gamescope) cannot shift the pages. 30 presents
+// after the last shot the menu closes. The game's input is left alone (no input_release), so a run with an input
+// script keeps its clock.
+static volatile uint32_t g_paints;   // menu_paint: panels painted by the present thread
+
+#define TEST_MIN_PRESENTS 10    // game presents a page stays at least
+#define TEST_TIMEOUT 600        // game presents a page waits for its shot before the hook gives it up
+
+static void test_shot_name(int page, int pages, char *name, size_t cap) {
+    if (!page) {
+        snprintf(name, cap, "main");
+        return;
+    }
+    snprintf(name, cap, "%s", tabs[page == pages ? TAB_MAP : page - 1].name);
+    for (char *p = name; *p; p++) *p = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p == ' ' ? '-' : *p);
+}
+
 void menu_test_frame(uint64_t n) {
-    static uint64_t at = (uint64_t)-1;
+    static uint64_t at = (uint64_t)-1, since, closing;   // since: the present the page was set
+    static int page = -1, asked;
+    static uint32_t paints0;
     if (at == (uint64_t)-1) {
         const char *e = cfg_get("PLUCKOMP_MENU_TEST");
         at = e ? strtoull(e, NULL, 10) : 0;
         if (at) rt_log("menu: test hook: open at present %llu", (unsigned long long)at);
     }
     if (!at || n < at) return;
-    uint64_t k = n - at, page = k / 10;
     int pages = TAB_COUNT + 1;   // the tabs and Map controls
-    if (page > (uint64_t)pages) {
-        // The host's presents can trail the game's by a few at a high frame rate: the last shot is only taken at
-        // the host present that follows the request, so the menu stays open a while longer.
-        if (k == (pages + 4) * 10ull) {
+    if (closing) {
+        if (n >= closing) {
             st(&g_open, 0);
             at = 0;
             rt_log("menu: test hook: closed");
         }
         return;
     }
-    if (k % 10 == 0) {
-        st(&g_screen, page ? SCREEN_SETTINGS : SCREEN_MAIN);
-        st(&g_sel, ITEM_SETTINGS);
-        st(&g_tab, !page ? 0 : (int)page == pages ? TAB_MAP : (int)page - 1);
-        st(&g_row, 0);
-        st(&g_scroll, 0);
-        st(&g_open, 1);
-    } else if (k % 10 == 9) {
-        const char *dir = cfg_get("PLUCKOMP_MENU_TEST_DIR");
-        char path[1024], name[32];
-        if (page) {
-            snprintf(name, sizeof name, "%s", tabs[(int)page == pages ? TAB_MAP : page - 1].name);
-            for (char *p = name; *p; p++) *p = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p == ' ' ? '-' : *p);
-        } else {
-            snprintf(name, sizeof name, "main");
+    if (page >= 0) {
+        uint32_t painted = __atomic_load_n(&g_paints, __ATOMIC_ACQUIRE) - paints0;
+        if (!asked && painted >= 2) {
+            const char *dir = cfg_get("PLUCKOMP_MENU_TEST_DIR");
+            char path[1024], name[32];
+            test_shot_name(page, pages, name, sizeof name);
+            snprintf(path, sizeof path, "%s%smenu-test-%s.png", dir ? dir : "", dir ? "/" : "", name);
+            gfx_present_shot(path);
+            asked = 1;
         }
-        snprintf(path, sizeof path, "%s%smenu-test-%s.png", dir ? dir : "", dir ? "/" : "", name);
-        gfx_present_shot(path);
+        int saved = asked && !gfx_present_shot_pending();
+        if (!saved && n - since < TEST_TIMEOUT) return;
+        if (!saved) rt_log("menu: test hook: page %d not shot in %d presents (%u painted)", page, TEST_TIMEOUT, painted);
+        else if (n - since < TEST_MIN_PRESENTS) return;
+        if (page == pages) {
+            closing = n + 30;
+            return;
+        }
     }
+    page++;
+    st(&g_screen, page ? SCREEN_SETTINGS : SCREEN_MAIN);
+    st(&g_sel, ITEM_SETTINGS);
+    st(&g_tab, !page ? 0 : page == pages ? TAB_MAP : page - 1);
+    st(&g_row, 0);
+    st(&g_scroll, 0);
+    st(&g_open, 1);
+    paints0 = __atomic_load_n(&g_paints, __ATOMIC_ACQUIRE);
+    since = n;
+    asked = 0;
 }
 
 // ---- the FPS overlay
@@ -1221,4 +1253,5 @@ void menu_paint(uint8_t *dst, int w, int h, int bgra) {
     ui_fill(&cv, 1, 1, W - 2, H - 2, C_BG);
     if (paint_screen == SCREEN_SETTINGS) paint_settings(&cv);
     else paint_main(&cv);
+    __atomic_fetch_add(&g_paints, 1, __ATOMIC_RELEASE);   // the test hook's sign that the page is on screen
 }
