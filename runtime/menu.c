@@ -139,7 +139,7 @@ static const Row display_rows[] = {
      "monitors. Window: the window's shape. Applies at the next start.", 1},
     {"PLUCKOMP_ASPECT", "ASPECT RATIO", aspect_choices, N(aspect_choices),
      "Fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
-     "window. Takes effect on Apply.", 0},
+     "window. Takes effect on Apply.", 0, gfx_res_apply},   // the game resolution follows the fitted picture
     // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
     {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
      "The window's size, or the monitor's mode in fullscreen. The game, its menus and HUD render at it. "

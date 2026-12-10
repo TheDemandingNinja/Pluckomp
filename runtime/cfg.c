@@ -63,8 +63,8 @@ static const struct { const char *name, *def; } defaults[] = {
 // On a Steam Deck these replace the defaults above; the environment and settings.ini still win (cfg_value). The
 // Deck's screen is 1280x800: borderless covers it (in Game Mode gamescope shows the window over the whole screen, in
 // Desktop Mode the window covers the monitor), and the present letterboxes the 16:9 picture into it
-// (gfx_present.c gfx_fit_rect). Handheld console mode has the game render at the console's handheld 720 lines, which
-// the 800-line screen shows at a scale of 1.11 (gfx_res.c), where docked renders for 1080 and is scaled down.
+// (gfx_present.c gfx_fit_rect). Handheld console mode has the game render at the console's handheld 1280x720, the size
+// the 16:9 picture is shown at on that screen (gfx_res.c out_scale_of), where docked renders for 1080 and is scaled down.
 static const struct { const char *name, *def; } deck_defaults[] = {
     {"PLUCKOMP_WINDOW_SIZE", "1280x800"},
     {"PLUCKOMP_FULLSCREEN", "1"},   // borderless while PLUCKOMP_WINDOW_MODE is unset (gfx_present.c gfx_cfg_window_mode)

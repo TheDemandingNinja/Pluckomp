@@ -487,8 +487,11 @@ present 4000 at 30 fps, 1280x720 window):
 | Steam, nested gamescope -r 60 | mailbox, fifo_latest_ready, fifo | mailbox | 29.2 fps | 14.4 fps | 33.36 ms |
 | nested gamescope -r 60, no Steam | mailbox, fifo_latest_ready, fifo | mailbox | 29.6 fps | 21.2 fps | 33.37 ms |
 
-The longest present is the level's load (1.2-1.5 s) in every run. The lower 1% low of the gamescope run under Steam comes from two stretches of 12 frames of 70-100 ms each early on (frames 197-208 and 330-342), spent in none of the waits the perf trace counts; the same run outside Steam has none. One run each on a desktop in use, so the cause is not isolated. The window keeps its size under Steam, F1 opens and
-closes the menu, and the menu test's pages save as without Steam. Opening the overlay itself (Shift+Tab) was not tried.
+The longest present is the level's load (1.2-1.5 s) in every run. The lower 1% low of the gamescope run under Steam
+comes from two stretches of 12 frames of 70-100 ms each early on (frames 197-208 and 330-342), spent in none of the
+waits the perf trace counts; the same run outside Steam has none. One run each on a desktop in use, so the cause is not
+isolated. The window keeps its size under Steam, F1 opens and closes the menu, and the menu test's pages save as without
+Steam. Opening the overlay itself (Shift+Tab) was not tried.
 
 ### Steam Deck defaults
 
@@ -497,9 +500,10 @@ in `/sys/class/dmi/id/board_name`; `SteamDeck=0` turns it off) the Linux build s
 (runtime/cfg.c deck_defaults): window size 1280x800, borderless, and the handheld console mode. The log says so in a
 `cfg: Steam Deck (...)` line. The environment and `settings.ini` still win over them, as over every default.
 
-Handheld fits the Deck's screen better: the game draws its field at the console's handheld 1280x720 and the render
-scale takes it to 1422x800 for the 800-line screen with no upscale, where docked draws 1600x900, which the scale
-turns into 1185x667 and FSR 1 upscales to 1422x800. The present then fits the 16:9 picture into 1280x720 between bars.
+Handheld fits the Deck's screen better. The game resolution follows the height of the picture fitted into the window
+(runtime/gfx_res.c out_scale_of), 720 lines of the 1280x800 screen with 40-row bars above and below, so in handheld mode
+the game draws its field, menus and HUD at the console's own 1280x720 with no scaling at all, where docked draws
+1600x900, which the scale turns into 1067x600 and FSR 1 upscales to 1280x720.
 To try the defaults on another machine, set `SteamDeck=1` and run in a 1280x800 nested gamescope, where borderless gets
 the Deck's screen size (on a larger monitor borderless takes the monitor's size):
 
