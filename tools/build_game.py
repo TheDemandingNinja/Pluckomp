@@ -56,6 +56,9 @@ if WIN:
     RT_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
     CXX_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
     LINK_FLAGS += ['-L', str(CLANG64 / 'lib')]
+else:
+    # tools/setup_linux.sh installs SDL3 into /usr/local, which clang, unlike gcc, does not search for libraries.
+    LINK_FLAGS += ['-L/usr/local/lib']
 LINK_LIBS = (['-lbcrypt', '-lsynchronization', '-lntdll', '-lwinmm', '-lvulkan-1', '-lSDL3', '-luser32', '-lgdi32',
               '-lshell32', '-lole32', '-l:libvpx.a', '-l:libz.a', '-l:libopus.a', '-l:libwinpthread.a', '-Wl,-Bstatic', '-lc++', '-Wl,-Bdynamic'] if WIN
              else ['-lvulkan', '-lSDL3', '-lvpx', '-lz', '-lopus', '-l:libstdc++.a', '-lm', '-ldl'])

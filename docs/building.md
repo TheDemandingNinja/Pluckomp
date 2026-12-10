@@ -13,7 +13,18 @@
 - .NET 10 SDK and the Visual Studio Build Tools (C++), for the NativeAOT shader translator
 - Git
 
-Linux: the same with the distribution's clang, ninja, Python and Vulkan SDK.
+## Toolchain (Linux)
+
+On Ubuntu 24.04 or Linux Mint 22, `bash tools/setup_linux.sh` installs everything through apt and sudo: clang 20 (as
+`clang` in `/usr/local/bin`), lld, Ninja, glslc, spirv-tools, the Vulkan loader, libvpx, Opus, zlib, and the .NET 10
+SDK with NativeAOT. It also builds the versions the Windows toolchain pins from their upstream tags into `/usr/local`:
+SDL3 3.4.20, the Vulkan headers 1.4.363 and the Vulkan Memory Allocator 3.5.0 header. Other distributions need the same
+packages. Then `python3 -m venv .venv-linux` and `.venv-linux/bin/pip install -r requirements.txt`; `.venv` is left to
+Windows, so one checkout can serve both systems.
+
+A checkout shared with Windows should build into a folder of its own, for example
+`python tools/build_game.py --out ~/pluckomp-linux/<title>-v<version>`, so the two builds do not overwrite each other's
+Ninja state and objects. `build/extract` and `generated/` can be shared.
 
 ## One-time setup
 

@@ -4,6 +4,7 @@
 # Toolchain binaries and Python environments
 /toolchain/
 /.venv/
+/.venv-linux/
 __pycache__/
 
 # Personal paths to game files and keys
