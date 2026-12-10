@@ -274,6 +274,15 @@ def free_ram():
         st.dwLength = ctypes.sizeof(st)
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
         return st.ullAvailPhys
+    # MemAvailable counts the page cache the kernel can drop. SC_AVPHYS_PAGES is MemFree only, which is near zero
+    # right after the game is extracted (gigabytes sit in the cache) and held the build to one compile at a time.
+    try:
+        with open('/proc/meminfo') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
     return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
 
 

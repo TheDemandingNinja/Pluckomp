@@ -26,6 +26,20 @@
 #define DLSS_SIZE 58956912ull
 #define DLSS_LICENSE_URL "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
 
+// The files a release and an install hold, by platform. Linux has no Windows-style extensions, and its game and
+// launcher bundle the shared libraries SteamOS and older distributions lack (tools/build_game.py BUNDLED_SOS).
+#ifdef _WIN32
+#define LAUNCHER_EXE "Pluckomp.exe"
+#define GAME_EXE "pluckomp.exe"
+#define XLATE_EXE "pluckomp_xlate.exe"
+#define PLAT_NAME "windows-x64"
+#else
+#define LAUNCHER_EXE "Pluckomp"
+#define GAME_EXE "pluckomp"
+#define XLATE_EXE "pluckomp_xlate"
+#define PLAT_NAME "linux-x64"
+#endif
+
 #define PATH_CAP 1024
 #define MAX_UPDATES 8
 // Windows' MAX_PATH less the terminating NUL: the longest path a program without long path support can open, and
@@ -109,7 +123,7 @@ typedef struct {
 void settings_load(Settings *s, const char *path);
 int settings_save(const Settings *s, const char *path);
 
-// ---- plat_win.c: what SDL does not give
+// ---- plat_win.c, plat_linux.c: what SDL does not give
 
 void plat_init(void);                                       // the job that ends our children with us
 uint64_t plat_free_disk(const char *path);                  // bytes free for the caller on path's volume
@@ -117,12 +131,13 @@ uint64_t plat_avail_memory(void);                           // physical memory f
 uint64_t plat_total_memory(void);
 int plat_ngx_core(void);                                    // NVIDIA's driver has its NGX core (DLSS can run)
 int plat_rename(const char *from, const char *to);          // replaces to; 0 on success
+int plat_make_executable(const char *path);                 // Linux: mode 0755 (a copy loses it); 0 on success
 // HTTP(S) GET. sink gets each piece of the body; it returns 0 to go on. Returns the HTTP status, or -1 with err set.
 typedef int (*HttpSink)(void *ctx, const void *p, size_t n, uint64_t total);
 int plat_http_get(const char *url, const char *accept, HttpSink sink, void *ctx, char *err, size_t errcap);
 // Starts a program outside our job (it outlives the launcher). wait: block and return its exit code.
 int plat_spawn_detached(const char *exe, const char *const *args, const char *cwd, int wait, long long *exit_code);
-// Starts a console program inside our job with no console window (its own children share that hidden console), stdin
+// Starts a console program inside our job (Linux: its own process group, ended with us) with no console window (its own children share that hidden console), stdin
 // empty and stdout and stderr together on a pipe. env: "NAME=value" entries that replace ours, NULL-ended. NULL on
 // failure, with err set.
 typedef struct PlatProc PlatProc;
@@ -164,14 +179,14 @@ extern char g_version[64];         // the version in use (current.txt), may diff
 extern const char *g_game_args[32];   // extra arguments for the game (after -- on our command line)
 
 void tasks_startup(void);           // finish a journal, clean up, read current.txt
-int tasks_installed(void);          // game/pluckomp.exe is there
+int tasks_installed(void);          // game/GAME_EXE is there
 int dlss_wanted(void);              // the player said yes to DLSS and the driver can run it
 int task_start(TaskKind kind);      // on a thread; 0 when started
 int task_run(TaskKind kind);        // on this thread; 0 on success
 void task_wait(void);
 void ui_log(const char *fmt, ...);  // a line in the window's log, logs/launcher.log and the task log
 void launcher_log(const char *fmt, ...);
-int relaunch(void);                 // start Pluckomp.exe from g_dir
+int relaunch(void);                 // start LAUNCHER_EXE from g_dir
 
 // ---- art.c: the background built into the launcher
 

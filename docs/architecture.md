@@ -145,12 +145,15 @@ a dependency and gives the window, a renderer, native file dialogs, threads and 
 draws its text with SDL's built-in 8x8 font, so no font file ships. Downloads use WinHTTP (the system's TLS, nothing
 to ship), archives are read with zlib (already linked into the runtime), hashes are our own SHA-256. A launcher in
 Python or C# would need its own interpreter or runtime before the toolchain exists, and it is the launcher that
-fetches the toolchain and replaces itself; C on SDL3 is one small executable with two DLLs. Windows only for now; the
-platform calls are in `installer/src/plat_win.c`.
+fetches the toolchain and replaces itself; C on SDL3 is one small executable with two DLLs. The platform calls are in
+`installer/src/plat_win.c` and `installer/src/plat_linux.c`. The Linux launcher (`Pluckomp`, with `libSDL3.so.0`)
+downloads through the system's libcurl and fetches no toolchain: it builds with the system's clang, Ninja, Python and
+libraries (`tools/setup_linux.sh`) and keeps the Python packages in a virtual environment of its own, `toolchain/python`
+(docs/building.md, Launcher, Linux).
 
 #### Release and folder layout
 
-A release carries three assets:
+A release carries these assets:
 
 - `Pluckomp-<version>-windows-x64.zip`: the launcher (`Pluckomp.exe`, `SDL3.dll`, `libiconv-2.dll`) and
   `versions/<version>/`: `VERSION`, `recomp/`, `runtime/`, `tools/` (without `tools/vendor`), the prebuilt
@@ -158,7 +161,9 @@ A release carries three assets:
   id and SHA-256). Made by `installer/make_release.py` from the files git tracks plus the two built programs, and
   checked with `tools/check_content.py`. This is the file a player downloads and unzips.
 - `pluckomp-toolchain-<id>-windows-x64.zip`: the toolchain.
-- `release.json`: the version and the SHA-256 and size of each asset. The launcher checks every download against it
+- `Pluckomp-<version>-linux-x64.zip`: the Linux launcher (`Pluckomp`, `libSDL3.so.0`) and `versions/<version>/` as
+  above, with the Linux translator and without `toolchain.json`.
+- `release.json`: the version and the SHA-256 and size of each asset, of both platforms. The launcher checks every download against it
   (the launcher zip) or against `toolchain.json` (the toolchain) before it unpacks anything.
 
 The launcher's folder:

@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 Status g_status;
 char g_dir[PATH_CAP];
@@ -224,7 +227,7 @@ static int apply_journal(void) {
             char src[PATH_CAP], dst[PATH_CAP];
             str_copy(src, sizeof src, P("%s", a));
             str_copy(dst, sizeof dst, P("%s", b));
-            if (!strcmp(b, "Pluckomp.exe")) replaced_launcher = 1;
+            if (!strcmp(b, LAUNCHER_EXE)) replaced_launcher = 1;
             if (file_exists(src)) {
                 if (file_exists(dst)) {
                     // A running program or loaded DLL can be renamed, not overwritten.
@@ -341,7 +344,7 @@ void tasks_startup(void) {
     launcher_log("version in use: %s", g_version);
 }
 
-int tasks_installed(void) { return file_exists(P("game/pluckomp.exe")); }
+int tasks_installed(void) { return file_exists(P("game/" GAME_EXE)); }
 
 // ---- downloads
 
@@ -483,6 +486,7 @@ static void zip_progress(uint64_t done, uint64_t total) {
     if (total) set_frac((float)((double)done / (double)total));
 }
 
+#ifdef _WIN32
 static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
     char *text = read_file(P("versions/%s/toolchain.json", ver), NULL);
     Json *j = text ? json_parse(text) : NULL;
@@ -545,6 +549,7 @@ static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
     json_free(j);
     return rc;
 }
+#endif
 
 // ---- running the tools
 
@@ -636,38 +641,33 @@ static uint64_t dir_size(const char *dir) {
     return n;
 }
 
-// Runs the toolchain's Python on a script in work/src with its output in the log. -E -s: none of the player's own
-// PYTHON* variables or user site packages; -u: lines as they come.
+// Runs a program with its output in the log, in work/src (cwd NULL) or cwd. Returns 0 once it ran, with its exit code
+// in *code, or -1 (failed) when it could not start.
 // watch: a folder whose size, against romfs_bytes, is the progress (the RomFS is a few large files, so extract.py's
 // own count of files says little).
-static int run_py(const char *tc, const char *what, const char *script, const char *const *args, Progress pk,
-                  double romfs_bytes, Tail *t, const char *watch) {
-    const char *argv[40];
-    int n = 0;
-    char python[PATH_CAP];
-    path_join(python, sizeof python, tc, "bin/python.exe");
-    argv[n++] = python;
-    argv[n++] = "-E";
-    argv[n++] = "-s";
-    argv[n++] = "-u";
-    argv[n++] = "-X";
-    argv[n++] = "utf8";
-    argv[n++] = script;
-    for (int i = 0; args[i] && n < 39; i++) argv[n++] = args[i];
-    argv[n] = NULL;
+static int run_cmd(const char *tc, const char *const *argv, const char *cwd, Progress pk, double romfs_bytes, Tail *t,
+                   const char *watch, long long *code) {
     Buf cmd = {0};
-    for (int i = 0; i < n; i++) buf_printf(&cmd, "%s%s", i ? " " : "", argv[i]);
+    for (int i = 0; argv[i]; i++) buf_printf(&cmd, "%s%s", i ? " " : "", argv[i]);
     ui_log("$ %s", cmd.s);
     buf_free(&cmd);
 
-    char path[PATH_CAP * 2 + 8], bin[PATH_CAP], tcvar[PATH_CAP + 32], err[128];
+    char path[PATH_CAP * 4], bin[PATH_CAP], tcvar[PATH_CAP + 32], err[256];
     path_join(bin, sizeof bin, tc, "bin");
+#ifdef _WIN32
     const char *sysroot = SDL_getenv("SystemRoot") ? SDL_getenv("SystemRoot") : "C:\\Windows";
     snprintf(path, sizeof path, "PATH=%s;%s\\System32;%s", bin, sysroot, sysroot);
     snprintf(tcvar, sizeof tcvar, "PLUCKOMP_TOOLCHAIN=%s", tc);
+#else
+    // The system's clang, Ninja and libraries (ensure_tools), with the launcher's Python environment first. An empty
+    // PLUCKOMP_TOOLCHAIN makes tools/build_game.py take its tools from PATH.
+    const char *sys = SDL_getenv("PATH");
+    snprintf(path, sizeof path, "PATH=%s:%s", bin, sys && *sys ? sys : "/usr/local/bin:/usr/bin:/bin");
+    snprintf(tcvar, sizeof tcvar, "PLUCKOMP_TOOLCHAIN=");
+#endif
     const char *env[] = {path, tcvar, NULL};
-    PlatProc *proc = plat_run_piped(argv, P("work/src"), env, err, sizeof err);
-    if (!proc) return fail("cannot start %s: %s", python, err);
+    PlatProc *proc = plat_run_piped(argv, cwd ? cwd : P("work/src"), env, err, sizeof err);
+    if (!proc) return fail("cannot start %s: %s", argv[0], err);
     char chunk[4096], line[4096];
     size_t ln = 0;
     Uint64 polled = 0;
@@ -701,21 +701,160 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
         ui_log("%s", line);
         tail_add(t, line);
     }
-    long long code = plat_proc_wait(proc);
-    if (code) return explain(what, code, t);
+    *code = plat_proc_wait(proc);
     return 0;
 }
+
+#ifdef _WIN32
+#define PY_REL "bin/python.exe"
+#else
+#define PY_REL "bin/python"
+#endif
+
+// Runs the toolchain's Python on a script in work/src. -E -s: none of the player's own PYTHON* variables or user site
+// packages; -u: lines as they come.
+static int run_py(const char *tc, const char *what, const char *script, const char *const *args, Progress pk,
+                  double romfs_bytes, Tail *t, const char *watch) {
+    const char *argv[40];
+    int n = 0;
+    char python[PATH_CAP];
+    path_join(python, sizeof python, tc, PY_REL);
+    argv[n++] = python;
+    argv[n++] = "-E";
+    argv[n++] = "-s";
+    argv[n++] = "-u";
+    argv[n++] = "-X";
+    argv[n++] = "utf8";
+    argv[n++] = script;
+    for (int i = 0; args[i] && n < 39; i++) argv[n++] = args[i];
+    argv[n] = NULL;
+    long long code = 0;
+    if (run_cmd(tc, argv, NULL, pk, romfs_bytes, t, watch, &code)) return -1;
+    return code ? explain(what, code, t) : 0;
+}
+
+#ifndef _WIN32
+// ---- Linux: the system's build tools and a Python environment of the launcher's own
+//
+// The Linux launcher downloads no toolchain: it builds with the clang, lld, Ninja, Python and libraries
+// tools/setup_linux.sh installs (or the distribution's equivalents), and keeps the Python packages the tools import in
+// a virtual environment, toolchain/python, made with the system's Python and filled from PyPI.
+
+// The packages of requirements.txt that the install runs (the rest are for the differential tests).
+static const char *const PY_PACKAGES[] = {"cryptography>=42", "lz4>=4", "numpy>=1.26", NULL};
+static const char *const SYS_TOOLS[] = {"python3", "clang", "clang++", "ld.lld", "ninja", NULL};
+static const struct {
+    const char *what, *header;
+} SYS_HEADERS[] = {{"SDL3", "SDL3/SDL.h"},         {"Vulkan headers", "vulkan/vulkan.h"},
+                   {"Vulkan Memory Allocator", "vk_mem_alloc.h"}, {"libvpx", "vpx/vpx_decoder.h"},
+                   {"Opus", "opus/opus.h"},          {"zlib", "zlib.h"}};
+
+// The program name finds on PATH, as a shell would.
+static int which(const char *name, char *out, size_t cap) {
+    const char *path = SDL_getenv("PATH");
+    if (!path || !*path) path = "/usr/local/bin:/usr/bin:/bin";
+    for (const char *p = path; *p;) {
+        const char *e = strchr(p, ':');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        char dir[PATH_CAP];
+        snprintf(dir, sizeof dir, "%.*s", (int)n, p);
+        if (n) {
+            path_join(out, cap, dir, name);
+            if (file_exists(out) && !access(out, X_OK)) return 1;
+        }
+        p += n + (e ? 1 : 0);
+        if (!e) break;
+    }
+    return 0;
+}
+
+static int ensure_tools(const char *ver, char *tc, size_t cap) {
+    char missing[512] = "", found[PATH_CAP];
+    for (int i = 0; SYS_TOOLS[i]; i++)
+        if (!which(SYS_TOOLS[i], found, sizeof found)) {
+            size_t k = strlen(missing);
+            snprintf(missing + k, sizeof missing - k, "%s%s", k ? ", " : "", SYS_TOOLS[i]);
+        }
+    for (size_t i = 0; i < SDL_arraysize(SYS_HEADERS); i++) {
+        char a[PATH_CAP], b[PATH_CAP];
+        path_join(a, sizeof a, "/usr/local/include", SYS_HEADERS[i].header);
+        path_join(b, sizeof b, "/usr/include", SYS_HEADERS[i].header);
+        if (!file_exists(a) && !file_exists(b)) {
+            size_t k = strlen(missing);
+            snprintf(missing + k, sizeof missing - k, "%s%s", k ? ", " : "", SYS_HEADERS[i].what);
+        }
+    }
+    if (missing[0])
+        return fail("the build needs tools this system does not have: %s. On Ubuntu 24.04 or Linux Mint 22 run "
+                    "'bash %s' in a terminal (it installs them with sudo), then press Install again; on another "
+                    "distribution install the same packages",
+                    missing, P("versions/%s/tools/setup_linux.sh", ver));
+    ui_log("build tools: clang, lld, Ninja, Python and the libraries are installed");
+
+    str_copy(tc, cap, P("toolchain/python"));
+    Buf want = {0};
+    for (int i = 0; PY_PACKAGES[i]; i++) buf_printf(&want, "%s\n", PY_PACKAGES[i]);
+    char *have = read_file(P("toolchain/python/pluckomp-packages.txt"), NULL);
+    char py[PATH_CAP];
+    path_join(py, sizeof py, tc, PY_REL);
+    int ok = have && !strcmp(have, want.s) && file_exists(py);
+    free(have);
+    if (ok) {
+        ui_log("Python environment toolchain/python is there");
+        buf_free(&want);
+        return 0;
+    }
+    remove_tree(tc);
+    mkdirs(P("toolchain"));
+    Tail t = {0};
+    long long code = 0;
+    char py3[PATH_CAP];
+    which("python3", py3, sizeof py3);
+    if (run_cmd(tc, (const char *[]){py3, "-m", "venv", tc, NULL}, g_dir, PK_NONE, 0, &t, NULL, &code)) goto out;
+    if (code) {
+        if (has(&t, "ensurepip"))   // Debian and Ubuntu split venv's pip installer into python3-venv
+            fail("Python's venv module is missing: install python3-venv (sudo apt install python3-venv on Ubuntu and "
+                 "Linux Mint), then press Install again");
+        else explain("Making the Python environment", code, &t);
+        goto out;
+    }
+    const char *pip[16] = {py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--progress-bar",
+                           "off"};
+    int n = 8;
+    for (int i = 0; PY_PACKAGES[i] && n < 15; i++) pip[n++] = PY_PACKAGES[i];
+    pip[n] = NULL;
+    t.n = 0;
+    ui_log("installing the Python packages the tools import, from PyPI");
+    if (run_cmd(tc, pip, g_dir, PK_NONE, 0, &t, NULL, &code)) goto out;
+    if (code) {
+        explain("Installing the Python packages", code, &t);
+        goto out;
+    }
+    if (write_file(P("toolchain/python/pluckomp-packages.txt"), want.s, want.n)) {
+        fail("cannot write toolchain/python/pluckomp-packages.txt");
+        goto out;
+    }
+    buf_free(&want);
+    return 0;
+out:
+    buf_free(&want);
+    remove_tree(tc);   // half made: the next install starts it again
+    return -1;
+}
+#endif
 
 // ---- install
 
 static int preflight(const Game *g) {
     const Settings *s = &g_settings;
+#ifdef _WIN32
     size_t dir_len = utf16_len(g_dir);
     if (dir_len > INSTALL_DIR_MAX)
         return fail("the launcher's folder path is %zu characters long, and the install takes at most %d, because "
                     "Windows opens no file whose path is longer than %d. Move the launcher's folder to a shorter path, "
                     "such as C:\\Pluckomp, and try again",
                     dir_len, INSTALL_DIR_MAX, WIN_PATH_MAX);
+#endif
     if (!s->base[0]) return fail("choose your base game file (NSP or XCI) first");
     if (!s->keys[0]) return fail("choose your keys file first");
     if (!file_exists(s->base)) return fail("the base game file is not there: %s", s->base);
@@ -792,6 +931,19 @@ static int check_version(const Game *g) {
                 g->display, g->version);
 }
 
+// What an install puts into game/ from the build, and what an update takes of the new launcher. On Linux the game
+// carries SDL3, libvpx and Opus with their licences (tools/build_game.py BUNDLED_SOS, BUNDLED_LICENSES), and the
+// launcher its SDL3 (installer/build_launcher.py).
+#ifdef _WIN32
+static const char *const GAME_FILES[] = {GAME_EXE, "SDL3.dll", "libiconv-2.dll", NULL};
+static const char *const LAUNCHER_FILES[] = {LAUNCHER_EXE, "SDL3.dll", "libiconv-2.dll", "README.txt", NULL};
+#else
+static const char *const GAME_FILES[] = {GAME_EXE,           "libSDL3.so.0",        "libvpx.so.9",
+                                         "libopus.so.0",     "licenses/SDL3.txt",   "licenses/libvpx.txt",
+                                         "licenses/opus.txt", NULL};
+static const char *const LAUNCHER_FILES[] = {LAUNCHER_EXE, "libSDL3.so.0", "README.txt", NULL};
+#endif
+
 // Builds the game from versions/<ver>/ into work/, then commits it into game/ (and, with stage, a new launcher).
 static int build_and_install(const char *ver, int first, int total, const char *launcher_stage, const char *prev) {
     Game g;
@@ -804,7 +956,11 @@ static int build_and_install(const char *ver, int first, int total, const char *
     step(i++, total, "Toolchain");
     kill_point("step:toolchain");
     char tc[PATH_CAP];
+#ifdef _WIN32
     if (ensure_toolchain(ver, tc, sizeof tc)) return -1;
+#else
+    if (ensure_tools(ver, tc, sizeof tc)) return -1;
+#endif
     int changed = 0;
     mkdirs(P("work"));
     if (sync_tree(P("versions/%s", ver), P("work/src"), &changed)) return fail("cannot sync work/src: %s", SDL_GetError());
@@ -861,7 +1017,7 @@ static int build_and_install(const char *ver, int first, int total, const char *
     step(i++, total, "Shader translator");
     kill_point("step:translator");
     // Prebuilt in the release: building it takes the .NET SDK and MSVC (docs/architecture.md, Launcher).
-    const char *xl = P("versions/%s/xlate/pluckomp_xlate.exe", ver), *xid = P("versions/%s/xlate/pluckomp_xlate.id", ver);
+    const char *xl = P("versions/%s/xlate/" XLATE_EXE, ver), *xid = P("versions/%s/xlate/pluckomp_xlate.id", ver);
     if (!file_exists(xl) || !file_exists(xid)) return fail("versions/%s/xlate/ has no translator; unzip the release again", ver);
     ui_log("translator from versions/%s/xlate", ver);
 
@@ -874,21 +1030,19 @@ static int build_and_install(const char *ver, int first, int total, const char *
         char from[PATH_CAP], to[PATH_CAP];
     } files[16];
     int nf = 0;
-    const char *built[] = {"pluckomp.exe", "SDL3.dll", "libiconv-2.dll"};
-    for (int k = 0; k < 3; k++) {
-        path_join(files[nf].from, PATH_CAP, out, built[k]);
-        snprintf(files[nf++].to, PATH_CAP, "game/%s", built[k]);
+    for (int k = 0; GAME_FILES[k]; k++) {
+        path_join(files[nf].from, PATH_CAP, out, GAME_FILES[k]);
+        snprintf(files[nf++].to, PATH_CAP, "game/%s", GAME_FILES[k]);
     }
     str_copy(files[nf].from, PATH_CAP, xl);
-    str_copy(files[nf++].to, PATH_CAP, "game/pluckomp_xlate.exe");
+    str_copy(files[nf++].to, PATH_CAP, "game/" XLATE_EXE);
     str_copy(files[nf].from, PATH_CAP, xid);
     str_copy(files[nf++].to, PATH_CAP, "game/pluckomp_xlate.id");
     if (launcher_stage) {
-        const char *own[] = {"Pluckomp.exe", "SDL3.dll", "libiconv-2.dll", "README.txt"};
-        for (int k = 0; k < 4; k++) {
-            path_join(files[nf].from, PATH_CAP, launcher_stage, own[k]);
+        for (int k = 0; LAUNCHER_FILES[k]; k++) {
+            path_join(files[nf].from, PATH_CAP, launcher_stage, LAUNCHER_FILES[k]);
             if (!file_exists(files[nf].from)) continue;
-            str_copy(files[nf++].to, PATH_CAP, own[k]);
+            str_copy(files[nf++].to, PATH_CAP, LAUNCHER_FILES[k]);
         }
     }
     Buf j = {0};
@@ -903,6 +1057,17 @@ static int build_and_install(const char *ver, int first, int total, const char *
             buf_free(&j);
             return fail("cannot copy %s (out of disk space?)", files[k].from);
         }
+        // A copy is not executable on Linux: the programs get their mode back before they are moved into place.
+        if ((!strcmp(name, GAME_EXE) || !strcmp(name, XLATE_EXE) || !strcmp(name, LAUNCHER_EXE)) &&
+            plat_make_executable(P("%s", staged))) {
+            buf_free(&j);
+            return fail("cannot make %s executable", staged);
+        }
+        // The folder a move goes into (game/licenses/ on Linux) must be there before the journal runs.
+        char parent[PATH_CAP];
+        str_copy(parent, sizeof parent, P("%s", files[k].to));
+        *strrchr(parent, '/') = 0;
+        mkdirs(parent);
         buf_printf(&j, "move\t%s\t%s\n", staged, files[k].to);
     }
     buf_printf(&j, "current\t%s\n", ver);
@@ -988,7 +1153,7 @@ static int do_update(void) {
     // release.json names each asset's SHA-256; nothing downloaded is used before it matches.
     const char *manifest_url = asset_url(rel, "release.json");
     char zipname[160];
-    snprintf(zipname, sizeof zipname, "Pluckomp-%s-windows-x64.zip", ver);
+    snprintf(zipname, sizeof zipname, "Pluckomp-%s-" PLAT_NAME ".zip", ver);
     const char *zip_url = asset_url(rel, zipname);
     if (!manifest_url || !zip_url) {
         json_free(rel);
@@ -1030,7 +1195,7 @@ static int do_update(void) {
     if (unzip(zip, stage, zip_progress, err, sizeof err)) return fail("%s", err);
     char staged_ver[PATH_CAP], launcher[PATH_CAP];
     snprintf(staged_ver, sizeof staged_ver, "%s/versions/%s", stage, ver);
-    snprintf(launcher, sizeof launcher, "%s/Pluckomp.exe", stage);
+    snprintf(launcher, sizeof launcher, "%s/" LAUNCHER_EXE, stage);
     if (!dir_exists(staged_ver) || !file_exists(launcher)) return fail("%s does not hold version %s", zipname, ver);
     remove_tree(P("versions/%s", ver));
     mkdirs(P("versions"));
@@ -1077,7 +1242,7 @@ static int do_play(void) {
         SDL_UnlockMutex(g_status.mu);
     }
     char exe[PATH_CAP];
-    str_copy(exe, sizeof exe, P("game/pluckomp.exe"));
+    str_copy(exe, sizeof exe, P("game/" GAME_EXE));
     ui_log("starting %s", exe);
     long long code = 0;
     if (plat_spawn_detached(exe, args, P("game"), 1, &code)) return fail("cannot start %s", exe);
@@ -1154,7 +1319,7 @@ void task_wait(void) {
 
 int relaunch(void) {
     char exe[PATH_CAP];
-    path_join(exe, sizeof exe, g_dir, "Pluckomp.exe");
+    path_join(exe, sizeof exe, g_dir, LAUNCHER_EXE);
     // The new launcher waits for us to end (main, --after): while we run, our log is open, so it could not rotate it,
     // and our exe and DLLs are loaded, so its cleanup could not remove them as *.old.
     char pid[24];

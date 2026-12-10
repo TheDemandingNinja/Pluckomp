@@ -541,6 +541,7 @@ int unzip(const char *zip, const char *dir, void (*progress)(uint64_t, uint64_t)
     // Windows opens no file whose path is longer than WIN_PATH_MAX, so refuse before writing anything: an archive cut
     // off halfway says nothing about why. Issue 5 was a 65-character install folder, which put the toolchain's
     // deepest file at 261.
+#ifdef _WIN32
     if (longest) {
         char name[PATH_CAP], target[PATH_CAP];
         uint32_t n = longest < sizeof name ? longest : (uint32_t)sizeof name - 1;
@@ -555,6 +556,9 @@ int unzip(const char *zip, const char *dir, void (*progress)(uint64_t, uint64_t)
             goto done;
         }
     }
+#else
+    (void)longest_pos;
+#endif
     static uint8_t in[1 << 16], out[1 << 16];
     for (uint32_t i = 0, pos = 0; i < entries && !rc; i++) {
         if (pos + 46 > cd_size || rd32(cd + pos) != 0x02014b50) {

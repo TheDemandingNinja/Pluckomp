@@ -7,6 +7,8 @@
 #     bash tools/setup_linux.sh
 #
 # Runs apt and the installs into /usr/local through sudo. Sources are kept in ~/.cache/pluckomp-deps.
+# PLUCKOMP_SKIP_DOTNET=1 leaves the .NET SDK out (the release workflow takes it from actions/setup-dotnet); playing
+# through the Linux launcher, which ships the translator prebuilt, does not need it either.
 set -euo pipefail
 
 SDL_TAG=release-3.4.20
@@ -21,7 +23,7 @@ sudo apt-get install -y \
     clang-$LLVM lld-$LLVM ninja-build cmake pkg-config git python3-venv \
     libvulkan-dev vulkan-tools vulkan-validationlayers glslc spirv-tools \
     libvpx-dev libopus-dev zlib1g-dev \
-    dotnet-sdk-10.0 dotnet-sdk-aot-10.0 \
+    $([ "${PLUCKOMP_SKIP_DOTNET:-}" = 1 ] || echo dotnet-sdk-10.0 dotnet-sdk-aot-10.0) \
     libasound2-dev libpulse-dev libpipewire-0.3-dev \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
     libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgles2-mesa-dev \

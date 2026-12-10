@@ -68,6 +68,12 @@ int plat_rename(const char *from, const char *to) {
     return ok ? 0 : -1;
 }
 
+// Windows has no executable bit: a copied program runs as it is.
+int plat_make_executable(const char *path) {
+    (void)path;
+    return 0;
+}
+
 static void win_error(char *err, size_t cap, const char *what) {
     DWORD e = GetLastError();
     char msg[256] = "";

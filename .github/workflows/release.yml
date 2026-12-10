@@ -3,6 +3,9 @@ name: Release
 # Builds a release's assets from our code (installer/make_release.py) and attaches them to a DRAFT release. Publishing
 # it is a manual step on GitHub: until then the launcher's update check does not see it. Nothing here touches game
 # files; the content guard runs over the code first and make_release.py checks every file it packs.
+#
+# The Windows and Linux jobs each build their launcher zip (and on Windows the toolchain zip); the publish job merges
+# their release.json files into one, so every launcher finds its own zip in it, and makes the draft.
 
 on:
   push:
@@ -13,7 +16,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +55,67 @@ jobs:
       - name: Release assets
         run: python installer/make_release.py --launcher build/launcher/bin --xlate build/xlate --toolchain build/launcher/toolchain --out build/release
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: build/release/
+          retention-days: 7
+
+  linux:
+    # Ubuntu 24.04, the system tools/setup_linux.sh is written for: the launcher and translator need glibc 2.39 at most,
+    # which SteamOS 3 and current distributions have.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Content guard
+        run: python3 tools/check_content.py
+
+      - name: Build tools (clang 20, lld, SDL3 3.4.20 and the rest; .NET from setup-dotnet)
+        run: PLUCKOMP_SKIP_DOTNET=1 bash tools/setup_linux.sh
+
+      - name: Shader translator
+        run: python3 tools/build_xlate.py
+
+      - name: Launcher
+        run: python3 installer/build_launcher.py --out build/launcher/bin
+
+      - name: Release assets
+        run: python3 installer/make_release.py --platform linux --launcher build/launcher/bin --xlate build/xlate --out build/release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: build/release/
+          retention-days: 7
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: build/release-windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: build/release-linux
+
+      - name: One release.json for both platforms
+        run: python3 installer/make_release.py --merge build/release-windows build/release-linux --out build/release
+
       - name: Draft release
         shell: bash
         env:
@@ -63,7 +127,7 @@ jobs:
           tag="v$version"
           notes="docs/releases/$version.md"
           test -f "$notes" || { echo "missing $notes"; exit 1; }
-          assets=(build/release/Pluckomp-*.zip build/release/pluckomp-toolchain-*.zip build/release/release.json build/release/SHA256SUMS)
+          assets=(build/release/Pluckomp-*-windows-x64.zip build/release/Pluckomp-*-linux-x64.zip build/release/pluckomp-toolchain-*.zip build/release/release.json build/release/SHA256SUMS)
           if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
             test "$draft" = "true" || { echo "$tag is already published"; exit 1; }
             gh release view "$tag" --json assets --jq '.assets[].name' | while read -r name; do

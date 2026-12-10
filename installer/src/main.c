@@ -1,10 +1,10 @@
 // The launcher's window: a drawn background, the three file choices, Play / Install / Update, the progress of the
 // running task and the end of its log, and a Settings panel (NVIDIA DLSS). Also a headless mode for scripts and tests:
 //
-//   Pluckomp.exe                                   the window
+//   Pluckomp.exe (Pluckomp on Linux)               the window
 //   Pluckomp.exe --do TASK                         start that task in the window: install, update, check, play, dlss
 //   Pluckomp.exe --headless --do TASK              no window; the exit code says how it went (log: logs/)
-//   ... -- ARGS                                    with play: extra arguments for pluckomp.exe
+//   ... -- ARGS                                    with play: extra arguments for the game
 //   --shot FILE.bmp [--shot-after MS]              save the window once to a BMP (for docs and checks)
 //   --settings                                     open the settings panel at start
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
@@ -291,8 +291,13 @@ static void settings_panel(const Status *st) {
     char progress[64] = "Downloading...";
     if (st->running == TASK_DLSS && st->frac >= 0)
         snprintf(progress, sizeof progress, "Downloading... %d%%", (int)(st->frac * 100 + 0.5f));
+#ifdef _WIN32
+    const char *no_ngx = "Not available: this PC has no NVIDIA driver with DLSS support.";
+#else
+    const char *no_ngx = "Not offered on Linux yet: the game upscales with FSR.";
+#endif
     const char *status = have      ? "Installed: game/nvngx_dlss.dll is there."
-                         : !g_ngx  ? "Not available: this PC has no NVIDIA driver with DLSS support."
+                         : !g_ngx  ? no_ngx
                          : st->running == TASK_DLSS ? progress
                          : st->failed ? "Download failed: close this to see why."
                                    : "Not downloaded.";

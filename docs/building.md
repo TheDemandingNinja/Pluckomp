@@ -347,11 +347,14 @@ plays no intro movie, and has the player in control in the prologue level at pre
 
 ## Launcher
 
-The player's program (`installer/`, docs/architecture.md, Launcher): C on SDL3, Windows only for now.
+The player's program (`installer/`, docs/architecture.md, Launcher): C on SDL3, for Windows and Linux. The platform
+calls are in `installer/src/plat_win.c` and `installer/src/plat_linux.c`.
 
-- `python installer/build_launcher.py` - `build/launcher/bin/Pluckomp.exe` with `SDL3.dll` and `libiconv-2.dll`.
-  `--version` (default `VERSION`) and `--repo` (default `TheDemandingNinja/Pluckomp`, the repository whose releases it
-  updates from) are built in; `--console` makes a console program for debugging.
+- `python installer/build_launcher.py` - `build/launcher/bin/Pluckomp.exe` with `SDL3.dll` and `libiconv-2.dll`, or
+  on Linux `build/launcher/bin/Pluckomp` with `libSDL3.so.0` and `licenses/SDL3.txt` (system clang and SDL3 as
+  `tools/setup_linux.sh` installs them; an RPATH of `$ORIGIN`). `--version` (default `VERSION`) and `--repo` (default
+  `TheDemandingNinja/Pluckomp`, the repository whose releases it updates from) are built in; `--console` makes a
+  console program for debugging (Windows).
 - `python installer/toolchain.py --out build/launcher/toolchain` - the player's toolchain from the MSYS2 CLANG64
   packages pinned in `installer/toolchain.lock` (each checked against its SHA-256), with the licences in
   `share/licenses/`. `--cache DIR` keeps the downloaded packages; `--lock` resolves the packages again from the
@@ -361,7 +364,33 @@ The player's program (`installer/`, docs/architecture.md, Launcher): C on SDL3, 
 - `python installer/make_release.py --launcher build/launcher/bin --toolchain build/launcher/toolchain` - the release
   assets in `build/release/`: `Pluckomp-<version>-windows-x64.zip`, `pluckomp-toolchain-<id>-windows-x64.zip`,
   `release.json` and `SHA256SUMS`. The code is the files git tracks (`--src` picks another checkout), the translator
-  comes from `build/xlate` (`--xlate`), and every packed file passes `tools/check_content.py`'s checks.
+  comes from `build/xlate` (`--xlate`), and every packed file passes `tools/check_content.py`'s checks. On Linux
+  (`--platform linux`, the default there) it makes `Pluckomp-<version>-linux-x64.zip` and no toolchain zip, with the
+  launcher and translator marked executable. `--merge DIR... --out DIR` combines the release folders of both platforms
+  into one `release.json` and `SHA256SUMS`.
+
+### Linux
+
+The Linux launcher downloads no toolchain: building with the player's own system is what tools/setup_linux.sh already
+sets up, and a portable Linux toolchain (compiler, glibc sysroot, Python) is a much larger asset to make and pin.
+Its Toolchain step (installer/src/tasks.c ensure_tools) checks that `python3`, `clang`, `clang++`, `ld.lld` and `ninja`
+are on PATH and that the SDL3, Vulkan, VMA, libvpx, Opus and zlib headers are in `/usr/local/include` or `/usr/include`;
+if any is missing it fails with the list and the path of `versions/<version>/tools/setup_linux.sh` to run. Then it
+makes a Python virtual environment in `toolchain/python` with the system's `python3 -m venv` (Debian and Ubuntu need
+`python3-venv`, which setup_linux.sh installs) and installs `cryptography`, `lz4` and `numpy` into it from PyPI;
+`toolchain/python/pluckomp-packages.txt` records the list, and a changed list makes the environment again. The tools
+run with that environment first on PATH and an empty `PLUCKOMP_TOOLCHAIN`, so tools/build_game.py takes clang and
+Ninja from PATH and bundles SDL3, libvpx and Opus into the game as for a developer build. The .NET SDK is not needed:
+the translator comes prebuilt in the release.
+
+Other differences from Windows: downloads go through the system's `libcurl.so.4`, loaded at run time (HTTPS only,
+redirects to HTTPS only); the build tools run in a process group of their own that the launcher ends when it exits or
+gets SIGINT, SIGTERM or SIGHUP, and that the kernel's parent-death signal ends if the launcher is killed; the game
+starts in a session of its own (`setsid`), so it outlives the launcher; programs copied into `game/` are made
+executable again (`plat_make_executable`); and the DLSS download is not offered yet, as the launcher has no pinned
+`libnvidia-ngx-dlss.so` to fetch. SteamOS has no compiler or headers, so on a Steam Deck the launcher's install needs
+a development container (distrobox with Ubuntu 24.04, for example) or a build made on another machine
+(tools/package_linux.py).
 
 ### Settings file
 
@@ -396,13 +425,16 @@ For each install the launcher writes `work/extract.toml` from it for `tools/extr
 - `PLUCKOMP_LAUNCHER_KILL=POINT` - debug: end the launcher at once at that point, as a kill would. `step:<name>` at the
   start of a step (`check`, `toolchain`, `exefs`, `extract`, `generate`, `compile`, `translator`, `install`,
   `commit`, `update-check`, `download`, `unpack`), `journal:<n>` after the nth move of the commit. The build tools
-  end with it (they run in a job object that closes with the launcher).
+  end with it (on Windows they run in a job object that closes with the launcher; on Linux the kernel's parent-death
+  signal ends the tool the launcher started).
 
 ### Releases
 
-`.github/workflows/release.yml` runs on a pushed tag `v<VERSION>` (or by hand): it builds the toolchain, the
-translator and the launcher (with the toolchain it ships), runs `make_release.py` and attaches the assets to a
-**draft** release whose body is `docs/releases/<VERSION>.md` (the run fails without it). Running it again for the same
+`.github/workflows/release.yml` runs on a pushed tag `v<VERSION>` (or by hand): its Windows job builds the toolchain,
+the translator and the launcher (with the toolchain it ships) and runs `make_release.py`; its Linux job, on Ubuntu
+24.04, runs `tools/setup_linux.sh` (with `PLUCKOMP_SKIP_DOTNET=1`, .NET coming from `actions/setup-dotnet`) and builds
+the Linux translator, launcher and zip; its publish job merges the two (`make_release.py --merge`) and attaches the
+assets to a **draft** release whose body is `docs/releases/<VERSION>.md` (the run fails without it). Running it again for the same
 tag replaces the assets and notes of that draft; a published release is left alone. Publishing the draft on GitHub is what makes it the latest release the launchers see. By hand, the
 same: `installer/toolchain.py --out`, `tools/build_xlate.py`, `installer/build_launcher.py` with `PLUCKOMP_TOOLCHAIN`,
 `installer/make_release.py`, then upload the four files to a release named `v<VERSION>`.
