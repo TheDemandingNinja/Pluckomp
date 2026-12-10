@@ -4,9 +4,10 @@
 // The game resolution is the window's: the game renders its frame, the menus and the HUD at the window's drawable area
 // (PLUCKOMP_WINDOW_SIZE windowed, the display mode in fullscreen, the monitor's size borderless), against the console's
 // (1920x1080 docked, 1280x720 handheld: PLUCKOMP_OPERATION_MODE). The scale is the height of the game's picture in the
-// window / the console's height, held to 0.5 to 4: the window's height, or with PLUCKOMP_ASPECT=fit in a window
-// narrower than the game's shape (16:10) the height the present fits the picture into (out_scale_of). The game's
-// images keep their 16:9 shape, and the present fits them into the window. Each new swapchain re-reads it (gfx_present.c create_swapchain), so it follows the window. Pikmin 4 draws
+// window / the console's height, held to 0.5 to 4: the window's height, or on Linux with PLUCKOMP_ASPECT=fit in a
+// window narrower than the game's shape (16:10) the height the present fits the picture into (out_scale_of). The
+// game's images keep their 16:9 shape, and the present fits them into the window. Each new swapchain re-reads it
+// (gfx_present.c create_swapchain), so it follows the window. Pikmin 4 draws
 // its menus and HUD into the window image with render passes and composes the frame with draws, which the render scale
 // covers; no shader stores into the window image (checked at the title, in the field, in the tablet and the Onion's
 // menu at a 2560x1440 window).
@@ -93,18 +94,22 @@ uint32_t rt_game_width(uint32_t w, uint32_t h) {
 }
 
 // The game resolution scale of a resolution "<w>x<h>", or of the window's drawable area for NULL. Before the window
-// has a size (the device starts first, or it is minimized) PLUCKOMP_WINDOW_SIZE stands in for it. With
-// PLUCKOMP_ASPECT=fit the height is that of the picture fitted into the window (gfx_present.c gfx_fit_rect), so a
+// has a size (the device starts first, or it is minimized) PLUCKOMP_WINDOW_SIZE stands in for it. On Linux, with
+// PLUCKOMP_ASPECT=fit, the height is that of the picture fitted into the window (gfx_present.c gfx_fit_rect), so a
 // window narrower than the game's shape renders the picture at the size it is shown: 1280x720 on the Steam Deck's
-// 1280x800 screen, where the whole height made 1422x800 images that the present then shrank.
+// 1280x800 screen, where the whole height made 1422x800 images that the present then shrank. Windows keeps the
+// window's whole height (a 16:10 monitor renders for its full height and the present scales the picture down).
 static float out_scale_of(const char *res) {
     int w = 0, h = 0;
     if (!res) wsys_client_size(&w, &h);
     else if (sscanf(res, "%dx%d", &w, &h) != 2) h = 0;
     if (h <= 0) gfx_cfg_window_size(&w, &h);
-    float fh = (float)h, shape = game_shape;
+    float fh = (float)h;
+#ifdef __linux__
+    float shape = game_shape;
     if (w > 0 && shape > 0 && strcmp(cfg_value("PLUCKOMP_ASPECT"), "stretch") && (float)w / shape < fh)
         fh = (float)w / shape;
+#endif
     float s = fh / (float)console_height();
     return s < 0.5f ? 0.5f : s > 4 ? 4 : s;
 }

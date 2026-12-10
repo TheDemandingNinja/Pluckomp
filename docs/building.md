@@ -500,10 +500,11 @@ in `/sys/class/dmi/id/board_name`; `SteamDeck=0` turns it off) the Linux build s
 (runtime/cfg.c deck_defaults): window size 1280x800, borderless, and the handheld console mode. The log says so in a
 `cfg: Steam Deck (...)` line. The environment and `settings.ini` still win over them, as over every default.
 
-Handheld fits the Deck's screen better. The game resolution follows the height of the picture fitted into the window
-(runtime/gfx_res.c out_scale_of), 720 lines of the 1280x800 screen with 40-row bars above and below, so in handheld mode
-the game draws its field, menus and HUD at the console's own 1280x720 with no scaling at all, where docked draws
-1600x900, which the scale turns into 1067x600 and FSR 1 upscales to 1280x720.
+Handheld fits the Deck's screen better. The game resolution follows, on Linux, the height of the picture fitted into the
+window (runtime/gfx_res.c out_scale_of), 720 lines of the 1280x800 screen with 40-row bars above and below, so in
+handheld mode the game draws its field, menus and HUD at the console's own 1280x720 with no scaling at all, where docked
+draws 1600x900, which the scale turns into 1067x600 and FSR 1 upscales to 1280x720. Windows keeps the window's whole
+height.
 To try the defaults on another machine, set `SteamDeck=1` and run in a 1280x800 nested gamescope, where borderless gets
 the Deck's screen size (on a larger monitor borderless takes the monitor's size):
 
