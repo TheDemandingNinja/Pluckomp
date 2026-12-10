@@ -249,6 +249,19 @@ unsigned gfx_window_focus_messages(void) { return (unsigned)g_focus_msgs; }
 // ---- swapchain
 static const char *g_present_got = "";   // the PLUCKOMP_VK_PRESENT value of the mode the swapchain got; "" before one
 
+static const char *present_mode_name(VkPresentModeKHR m) {
+    switch ((int)m) {
+    case VK_PRESENT_MODE_IMMEDIATE_KHR: return "immediate";
+    case VK_PRESENT_MODE_MAILBOX_KHR: return "mailbox";
+    case VK_PRESENT_MODE_FIFO_KHR: return "fifo";
+    case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "fifo_relaxed";
+    case VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR: return "shared_demand_refresh";
+    case VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR: return "shared_continuous_refresh";
+    case VK_PRESENT_MODE_FIFO_LATEST_READY_EXT: return "fifo_latest_ready";
+    default: return "unknown";
+    }
+}
+
 static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     const char *e = cfg_value("PLUCKOMP_VK_PRESENT");
     VkPresentModeKHR want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
@@ -258,9 +271,39 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     VkPresentModeKHR m[16];
     if (n > 16) n = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
-    VkPresentModeKHR got = VK_PRESENT_MODE_FIFO_KHR;
-    for (uint32_t i = 0; i < n; i++) if (m[i] == want) got = want;
-    const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
+    // PLUCKOMP_TRACE=gfx: every mode the surface offers, each time the list changes
+    static char offered_logged[160];
+    char offered[160] = "";
+    for (uint32_t i = 0; i < n; i++)
+        snprintf(offered + strlen(offered), sizeof offered - strlen(offered), "%s%s", i ? " " : "", present_mode_name(m[i]));
+    if ((rt_trace & RT_TRACE_GFX) && strcmp(offered, offered_logged)) {
+        snprintf(offered_logged, sizeof offered_logged, "%s", offered);
+        rt_log("gfx: the surface offers present modes: %s", offered);
+    }
+    int has[8] = {0};   // by mode for the core modes 0..6; FIFO_LATEST_READY in has[7]
+    for (uint32_t i = 0; i < n; i++) {
+        if ((uint32_t)m[i] < 7) has[m[i]] = 1;
+        if (m[i] == VK_PRESENT_MODE_FIFO_LATEST_READY_EXT) has[7] = 1;
+    }
+    VkPresentModeKHR got = (uint32_t)want < 7 && has[want] ? want : VK_PRESENT_MODE_FIFO_KHR;
+#ifdef __linux__
+    // Linux: mailbox (Fast) stays the default, and where the surface lacks it, FIFO_LATEST_READY stands in before
+    // fifo. Measured 2026-12-10 with an RTX 4060 (driver 580) and PLUCKOMP_TRACE=gfx,perf over level_skip.txt:
+    // - X11 offers fifo, fifo_relaxed, immediate and fifo_latest_ready, no mailbox. Borderless at 60 Hz with the
+    //   30 fps limit, both fifo_latest_ready and fifo showed nearly every frame for exactly 2 refreshes; the odd 1 or 3
+    //   came with the game's own hitches. With the 60 limit (the game holds about 43 fps here) the 1% low was 24.8 fps
+    //   with fifo and 30.3 with fifo_latest_ready, which, like mailbox, replaces a waiting frame with a newer one.
+    // - Gamescope 3.16.23.6 (nested, with its WSI layer, as the Deck's Game Mode runs games) offers mailbox,
+    //   fifo_latest_ready and fifo, and never tears: it composites every frame. Mailbox matched fifo at 30 fps
+    //   (exit 1% low 28.4 against 27.4) and did better with the 60 limit (48.0 fps mean, 1% low 28.4, against 46.1 and
+    //   25.8). So Gamescope needs no default of its own and is not detected. Nested gamescope shows its frames at the
+    //   host monitor's refresh whatever its -r, so the 40 and 90 Hz cadence of a Deck is still to be measured on one.
+    // fifo_relaxed is not used: at 30 fps on 60 Hz every present comes more than one refresh after the last one, which
+    // is the case fifo_relaxed shows at once, mid-scanout, so it would tear on every frame.
+    if (want == VK_PRESENT_MODE_MAILBOX_KHR && !has[VK_PRESENT_MODE_MAILBOX_KHR] && has[7] && vk_ctx()->has_fifo_latest_ready)
+        got = VK_PRESENT_MODE_FIFO_LATEST_READY_EXT;
+#endif
+    const char *name = present_mode_name(got);
     __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
     static int logged = -1;   // the mode last logged
     if ((int)got != logged) {
@@ -272,6 +315,134 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
 
+// ---- PLUCKOMP_TRACE=perf: when each present reached the display (VK_KHR_present_wait). The game-side interval (perf.c)
+// is when the game presented; this is what the display showed: a frame that stays up for a different number of
+// refreshes than its neighbours is judder (30 fps on 40 Hz: 1, 1, 2), one that the display never showed (replaced in
+// the mailbox before a refresh) counts as 0 refreshes. A thread waits for each present id in turn; a swapchain rebuild
+// detaches it first (shown_detach), since the wait uses the swapchain. Present ids start at 1 on each swapchain.
+static PlatMutex g_pw_lock = PLAT_MUTEX_INIT;
+static PlatCond g_pw_cv = PLAT_COND_INIT;
+static VkSwapchainKHR g_pw_sc;              // the swapchain the thread waits on; 0 none
+static uint64_t g_pw_next, g_pw_queued;     // the last id given out (g_pl) and the last one queued (g_pw_lock)
+static uint64_t g_pw_done;                  // the last id the thread saw shown
+static int g_pw_busy;                       // the thread is in vkWaitForPresentKHR
+static PFN_vkWaitForPresentKHR g_pw_fn;
+
+#define SHOWN_BINS 1024   // 0.25 ms bins up to 256 ms, as perf.c's frame-time summary
+static struct {
+    uint64_t last, n, sum, max, min, refreshes[6], changes, prev_r;   // window: refreshes per frame 0..4, 5 or more
+    uint64_t all_n, all_sum, all_max, all_refreshes[6], all_changes;
+    uint32_t hist[SHOWN_BINS];
+} g_sh;
+
+static void shown_record(uint64_t now) {
+    uint64_t d = g_sh.last ? now - g_sh.last : 0;
+    int first = !g_sh.last;
+    g_sh.last = now;
+    if (first) return;
+    double hz = gfx_window_refresh_hz();
+    uint64_t r = hz > 0 ? (uint64_t)(d * hz / 1e9 + 0.5) : 0;
+    if (r > 5) r = 5;
+    if (g_sh.n && hz > 0 && r != g_sh.prev_r) g_sh.changes++, g_sh.all_changes++;
+    g_sh.prev_r = r;
+    g_sh.n++, g_sh.sum += d;
+    if (d > g_sh.max) g_sh.max = d;
+    if (!g_sh.min || d < g_sh.min) g_sh.min = d;
+    g_sh.all_n++, g_sh.all_sum += d;
+    if (d > g_sh.all_max) g_sh.all_max = d;
+    if (hz > 0) g_sh.refreshes[r]++, g_sh.all_refreshes[r]++;
+    uint64_t b = d / 250000ull;
+    g_sh.hist[b < SHOWN_BINS ? b : SHOWN_BINS - 1]++;
+    if (g_sh.n < 60) return;
+    rt_log("shown: %llu presents: interval avg %.2f ms min %.2f max %.2f (%.1f fps); refreshes per frame at %.2f Hz: "
+           "0:%llu 1:%llu 2:%llu 3:%llu 4:%llu 5+:%llu; changes %llu",
+           (unsigned long long)g_sh.n, g_sh.sum / 1e6 / g_sh.n, g_sh.min / 1e6, g_sh.max / 1e6, g_sh.n * 1e9 / g_sh.sum,
+           hz, (unsigned long long)g_sh.refreshes[0], (unsigned long long)g_sh.refreshes[1],
+           (unsigned long long)g_sh.refreshes[2], (unsigned long long)g_sh.refreshes[3],
+           (unsigned long long)g_sh.refreshes[4], (unsigned long long)g_sh.refreshes[5], (unsigned long long)g_sh.changes);
+    g_sh.n = g_sh.sum = g_sh.max = g_sh.min = g_sh.changes = 0;
+    memset(g_sh.refreshes, 0, sizeof g_sh.refreshes);
+}
+
+// The run's shown intervals at exit (vk_backend.c gfx_exit_log): mean, 1% low (the slowest 1% of intervals) and max.
+void gfx_present_shown_log(void) {
+    static volatile int32_t done;
+    if (plat_xchg32(&done, 1)) return;
+    plat_mutex_lock(&g_pw_lock);
+    if (g_sh.all_n && g_sh.all_sum) {
+        uint64_t cut = (g_sh.all_n + 99) / 100, acc = 0, low = 0;
+        for (int b = SHOWN_BINS - 1; b >= 0; b--) {
+            acc += g_sh.hist[b];
+            if (acc >= cut) { low = (uint64_t)(b + 1) * 250000ull; break; }
+        }
+        rt_log("shown: run: %llu presents, mean %.1f fps, 1%% low %.1f fps, max %.2f ms; refreshes per frame 0:%llu 1:%llu "
+               "2:%llu 3:%llu 4:%llu 5+:%llu; changes %llu",
+               (unsigned long long)g_sh.all_n, g_sh.all_n * 1e9 / g_sh.all_sum, low ? 1e9 / low : 0.0,
+               g_sh.all_max / 1e6, (unsigned long long)g_sh.all_refreshes[0], (unsigned long long)g_sh.all_refreshes[1],
+               (unsigned long long)g_sh.all_refreshes[2], (unsigned long long)g_sh.all_refreshes[3],
+               (unsigned long long)g_sh.all_refreshes[4], (unsigned long long)g_sh.all_refreshes[5],
+               (unsigned long long)g_sh.all_changes);
+    }
+    plat_mutex_unlock(&g_pw_lock);
+}
+
+static void shown_main(void *arg) {
+    (void)arg;
+    VkDevice dev = vk_ctx()->device;
+    plat_mutex_lock(&g_pw_lock);
+    for (;;) {
+        while (!g_pw_sc || g_pw_done >= g_pw_queued) plat_cond_wait(&g_pw_cv, &g_pw_lock);
+        VkSwapchainKHR sc = g_pw_sc;
+        uint64_t id = g_pw_done + 1;
+        g_pw_busy = 1;
+        plat_mutex_unlock(&g_pw_lock);
+        VkResult r = g_pw_fn(dev, sc, id, 100000000ull);   // bounded: a rebuild waits for this call
+        uint64_t now = kern_now_ns();
+        plat_mutex_lock(&g_pw_lock);
+        g_pw_busy = 0;
+        plat_cond_broadcast(&g_pw_cv);
+        if (sc != g_pw_sc) continue;   // detached meanwhile
+        if (r == VK_SUCCESS) {
+            g_pw_done = id;
+            shown_record(now);
+        } else if (r != VK_TIMEOUT) {
+            rt_log("shown: vkWaitForPresentKHR failed (%d); no more shown lines on this swapchain", (int)r);
+            g_pw_sc = VK_NULL_HANDLE;
+        }
+    }
+}
+
+// g_pl held: present id `id` went out on g_sc.
+static void shown_queued(uint64_t id) {
+    g_pw_next = id;
+    plat_mutex_lock(&g_pw_lock);
+    g_pw_queued = id;
+    plat_cond_broadcast(&g_pw_cv);
+    plat_mutex_unlock(&g_pw_lock);
+}
+
+// g_pl held, before g_sc is destroyed or replaced: the thread lets go of it. sc: the swapchain to wait on next (0 none).
+static void shown_attach(VkSwapchainKHR sc) {
+    VkCtx *c = vk_ctx();
+    if (!c || !c->has_present_wait) return;
+    plat_mutex_lock(&g_pw_lock);
+    if (!g_pw_fn) {
+        g_pw_fn = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(c->device, "vkWaitForPresentKHR");
+        if (!g_pw_fn || !plat_thread_spawn(shown_main, NULL, "present wait", 0)) {
+            rt_log("shown: no present wait thread");
+            c->has_present_wait = 0;
+            plat_mutex_unlock(&g_pw_lock);
+            return;
+        }
+    }
+    g_pw_sc = VK_NULL_HANDLE;
+    while (g_pw_busy) plat_cond_wait(&g_pw_cv, &g_pw_lock);
+    g_pw_sc = sc;
+    g_pw_next = g_pw_queued = g_pw_done = 0;
+    g_sh.last = 0;   // the gap across a rebuild is not an interval
+    plat_mutex_unlock(&g_pw_lock);
+}
+
 // Queues the present of the blit vk_present_blit left waiting (g_pl held).
 static void flip_one(void) {
     if (!g_flip_n) return;
@@ -282,9 +453,13 @@ static void flip_one(void) {
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &g_render_done[idx], .swapchainCount = 1, .pSwapchains = &g_sc,
                            .pImageIndices = &idx};
+    uint64_t pid = c->has_present_wait ? g_pw_next + 1 : 0;
+    VkPresentIdKHR pids = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &pid};
+    if (pid) pi.pNext = &pids;
     vk_queue_lock();
     VkResult r = vkQueuePresentKHR(c->gfx_queue, &pi);
     vk_queue_unlock();
+    if (pid && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) shown_queued(pid);
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
     __atomic_add_fetch(&g_shown, 1, __ATOMIC_RELAXED);
@@ -332,6 +507,7 @@ static int build_swapchain(void) {
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > 8) count = 8;
 
+    shown_attach(VK_NULL_HANDLE);   // the old swapchain is retired by the create below
     vk_queue_lock();
     vkDeviceWaitIdle(c->device);
     VkSwapchainKHR old = g_sc;
@@ -352,6 +528,7 @@ static int build_swapchain(void) {
     }
     for (uint32_t i = 0; i < g_sc_n; i++) vkDestroySemaphore(c->device, g_render_done[i], NULL);
     if (old) vkDestroySwapchainKHR(c->device, old, NULL);
+    shown_attach(g_sc);
     g_sc_fmt = sf.format;
     g_sc_ext = ext;
     g_sc_n = MAX_IMAGES;
@@ -679,6 +856,7 @@ void gfx_window_release_vk(void) {
         }
         for (uint32_t i = 0; i < g_sc_n; i++) vkDestroySemaphore(c->device, g_render_done[i], NULL);
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
+        shown_attach(VK_NULL_HANDLE);
         if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;

@@ -284,6 +284,9 @@ typedef struct {
     VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT fbl;
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR lr;
     VkPhysicalDeviceAddressBindingReportFeaturesEXT abr;
+    VkPhysicalDevicePresentIdFeaturesKHR pid;
+    VkPhysicalDevicePresentWaitFeaturesKHR pwait;
+    VkPhysicalDevicePresentModeFifoLatestReadyFeaturesEXT flr;
 } FeatureChain;
 
 static int create_device(void) {
@@ -335,6 +338,26 @@ static int create_device(void) {
         CHAIN(fbl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT);
         CHAIN(lr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
     }
+    // When each present reached the display (gfx_present.c, the shown line of PLUCKOMP_TRACE=perf): only while tracing,
+    // so a run without it creates the device as before.
+    int has_pw = 0;
+    if ((rt_trace & RT_TRACE_PERF) && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+        has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
+        has_pw = 1;
+        ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+        CHAIN(pid, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+        CHAIN(pwait, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR);
+    }
+#ifdef __linux__
+    // FIFO_LATEST_READY, the Linux fallback for mailbox (gfx_present.c pick_present_mode)
+    int has_flr = 0;
+    if (has_ext(ep, ne, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME)) {
+        has_flr = 1;
+        ext[n_ext++] = VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME;
+        CHAIN(flr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_EXT);
+    }
+#endif
     if (has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) { g_vk.has_memory_budget = 1; ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME; }
     // GPU timestamps on the CPU clock (vk_sync.c): the perf line splits GPU idle time into waiting for a submission or not.
     if (has_ext(ep, ne, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) { g_vk.has_calibrated = 2; ext[n_ext++] = VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME; }
@@ -382,6 +405,10 @@ static int create_device(void) {
            : !ab_want ? "off (PLUCKOMP_ADDR_REPORT=1 turns it on; it slows recording on some drivers)"
                       : "unavailable (no VK_EXT_device_address_binding_report)");
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;
+    g_vk.has_present_wait = has_pw && c->pid.presentId && c->pwait.presentWait;
+#ifdef __linux__
+    g_vk.has_fifo_latest_ready = has_flr && c->flr.presentModeFifoLatestReady;
+#endif
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
     {
         const char *e = cfg_get("PLUCKOMP_FEEDBACK");

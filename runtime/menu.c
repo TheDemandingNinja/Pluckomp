@@ -449,6 +449,13 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     // VSync applied but the driver offers another mode: the one the swapchain got (pick_present_mode falls back to fifo)
     if (r->choices == vsync_choices && !strcmp(r->choices[i].value, cfg_value(r->key))) {
         const char *got = gfx_window_present_mode();
+#ifdef __linux__
+        // Fast on a surface without mailbox (NVIDIA under X11): FIFO_LATEST_READY, the Linux fallback, does the same
+        if (!strcmp(got, "fifo_latest_ready")) {
+            snprintf(buf, cap, "%s (LATEST READY)", r->choices[i].name);
+            return buf;
+        }
+#endif
         if (*got && strcmp(got, r->choices[i].value)) {
             for (int k = 0; k < r->n; k++)
                 if (!strcmp(r->choices[k].value, got)) {

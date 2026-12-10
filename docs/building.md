@@ -83,6 +83,13 @@ the executable.
 - `PLUCKOMP_VK_VALIDATION=1` - the Khronos validation layer, when installed; `PLUCKOMP_TRACE=gfx` adds a line per frame
   with its submits, passes, draws recorded of those seen, clears, copies and dispatches; `PLUCKOMP_TRACE=perf` the
   frame timing every 60 presents
+- `PLUCKOMP_TRACE=perf` also logs, where the driver has `VK_KHR_present_wait`, when the display showed each present:
+  every 60 presents a `shown:` line with the interval and how many frames stayed up for 0 (dropped), 1, 2, 3, 4 or
+  more refreshes, and `changes`, the frames that stayed up for a different count than the one before (judder);
+  `shown: run:` at exit has the run's mean, 1% low and max. The times follow the display only when the game's window
+  is not composited: borderless or fullscreen under X11 (windowed, they follow the compositor's copy, about 33.3 ms
+  apart whatever the refresh rate)
+- `PLUCKOMP_TRACE=gfx` also logs every present mode the window's surface offers
 - `PLUCKOMP_SWKBD_ANSWER=<text>|<cancel>|<initial>` - answer the game's software keyboard (naming the player)
   without opening the keyboard panel
 - `PLUCKOMP_OSK_TEST=N` - at present N, open the keyboard panel with a sample request (as for the player's name) and
@@ -175,8 +182,8 @@ The Display tab:
 | Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D resolution goes down, to half of the game's own at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
 | Upscaler | `PLUCKOMP_UPSCALER` | `fsr` (default: AMD FidelityFX Super Resolution 1, edge-adaptive upscaling and sharpening), `fsr3` (experimental: AMD FidelityFX Super Resolution 3.1, temporal upscaling and anti-aliasing; see below), `dlss` (experimental: NVIDIA DLSS on the same inputs; an RTX GPU and `nvngx_dlss.dll` beside the executable, else FSR 1 stands in; see below), `game` (the game's own bilinear upscale). The game renders its 3D at 5/6 of the window on each side (1600x900 of 1920x1080), so it is upscaled in every 3D scene; the game's own dynamic resolution and the one above vary that a little or lower it. The menu greys FSR sharpness out with the bilinear upscaler and DLSS | on Apply (next frame) |
 | FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100. FSR 1's RCAS pass, or FSR 3.1's own | on Apply (next frame) |
-| Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most | on Apply |
-| VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen | on Apply (a new swapchain) |
+| Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most. A limit the refresh rate is not a multiple of judders: each frame stays up for a whole number of refreshes, so 30 on a 40 Hz display shows frames for 1, 1 and 2 refreshes, 40 on 60 Hz for 1 and 2, 30 on 75 Hz for 2 and 3 | on Apply |
+| VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen. On Linux, Fast on a driver without mailbox (NVIDIA under X11) uses FIFO_LATEST_READY when the driver has `VK_EXT_present_mode_fifo_latest_ready`, which also shows each frame whole at a refresh and drops the ones the display cannot show; the row reads Fast (latest ready). Gamescope (the Steam Deck's Game Mode) offers mailbox, `fifo_latest_ready` and `fifo` but not `immediate`, so Off gets On there; it composites every frame, so nothing tears under it | on Apply (a new swapchain) |
 
 The Controls tab has Button style (above), Rumble (`PLUCKOMP_RUMBLE`, see Input; on Apply) and Map controls, whose Enter or click opens a page of its own (Back returns
 to the Controls tab, keeping its changes until Apply or leaving Settings). That page has a row per Switch button and
