@@ -28,6 +28,7 @@ Standard library only: compression.zstd on Python 3.14+, else the zstd command (
 
 import argparse
 import hashlib
+import http.client
 import io
 import lzma
 import posixpath
@@ -94,19 +95,24 @@ Vulkan Memory Allocator header (licences in usr/local/share/licenses/).
 
 # ---- the archive index
 
+# Waits between tries, about 16 minutes in all: snapshot.ubuntu.com answers 503 for minutes at a time under load (one
+# outage outlasted the 75 s the earlier schedule allowed).
+RETRY_WAITS = (5, 10, 20, 40, 60, 90, 120, 120, 120, 120, 120, 120)
+
+
 def fetch(url: str) -> bytes:
-    """GET with retries: snapshot.ubuntu.com answers 5xx now and then under load."""
+    """GET with retries on network errors, 5xx and 429; other 4xx fail at once."""
     req = urllib.request.Request(url, headers={"User-Agent": "pluckomp-toolchain"})
-    for attempt in range(6):
+    for wait in (*RETRY_WAITS, None):
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
                 return r.read()
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as e:
             code = getattr(e, "code", 0)
-            if attempt == 5 or 400 <= code < 500:
+            if wait is None or (400 <= code < 500 and code != 429):
                 raise
-            print(f"  retrying {url} ({e})", flush=True)
-            time.sleep(5 * (attempt + 1))
+            print(f"  retrying in {wait} s: {url} ({e})", flush=True)
+            time.sleep(wait)
     raise AssertionError("unreachable")
 
 
