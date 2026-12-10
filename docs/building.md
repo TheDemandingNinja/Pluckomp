@@ -24,7 +24,10 @@ Windows, so one checkout can serve both systems.
 
 A checkout shared with Windows should build into a folder of its own, for example
 `python tools/build_game.py --out ~/pluckomp-linux/<title>-v<version>`, so the two builds do not overwrite each other's
-Ninja state and objects. `build/extract` and `generated/` can be shared.
+Ninja state and objects. `build/extract` and `generated/` can be shared. Build the shader translator beside it with
+`python tools/build_xlate.py --out ~/pluckomp-linux/xlate`: on Linux the runtime looks for `xlate/pluckomp_xlate` in the
+folders above the executable as well as `build/xlate/` (runtime/gfx_shader.c init_paths). Pass `--profile` with a
+folder of its own too, so Linux runs keep their saves apart from the Windows ones in `build/profile`.
 
 ## One-time setup
 

@@ -294,6 +294,15 @@ static void init_paths(void *param) {
                 strcpy(root, exe);
                 break;
             }
+#ifdef __linux__
+            // A Linux build of a checkout shared with Windows lives in a folder of its own (docs/building.md), with
+            // the translator beside its build dirs: ~/pluckomp-linux/xlate next to ~/pluckomp-linux/<title>-v<version>.
+            snprintf(probe, sizeof probe, "%s/xlate/pluckomp_xlate", exe);
+            if (file_exists(probe)) {
+                snprintf(xlate_exe, sizeof xlate_exe, "%s", probe);
+                break;
+            }
+#endif
         }
     }
     const char *xlate_cfg = cfg_get("PLUCKOMP_XLATE"), *cache_cfg = cfg_get("PLUCKOMP_SHADER_CACHE");
