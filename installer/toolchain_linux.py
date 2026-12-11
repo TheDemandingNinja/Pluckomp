@@ -17,11 +17,14 @@ an install prefix of it built from its tag (tools/setup_linux.sh builds one into
 
 The zip is the toolchain's root as a sysroot: usr/ from the packages, glibc's own shared libraries moved to lib/ and
 lib64/ (where its linker scripts point, inside the sysroot), and usr/local/ with SDL3, the Vulkan headers and VMA,
-where tools/build_game.py looks as on a developer's machine. The tools run from it with LD_LIBRARY_PATH on usr/lib,
-not lib/, so they use the host's glibc (2.39 or newer: Ubuntu 24.04's) and the toolchain's other libraries. Symbolic
-links are kept as zip entries of their own, and the launcher makes them again (installer/src/util.c unzip). Package
-licences stay in usr/share/doc/<package>/copyright. toolchain.id at the root is the SHA-256 of the lock and this
-script.
+where tools/build_game.py looks as on a developer's machine. The tools run from it on the host's glibc (2.39 or newer:
+Ubuntu 24.04's) and find the toolchain's other libraries through a DT_RPATH that set_rpaths writes into each program,
+relative to the program ($ORIGIN). Nothing goes on LD_LIBRARY_PATH: the programs the tools start from the host (Ninja
+runs every command through /bin/sh) would load the toolchain's libraries in place of their own, and Arch's bash fails
+with Ubuntu's older libreadline. patchelf, pinned in the lock as a tool, writes the RPATHs; it runs on the machine
+that packs the toolchain and is not in the zip. Symbolic links are kept as zip entries of their own, and the launcher
+makes them again (installer/src/util.c unzip). Package licences stay in usr/share/doc/<package>/copyright.
+toolchain.id at the root is the SHA-256 of the lock and this script.
 
 Standard library only: compression.zstd on Python 3.14+, else the zstd command (Ubuntu and Linux Mint have it).
 """
@@ -35,8 +38,10 @@ import posixpath
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -65,6 +70,11 @@ SKIP = {"debconf", "debconf-2.0", "dpkg", "perl-base", "perl", "tzdata", "media-
         "libbinutils", "libctf0", "libctf-nobfd0", "libgprofng0", "libsframe1", "libjansson4", "mime-support",
         "cpp", "cpp-13", "gcc-13", "gcc", "libobjc-13-dev", "libobjc4", "rpcsvc-proto", "libcrypt-dev",
         "manpages", "manpages-dev", "python3-pip", "python3-setuptools", "python3-pkg-resources", "python3-wheel"}
+# Packages the machine packing the toolchain runs and the zip leaves out: patchelf writes the programs' RPATHs
+# (set_rpaths). Their dependencies are the host's.
+TOOLS = ["patchelf"]
+# Where the toolchain's programs find its libraries: the RPATH set_rpaths gives each program names these, relative to it.
+LIB_DIRS = ("usr/lib/x86_64-linux-gnu", "usr/local/lib", "usr/lib/llvm-20/lib")
 # Upstream archives, pinned: the Vulkan headers and VMA at the versions installer/toolchain.lock and
 # tools/setup_linux.sh pin (Ubuntu 24.04's Vulkan headers are older).
 EXTRAS = {
@@ -74,7 +84,7 @@ EXTRAS = {
 SDL3_VERSION = "3.4.20"
 # Package files moved from usr/ to the root: glibc's runtime libraries and its dynamic loader. The libc.so and libm.so
 # linker scripts name them as /lib/x86_64-linux-gnu/... and /lib64/..., which lld finds inside the sysroot, and keeping
-# them off usr/lib/x86_64-linux-gnu keeps them off LD_LIBRARY_PATH: the host's glibc runs the tools.
+# them off usr/lib/x86_64-linux-gnu keeps them out of the programs' RPATHs (LIB_DIRS): the host's glibc runs the tools.
 RELOCATE = {"libc6": ("usr/lib/x86_64-linux-gnu/", "usr/lib64/")}
 # Parts of the packages the toolchain does without; usr/share/doc keeps each package's copyright (its licence).
 DROP = ("usr/share/man/", "usr/share/info/", "usr/share/locale/", "usr/share/lintian/", "usr/share/bug/",
@@ -240,6 +250,7 @@ def write_lock(snapshot: str) -> None:
              "# toolchain, from the snapshot below. package filename sha256 size",
              f"snapshot {snapshot}"]
     lines += [f"{n} {pkgs[n]['Filename']} {pkgs[n]['SHA256']} {pkgs[n]['Size']}" for n in names]
+    lines += [f"tool {n} {pkgs[n]['Filename']} {pkgs[n]['SHA256']} {pkgs[n]['Size']}" for n in TOOLS]
     for name, (url, _) in EXTRAS.items():
         data = fetch(url)
         lines.append(f"extra {name} {url} {hashlib.sha256(data).hexdigest()} {len(data)}")
@@ -248,8 +259,9 @@ def write_lock(snapshot: str) -> None:
     print(f"{len(names)} packages ({total / 2**20:.0f} MiB) -> {LOCK}")
 
 
-def locked() -> tuple[str, list[tuple[str, str, str, int]], dict[str, tuple[str, str, int]]]:
-    snapshot, debs, extras = "", [], {}
+def locked() -> tuple[str, list[tuple[str, str, str, int]], dict[str, tuple[str, str, int]],
+                      dict[str, tuple[str, str, int]]]:
+    snapshot, debs, extras, tools = "", [], {}, {}
     for line in LOCK.read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#"):
             continue
@@ -258,9 +270,11 @@ def locked() -> tuple[str, list[tuple[str, str, str, int]], dict[str, tuple[str,
             snapshot = parts[1]
         elif parts[0] == "extra":
             extras[parts[1]] = (parts[2], parts[3], int(parts[4]))
+        elif parts[0] == "tool":
+            tools[parts[1]] = (parts[2], parts[3], int(parts[4]))
         else:
             debs.append((parts[0], parts[1], parts[2], int(parts[3])))
-    return snapshot, debs, extras
+    return snapshot, debs, extras, tools
 
 
 def toolchain_id() -> str:
@@ -319,7 +333,6 @@ def ar_members(data: bytes) -> dict[str, bytes]:
 def unzstd(data: bytes) -> bytes:
     if zstd:
         return zstd.decompress(data)
-    import subprocess
     if not shutil.which("zstd"):
         sys.exit("Python 3.14 or newer, or the zstd command, is needed to unpack the packages")
     return subprocess.run(["zstd", "-dc"], input=data, capture_output=True, check=True).stdout
@@ -426,6 +439,78 @@ def alternatives(tree: Tree) -> None:
             sys.exit(f"no {so} among the packages")
 
 
+def elf_dynamic(data: bytes) -> tuple[bool, bool] | None:
+    """For a dynamically linked x86-64 ELF program or shared library: (it is a program, it has a DT_RPATH or
+    DT_RUNPATH). None for anything else (objects, archives, static programs, scripts)."""
+    if data[:6] != b"\x7fELF\x02\x01" or len(data) < 64 or int.from_bytes(data[16:18], "little") not in (2, 3):
+        return None
+    phoff = int.from_bytes(data[32:40], "little")
+    phentsize = int.from_bytes(data[54:56], "little")
+    program, dyn = False, None
+    for i in range(int.from_bytes(data[56:58], "little")):
+        ph = data[phoff + i * phentsize:phoff + (i + 1) * phentsize]
+        p_type = int.from_bytes(ph[0:4], "little")
+        if p_type == 3:      # PT_INTERP: a program the dynamic loader starts
+            program = True
+        elif p_type == 2:    # PT_DYNAMIC
+            dyn = (int.from_bytes(ph[8:16], "little"), int.from_bytes(ph[32:40], "little"))
+    if dyn is None:
+        return None
+    has_path = False
+    for off in range(dyn[0], dyn[0] + dyn[1] - 15, 16):
+        tag = int.from_bytes(data[off:off + 8], "little")
+        if tag == 0:         # DT_NULL
+            break
+        has_path |= tag in (15, 29)   # DT_RPATH, DT_RUNPATH
+    return program, has_path
+
+
+def set_rpaths(tree: Tree, patchelf: Path) -> None:
+    """Every program in usr/ gets a DT_RPATH naming LIB_DIRS relative to itself ($ORIGIN), ahead of any path it had.
+    The dynamic loader takes $ORIGIN of a program from /proc/self/exe, with links resolved, so a program run through a
+    link (usr/bin/clang) still finds them. A DT_RPATH, unlike a DT_RUNPATH, is searched for every library the program
+    loads that has no DT_RUNPATH of its own, numpy's dlopen()ed modules included, and before LD_LIBRARY_PATH, so the
+    host's or the Steam Runtime's libraries never replace the toolchain's. Libraries that carry a DT_RUNPATH (LLVM's)
+    get it as a DT_RPATH instead, which keeps their own entries and lets the program's be searched after them."""
+    done = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "elf"
+        for path, (mode, data) in sorted(tree.files.items()):
+            info = elf_dynamic(data) if path.startswith("usr/") else None
+            if not info or not (info[0] or info[1]):
+                continue
+            program, has_path = info
+            f.write_bytes(data)
+            old = []
+            if has_path:
+                out = subprocess.run([str(patchelf), "--print-rpath", str(f)], capture_output=True, text=True,
+                                     check=True).stdout.strip()
+                old = [p for p in out.split(":") if p]
+            new = []
+            if program:
+                here = posixpath.dirname(path)
+                new = ["$ORIGIN/" + posixpath.relpath(d, here) for d in LIB_DIRS]
+            new += [p for p in old if p not in new]
+            subprocess.run([str(patchelf), "--force-rpath", "--set-rpath", ":".join(new), str(f)], check=True)
+            tree.files[path] = (mode, f.read_bytes())
+            done += 1
+    print(f"rpaths: {done} programs and libraries", flush=True)
+
+
+def unpack_tool(name: str, data: bytes, dest: Path) -> Path:
+    """usr/bin/<name> of a TOOLS package, as a program in dest."""
+    members = ar_members(data)
+    member = next(n for n in members if n.startswith("data.tar"))
+    with open_tar(member, members[member]) as tar:
+        for m in tar:
+            if m.isfile() and posixpath.normpath(m.name.removeprefix("./")) == f"usr/bin/{name}":
+                out = dest / name
+                out.write_bytes(tar.extractfile(m).read())
+                out.chmod(0o755)
+                return out
+    sys.exit(f"{name}: no usr/bin/{name} in its package")
+
+
 DATE = (1980, 1, 1, 0, 0, 0)
 
 
@@ -449,7 +534,9 @@ def write_zip(tree: Tree, out: Path) -> None:
 
 
 def build(out: Path, cache: Path | None, sdl3: Path | None) -> None:
-    snapshot, debs, extras = locked()
+    snapshot, debs, extras, tools = locked()
+    if "patchelf" not in tools:
+        sys.exit(f"{LOCK}: no tool patchelf line (run --lock)")
     base = SNAPSHOT_URL.format(snapshot=snapshot)
     tree, moved = Tree(), {}
 
@@ -483,6 +570,9 @@ def build(out: Path, cache: Path | None, sdl3: Path | None) -> None:
         add_sdl3(tree, sdl3)
     else:
         print("warning: no --sdl3: the toolchain has no SDL3 and cannot build the game (a test build only)")
+    with tempfile.TemporaryDirectory() as tmp:
+        pe_file, pe_sha, _ = tools["patchelf"]
+        set_rpaths(tree, unpack_tool("patchelf", get(Path(pe_file).name, base + pe_file, pe_sha), Path(tmp)))
     tree.add_file("README.txt", NOTE.format(sdl3=SDL3_VERSION).encode(), 0o644)
     tree.add_file("toolchain.id", (toolchain_id() + "\n").encode(), 0o644)
     out.parent.mkdir(parents=True, exist_ok=True)

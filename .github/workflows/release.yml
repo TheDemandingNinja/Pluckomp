@@ -87,6 +87,7 @@ jobs:
         with:
           path: build/linux-toolchain-cache
           key: toolchain-linux-${{ hashFiles('installer/toolchain-linux.lock') }}
+          restore-keys: toolchain-linux-   # package files are named by version: an older cache still saves downloads
 
       - name: Toolchain (pinned Ubuntu 24.04 packages, SDL3 from /usr/local)
         run: |
@@ -96,7 +97,6 @@ jobs:
       - name: Toolchain smoke test (its Python and packages; runtime/ compiled with it)
         run: |
           PATH="$TC/usr/bin:$TC/usr/lib/llvm-20/bin:$PATH" \
-          LD_LIBRARY_PATH="$TC/usr/lib/x86_64-linux-gnu:$TC/usr/local/lib:$TC/usr/lib/llvm-20/lib" \
           OPENSSL_MODULES="$TC/usr/lib/x86_64-linux-gnu/ossl-modules" \
           PLUCKOMP_TOOLCHAIN="$TC" "$TC/usr/bin/python3.12" -E -s tests/linux_toolchain_smoke.py
 
@@ -105,8 +105,7 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w archlinux:latest bash -c '
             TC=/w/build/launcher/toolchain-linux
             PATH="$TC/usr/bin:$TC/usr/lib/llvm-20/bin:$PATH" \
-            LD_LIBRARY_PATH="$TC/usr/lib/x86_64-linux-gnu:$TC/usr/local/lib:$TC/usr/lib/llvm-20/lib" \
-            OPENSSL_MODULES="$TC/usr/lib/x86_64-linux-gnu/ossl-modules" \
+              OPENSSL_MODULES="$TC/usr/lib/x86_64-linux-gnu/ossl-modules" \
             PLUCKOMP_TOOLCHAIN="$TC" "$TC/usr/bin/python3.12" -E -s tests/linux_toolchain_smoke.py'
 
       - name: Shader translator
@@ -115,7 +114,6 @@ jobs:
       - name: Launcher, built with the toolchain it ships
         run: |
           PATH="$TC/usr/bin:$TC/usr/lib/llvm-20/bin:$PATH" \
-          LD_LIBRARY_PATH="$TC/usr/lib/x86_64-linux-gnu:$TC/usr/local/lib:$TC/usr/lib/llvm-20/lib" \
           OPENSSL_MODULES="$TC/usr/lib/x86_64-linux-gnu/ossl-modules" \
           PLUCKOMP_TOOLCHAIN="$TC" "$TC/usr/bin/python3.12" -E -s installer/build_launcher.py --out build/launcher/bin
 

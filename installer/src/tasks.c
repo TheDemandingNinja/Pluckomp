@@ -659,20 +659,21 @@ static int run_cmd(const char *tc, const char *const *argv, const char *cwd, Pro
     const char *env[] = {path, tcvar, NULL};
 #else
     // The toolchain is a sysroot of Ubuntu 24.04 packages (installer/toolchain_linux.py): its programs in usr/bin
-    // and usr/lib/llvm-20/bin, its libraries, except glibc's, on LD_LIBRARY_PATH, and the host's glibc beneath them.
+    // and usr/lib/llvm-20/bin run on the host's glibc and find its other libraries through their own RPATH
+    // (toolchain_linux.py set_rpaths). LD_LIBRARY_PATH stays as it was: the host programs the tools start, such as
+    // the /bin/sh Ninja runs each command with, would load the toolchain's libraries in place of their own (Arch's bash
+    // fails with Ubuntu's libreadline).
     // OPENSSL_MODULES names the toolchain's OpenSSL providers: its libcrypto looks in Ubuntu's
     // /usr/lib/x86_64-linux-gnu/ossl-modules, which SteamOS and other non-Debian systems lack, and cryptography
     // (tools/nx's AES) fails to load without the legacy provider.
-    char ld[PATH_CAP * 3 + 32], ossl[PATH_CAP + 64];
+    char ossl[PATH_CAP + 64];
     const char *sys = SDL_getenv("PATH");
     snprintf(path, sizeof path, "PATH=%s/usr/bin:%s/usr/lib/llvm-20/bin:%s", tc, tc,
              sys && *sys ? sys : "/usr/bin:/bin");
-    snprintf(ld, sizeof ld, "LD_LIBRARY_PATH=%s/usr/lib/x86_64-linux-gnu:%s/usr/local/lib:%s/usr/lib/llvm-20/lib", tc,
-             tc, tc);
     snprintf(ossl, sizeof ossl, "OPENSSL_MODULES=%s/usr/lib/x86_64-linux-gnu/ossl-modules", tc);
     snprintf(tcvar, sizeof tcvar, "PLUCKOMP_TOOLCHAIN=%s", tc);
     (void)bin;
-    const char *env[] = {path, ld, ossl, tcvar, NULL};
+    const char *env[] = {path, ossl, tcvar, NULL};
 #endif
     PlatProc *proc = plat_run_piped(argv, cwd ? cwd : P("work/src"), env, err, sizeof err);
     if (!proc) return fail("cannot start %s: %s", argv[0], err);

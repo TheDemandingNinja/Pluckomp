@@ -38,8 +38,8 @@ TOOLCHAIN = Path(os.environ['PLUCKOMP_TOOLCHAIN']) if os.environ.get('PLUCKOMP_T
 UCRT = TOOLCHAIN / 'bin' if TOOLCHAIN else Path(r'C:\msys64\ucrt64\bin')
 # On Linux the player's toolchain (installer/toolchain_linux.py) is a sysroot of Ubuntu 24.04 packages: clang and lld in
 # usr/lib/llvm-20/bin, Ninja in usr/bin, glibc, libstdc++ and the runtime's libraries under usr/, SDL3, the Vulkan
-# headers and VMA under usr/local/, laid out as tools/setup_linux.sh installs them on a developer's machine. The
-# launcher runs us with its libraries on LD_LIBRARY_PATH (installer/src/tasks.c run_cmd).
+# headers and VMA under usr/local/, laid out as tools/setup_linux.sh installs them on a developer's machine. Its
+# programs find its libraries through their RPATH (installer/toolchain_linux.py set_rpaths).
 SYSROOT = TOOLCHAIN if TOOLCHAIN and not WIN else None
 ROOTFS = SYSROOT or Path('/')
 # The Vulkan headers and loader import library, SDL3, the Vulkan Memory Allocator header, glslc and spirv-val come from

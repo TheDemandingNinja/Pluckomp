@@ -389,8 +389,11 @@ with no compiler, headers or Python packages, a Steam Deck included.
   `lib64/`, where its `libc.so` linker script names them, and `usr/local/` with SDL3, the Vulkan headers and VMA. Its
   symbolic links are zip entries with the Unix link mode, which the launcher's unzip makes again (only links that stay
   inside the folder). Package licences are in `usr/share/doc/<package>/copyright`.
-- The tools run from it on the host's glibc: the launcher puts `usr/bin` and `usr/lib/llvm-20/bin` first on PATH and
-  `usr/lib/x86_64-linux-gnu`, `usr/local/lib` and `usr/lib/llvm-20/lib` (not `lib/`) on LD_LIBRARY_PATH, sets
+- The tools run from it on the host's glibc. Each program in `usr/` has a DT_RPATH, relative to itself, naming
+  `usr/lib/x86_64-linux-gnu`, `usr/local/lib` and `usr/lib/llvm-20/lib` (not `lib/`), written by patchelf (pinned in the
+  lock as a `tool`, run only by the machine that packs the toolchain). LD_LIBRARY_PATH stays off them: Ninja runs
+  every command through the host's `/bin/sh`, which would load the toolchain's libraries too, and Arch's bash fails with
+  Ubuntu's older libreadline. The launcher puts `usr/bin` and `usr/lib/llvm-20/bin` first on PATH, sets
   `OPENSSL_MODULES` to `usr/lib/x86_64-linux-gnu/ossl-modules` (Ubuntu's libcrypto looks for its providers in
   `/usr/lib/x86_64-linux-gnu/ossl-modules`, which SteamOS lacks, and `cryptography` fails without the legacy one)
   and `PLUCKOMP_TOOLCHAIN`, and runs Ubuntu's `usr/bin/python3.12`, which finds its library beside itself. The newest

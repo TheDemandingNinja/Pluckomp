@@ -68,5 +68,6 @@ python3.12 pool/main/p/python3.12/python3.12_3.12.3-1ubuntu0.17_amd64.deb 6745c9
 python3.12-minimal pool/main/p/python3.12/python3.12-minimal_3.12.3-1ubuntu0.17_amd64.deb d452689b9660845345a4c3e05e4ad82c082d5474e04031b7aa47f1a6d5610a6e 2334634
 zlib1g pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.3_amd64.deb 376249c8de139568221dbb242318cc8cb8f02299e3a62b7432948e1754fbddf9 63158
 zlib1g-dev pool/main/z/zlib/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb 419902a649e1078f24596cdf31ced9c839519828790f59888056fcdcd58e8a28 894134
+tool patchelf pool/universe/p/patchelf/patchelf_0.18.0-1.1build1_amd64.deb 962a43e33cd56061522554898557a038ccbb8aa4e1e0f421b2d6f6adf1f80c60 106300
 extra vulkan-headers https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.363.tar.gz cbaf687d3c59b9666fe080e7f8396b6b4f4d344a768ee6b337c59852f4526b68 3416157
 extra vma https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.5.0.tar.gz c5f3db848fca9cb9726b41f256cc3007773321fa92a86d1e0902e66474e8a9e3 1001213

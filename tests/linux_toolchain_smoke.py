@@ -4,7 +4,6 @@ Run with the toolchain's own Python and the environment the launcher gives the b
 
     TC=build/launcher/toolchain-linux
     PATH=$TC/usr/bin:$TC/usr/lib/llvm-20/bin:$PATH \\
-    LD_LIBRARY_PATH=$TC/usr/lib/x86_64-linux-gnu:$TC/usr/local/lib:$TC/usr/lib/llvm-20/lib \\
     OPENSSL_MODULES=$TC/usr/lib/x86_64-linux-gnu/ossl-modules \\
     PLUCKOMP_TOOLCHAIN=$TC $TC/usr/bin/python3.12 -E -s tests/linux_toolchain_smoke.py
 
@@ -40,6 +39,10 @@ def main() -> None:
     # run_cmd says why the launcher sets it).
     if not os.environ.get("OPENSSL_MODULES"):
         sys.exit("set OPENSSL_MODULES to the toolchain's ossl-modules folder (see the docstring)")
+    # The launcher leaves LD_LIBRARY_PATH alone: the toolchain's programs find its libraries through their RPATH
+    # (installer/toolchain_linux.py set_rpaths). With them on it the test would pass where the launcher fails.
+    if os.environ["PLUCKOMP_TOOLCHAIN"] in os.environ.get("LD_LIBRARY_PATH", ""):
+        sys.exit("leave the toolchain off LD_LIBRARY_PATH (see the docstring)")
     import lz4.block
     import numpy
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
