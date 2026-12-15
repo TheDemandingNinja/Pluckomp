@@ -1518,11 +1518,37 @@ static void rescale_check(Tex *e) {
     if (!(want > 0) || want == e->pub.scale || rescale(e, want)) e->rs_gen = rs_gen;
 }
 
+// A released mirrored entry the GPU wrote is taken back with storage the CPU rewrote since that write: the texture at
+// this storage is new content of the same descriptor, and the old render or copy in the image is stale. GPU ownership
+// never ended otherwise (make_fresh skips GPU-owned entries), so the new texture was drawn with the old one's texels.
+// Pikmin 4 copies into BC1 and BC3 material textures on the GPU, finalizes them, and writes another texture of the same
+// size and format into the same storage with the CPU: walking the field with the 100% save, three such take-backs in
+// the first two minutes (512x512 BC3 sRGB, 64x64 and 256x256 BC1). Players saw materials with another texture's texels
+// after half an hour or more (issue 20: blue and red glow on rocks, pale leaf enemies). The entry goes back to its
+// storage, uploaded in full at its next use, as the Switch would sample it.
+// Live entries keep their image: the volumetric lightmap atlas (vk_texture_storage_bound_locked) has page writes
+// reported over storage that holds no texels of it.
+static uint64_t n_cpu_takeback;   // since the last perf line
+static void takeback_storage(Tex *e) {
+    if (!e->pub.mirrored || !e->pub.gpu_owned) return;
+    uint32_t now;
+    if (storage_rewritten(e, e->gpu_gen, &now) != 1) return;
+    static volatile int32_t n_logged;
+    log_limited(&n_logged, "texture %#llx (%ux%u fmt %#x) taken back with storage the CPU rewrote after a GPU write: "
+                "uploaded from its storage", (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height, e->t.d.format);
+    n_cpu_takeback++;
+    own_remove(e);
+    e->pub.gpu_owned = 0;
+    e->gpu_dirty = 0;
+    e->uploaded = 0;
+}
+
 static void entry_live(Tex *e) {
     if (!e->released) return;
     takeback_n[e->pub.gpu_owned != 0][age_bucket(coarse_ms - e->rel_ms)]++;
     e->use_seq = ++use_counter;
     e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump(e->key.addr);
+    takeback_storage(e);
 }
 
 // A live colour entry at e's storage of e's size, as of op pos: the new entry may take its content (alias_copy).
@@ -1585,6 +1611,7 @@ static Tex *entry_find(const tex_t *t) {
                 n_alias_copied++;
                 if (e->pub.mirrored) {   // the content is src's GPU render, newer than the storage bytes
                     vk_mem_changed(e->pub.addr, e->t.L.size, 0, &e->wgen);
+                    e->gpu_gen = e->wgen;   // CPU writes from here on are newer than the image (takeback_storage)
                     e->uploaded = 1;
                     e->pub.gpu_owned = 1;
                 }
@@ -1955,10 +1982,10 @@ void vk_texture_new_submit(void) {
                (unsigned long long)untr);
         n_checks = 0;
         rt_log("perf: frame %llu: released textures kept %d (%.0f MiB), dropped under VRAM pressure or the cap %llu "
-               "(%llu overwritten)", (unsigned long long)f * 60, nreleased, rel_bytes_total / 1048576.0,
-               (unsigned long long)n_pressure_drops,
-               (unsigned long long)n_pressure_overwritten);
-        n_pressure_drops = n_pressure_overwritten = 0;
+               "(%llu overwritten), GPU-written ones taken back with rewritten storage %llu", (unsigned long long)f * 60,
+               nreleased, rel_bytes_total / 1048576.0, (unsigned long long)n_pressure_drops,
+               (unsigned long long)n_pressure_overwritten, (unsigned long long)n_cpu_takeback);
+        n_pressure_drops = n_pressure_overwritten = n_cpu_takeback = 0;
     }
     unlock();
 }
@@ -2252,11 +2279,16 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
+        uint32_t now;
+        // a GPU-owned image gets the same texels: unless the CPU rewrote the storage before, this write leaves storage
+        // and image alike as far as takeback_storage is concerned
+        int fresh = e->pub.gpu_owned && storage_rewritten(e, e->gpu_gen, &now) != 1;
         if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
         if (e->pub.gpu_owned) image_texels(e, &g, r, (uint8_t *)src, 1);
         else if (e->uploaded) e->wt_n++;
+        if (fresh) storage_rewritten(e, 0, &e->gpu_gen);
     } else if (e) {
         image_texels(e, &g, r, (uint8_t *)src, 1);
     }
@@ -2331,7 +2363,15 @@ static void write_back_n(Tex **v, int n) {
         free(buf);
     }
     free(p);
-    for (int i = 0; i < n; i++) v[i]->gpu_dirty = 0;
+    // The storage now holds the image's texels: this write is no newer content for takeback_storage. Callers pass only
+    // targets whose storage nothing rewrote since their render.
+    for (int i = 0; i < n; i++) {
+        uint32_t now;
+        v[i]->gpu_dirty = 0;
+        storage_rewritten(v[i], 0, &now);
+        v[i]->gpu_gen = now;
+        if (v[i]->snap) memcpy(v[i]->snap, (const void *)(uintptr_t)v[i]->pub.addr, v[i]->t.L.size);
+    }
 }
 
 // Mirrored textures overlapping [addr, addr+size) that the GPU wrote since their last write-back.
