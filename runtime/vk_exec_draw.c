@@ -1957,10 +1957,12 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
 }
 
 // A c2 word of stage st as the NVN driver lays the bound handles out there (gfx_shader.c handle_slot): combined
-// handles from 0x20 and separate textures from 0x168 share the texture slots; separate samplers from 0x568.
+// handles from 0x20 and separate textures from 0x168 share the texture slots; images from 0x120; separate samplers
+// from 0x568.
 static uint64_t c2_word(const VkExec *ex, int st, int off) {
     if (off >= 0x568 && off < 0x968) return ex->samp[st][(off - 0x568) / 8];
     if (off >= 0x168 && off < 0x568) return ex->tex[st][(off - 0x168) / 8];
+    if (off >= 0x120 && off < 0x168) return ex->img[st][(off - 0x120) / 8];
     if (off >= 0x20 && off < 0x120) return ex->tex[st][(off - 0x20) / 8];
     return 0;
 }
@@ -1969,6 +1971,7 @@ static uint64_t c2_word(const VkExec *ex, int st, int off) {
 // TextureHandle.ReadPackedId makes it: texture id in bits 0-19, sampler id from bit 20.
 static uint64_t sep_handle(const VkExec *ex, int st, const GfxShaderRes *r) {
     uint64_t a = c2_word(ex, st, r->c2[0]);
+    if (r->samp_kind == GFX_SAMP_IMAGE) return a;   // the image's handle, for its size; no sampler
     if (r->samp_kind == GFX_SAMP_ID) return a | (uint64_t)(uint16_t)r->c2[1] << 20;
     uint64_t b = c2_word(ex, st, r->c2[1]);
     return r->samp_kind == GFX_SAMP_ID_SHIFT ? a | b << 20 : a | b;
@@ -2324,6 +2327,7 @@ static void bi_mask(const VkPipeInfo *info, BiMask *m) {
                 if (img && slot >= 0 && slot < 32) m->img[st] |= 1u << slot;
                 else if (!img && slot >= 0 && slot < 128) m->tex[st][slot >> 6] |= 1ull << (slot & 63);
             }
+            if (!img && r->samp_kind == GFX_SAMP_IMAGE) m->img[st] |= 1u << ((r->c2[0] - 0x120) / 8);
         }
         if (b->kind == GFX_RES_TEX && st == NVN_STAGE_FS)
             for (uint32_t k = 0; k < cnt; k++) {
@@ -2387,6 +2391,7 @@ static BiTest *bi_tests(const VkPipeInfo *info) {
                 if (img && slot >= 0 && slot < 32) x->img |= 1u << slot;
                 else if (!img && slot >= 0 && slot < 128) x->tex[slot >> 6] |= 1ull << (slot & 63);
             }
+            if (!img && r->samp_kind == GFX_SAMP_IMAGE) x->img |= 1u << ((r->c2[0] - 0x120) / 8);
         }
     }
     return t;

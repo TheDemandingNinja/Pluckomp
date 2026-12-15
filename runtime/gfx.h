@@ -97,7 +97,9 @@ typedef struct {
 // A texture handle the translator packed from two c2 words (Ryujinx TextureHandle: SeparateSamplerHandle,
 // SeparateSamplerId, SeparateConstantSamplerHandle): the shader samples the OR of a separate texture handle and a
 // separate sampler handle, as Ryujinx TextureHandle.ReadPackedId reads them. GFX_SAMP_HANDLE: the one word at slot.
-enum { GFX_SAMP_HANDLE, GFX_SAMP_PAIR, GFX_SAMP_ID_SHIFT, GFX_SAMP_ID };
+// GFX_SAMP_IMAGE: a plain handle in the image range, the image's own handle (c2[0] its c2 offset): the shader queries
+// the size of an image it stores into (TXQ on the image's handle), so the image is bound as the texture.
+enum { GFX_SAMP_HANDLE, GFX_SAMP_PAIR, GFX_SAMP_ID_SHIFT, GFX_SAMP_ID, GFX_SAMP_IMAGE };
 typedef struct { uint8_t type, comps, packed; } GfxShaderIo;   // GFX_TYPE_*, components, 1 with a Component decoration
 int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_GS, GFX_STAGE_FS or GFX_STAGE_CS
 int gfx_shader_resources(const GfxShader *s, int kind, const GfxShaderRes **res);   // count of GFX_RES_* kind; array in *res

@@ -28,8 +28,8 @@ using System.Text.Json.Nodes;
 
 static class Xlate
 {
-    // Byte base of NVN's separate texture and sampler handles in c[2], 8 bytes per slot.
-    const int TexBase = 0x168, SampBase = 0x568;
+    // Byte base of NVN's image handles and of its separate texture and sampler handles in c[2], 8 bytes per slot.
+    const int ImgBase = 0x120, TexBase = 0x168, SampBase = 0x568;
 
     sealed class Accessor : IGpuAccessor
     {
@@ -71,11 +71,23 @@ static class Xlate
             return slot < 0 && type == TextureHandleType.SeparateSamplerHandle ? SlotAt(off1 * 4) : slot;
         }
         static int SlotAt(int bytes) => bytes >= TexBase && bytes < SampBase && (bytes - TexBase) % 8 == 0 ? (bytes - TexBase) / 8 : -1;
+        // The c2 image slot of a plain (unpacked) handle, -1 outside the image range (gfx_shader.c handle_slot).
+        static int ImgSlot(int handle, int cbufSlot)
+        {
+            if ((cbufSlot >= 0 && (cbufSlot & 0xffff) != 2) || (uint)handle >> 28 != 0) return -1;
+            int bytes = (handle & 0x3fff) * 4;
+            return bytes >= ImgBase && bytes < TexBase && (bytes - ImgBase) % 8 == 0 ? (bytes - ImgBase) / 8 : -1;
+        }
         public SamplerType QuerySamplerType(int handle, int cbufSlot = -1)
         {
             int slot = TexSlot(handle, cbufSlot);
             if (slot >= 0) TexQueried.Add(slot);
             string t = slot >= 0 ? Get("tex", slot) ?? Get("img", slot) : null;
+            // A texture query (TXQ) on an image's handle asks for the size of that image: UE4's volume compute shaders
+            // bound their threads by the depth of the 3D image they store into. Its type is the image's; taken as 2D,
+            // the depth query read past the end of the size vector (issue 21).
+            int islot = slot < 0 ? ImgSlot(handle, cbufSlot) : -1;
+            if (islot >= 0) { ImgQueried.Add(islot); t = Get("img", islot); }
             if (t == null) { Notes.Add($"texture handle {handle:X} (bank {cbufSlot}, slot {slot}) has no type, taken as 2D"); return SamplerType.Texture2D; }
             if (t.EndsWith("_depth")) t = t.Substring(0, t.Length - 6);   // depth-format texture: same sampler type here; the host binds a depth view
             if (t.EndsWith("_stencil")) t = t.Substring(0, t.Length - 8); // stencil plane: same sampler type, unsigned texels (QueryTextureIsStencil)

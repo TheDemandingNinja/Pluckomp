@@ -1,0 +1,18 @@
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -1531,7 +1531,14 @@
+                     result = context.ImageQuerySize(resultType, image);
+                 }
+ 
+-                if (dimensions != 1)
++                // Pluckomp: a component past the declared dimensions, such as the depth of a texture declared 2D, is 1.
++                // An OpCompositeExtract past the end of the vector is invalid SPIR-V: Mesa's spirv_to_nir rejects it
++                // and RADV crashed on the NULL shader (issue 21); NVIDIA's driver accepted it.
++                if (texOp.Index >= dimensions)
++                {
++                    result = context.Constant(context.TypeS32(), 1);
++                }
++                else if (dimensions != 1)
+                 {
+                     result = context.CompositeExtract(context.TypeS32(), result, texOp.Index);
+                 }

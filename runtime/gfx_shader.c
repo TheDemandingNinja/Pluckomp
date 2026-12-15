@@ -761,6 +761,11 @@ static void add_res(GfxShader *s, int kind, const char *o, const char *e) {
     r->samp_kind = GFX_SAMP_HANDLE, r->c2[0] = r->c2[1] = -1;
     if (kind == GFX_RES_TEX && !r->separate && (uint32_t)handle >> 28 && (uint32_t)handle >> 28 <= 3)
         packed_handle(r, cbuf_slot, handle);
+    // A texture whose plain handle lies in the image range is an image's: Program.cs QuerySamplerType gave it the image's
+    // type. UE4's volume compute shaders read the size of the 3D image they store into that way (issue 21).
+    int plain = kind == GFX_RES_TEX && !r->separate && !((uint32_t)handle >> 28);
+    int islot = plain ? handle_slot(GFX_RES_IMG, cbuf_slot, handle, 0) : -1;
+    if (islot >= 0) r->samp_kind = GFX_SAMP_IMAGE, r->c2[0] = (int16_t)(C2_IMAGES + 8 * islot);
 }
 
 // SPIR-V opcodes and enumerants used below (SPIR-V 1.6 specification, section 3).
