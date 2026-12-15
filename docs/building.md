@@ -167,6 +167,7 @@ RESTART TO APPLY until the value is set back to the one the game started with. T
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
 | Console mode | `PLUCKOMP_OPERATION_MODE` | `docked`, `handheld` | next start |
+| Language | `PLUCKOMP_LANG` | `auto` (default: the language of `PLUCKOMP_LOCALE`, a BCP 47 tag, else of the user locale), or a language the game has text for: `en-US`, `en-GB`, `ja`, `fr`, `fr-CA`, `de`, `es`, `es-419`, `it`, `nl`, `pt-BR`, `ko`, `zh-Hans`, `zh-Hant`. Pikmin 4's NACP lists every Switch language but Portuguese and Russian, and told `ru` the game draws no text (issue 19): Portuguese becomes `pt-BR` and Russian, or any other language, `en-US`. The log's `oe:` line names the language chosen | next start |
 | Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1`, `0` | next focus change |
 | Gamepad in background | `PLUCKOMP_BACKGROUND_INPUT` | `0` (default), `1`: the gamepad keeps controlling the game while another window has the focus (with Run in background on); the keyboard stays the game window's | on Apply |
 | FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |

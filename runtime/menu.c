@@ -77,6 +77,13 @@ static const Choice fps_choices[] = {
     {"120", "120 FPS"}, {"144", "144 FPS"}, {"display", "DISPLAY"}, {"unlimited", "UNLIMITED"},
 };
 static const Choice mode_choices[] = {{"docked", "DOCKED"}, {"handheld", "HANDHELD"}};
+// PLUCKOMP_LANG (ov_system.c ov_language): the languages Pikmin 4 has text for, read once at the start
+static const Choice language_choices[] = {
+    {"auto", "AUTO"}, {"en-US", "ENGLISH (US)"}, {"en-GB", "ENGLISH (UK)"}, {"ja", "JAPANESE"}, {"fr", "FRENCH"},
+    {"fr-CA", "FRENCH (CANADA)"}, {"de", "GERMAN"}, {"es", "SPANISH"}, {"es-419", "SPANISH (LATIN AMERICA)"},
+    {"it", "ITALIAN"}, {"nl", "DUTCH"}, {"pt-BR", "PORTUGUESE (BRAZIL)"}, {"ko", "KOREAN"},
+    {"zh-Hans", "CHINESE (SIMPLIFIED)"}, {"zh-Hant", "CHINESE (TRADITIONAL)"},
+};
 static const Choice focus_choices[] = {{"1", "ON"}, {"0", "OFF"}};
 static const Choice overlay_choices[] = {{"0", "OFF"}, {"1", "ON"}};
 static const Choice resolution_choices[] = {
@@ -119,6 +126,9 @@ static void apply_vsync(void) { gfx_window_mark_dirty(); }
 static const Row game_rows[] = {
     {"PLUCKOMP_OPERATION_MODE", "CONSOLE MODE", mode_choices, N(mode_choices),
      "Whether the game runs as on a docked or a handheld console. Applies at the next start.", 1},
+    {"PLUCKOMP_LANG", "LANGUAGE", language_choices, N(language_choices),
+     "The language of the game's text. Auto: your system's language, or English (US) when the game does not "
+     "have it. Applies at the next start.", 1},
     {"PLUCKOMP_ASSUME_FOCUS", "RUN IN BACKGROUND", focus_choices, N(focus_choices),
      "On: the game keeps running when the window is in the background. Off pauses it, and a load paused that way "
      "may never finish. Applies at the next focus change.", 0},

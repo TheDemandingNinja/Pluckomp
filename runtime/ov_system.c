@@ -6,9 +6,9 @@
 // host. Stub rule: queries and initialisation succeed with neutral values, data paths stop with a named fatal.
 //
 // Environment:
-//   PLUCKOMP_LANG=<Switch language code>   the game's language as given ("ja", "en-GB", "zh-Hant", ...)
-//   PLUCKOMP_LOCALE=<BCP 47 tag>           else the language for this locale ("pt-BR"), else the Windows user locale;
-//                                      a language the game does not ship becomes en-US
+//   PLUCKOMP_LANG=auto|<Switch language code>   the game's language ("ja", "en-GB", "zh-Hant", ...; default auto)
+//   PLUCKOMP_LOCALE=<BCP 47 tag>           with auto, the language for this locale ("pt-BR"), else the user locale's;
+//                                      Portuguese becomes pt-BR and Russian, which the game does not ship, en-US
 //   PLUCKOMP_OPERATION_MODE=docked|handheld   operation and performance mode reported to the game (default docked)
 //   PLUCKOMP_ASSUME_FOCUS=1|0              1 (default, the Game tab's row): GetCurrentFocusState always reports in focus,
 //                                      whatever the window says; 0: out of focus while the window is, as on a Switch
@@ -55,7 +55,26 @@ int ov_handheld(void) {
     return (int)h;
 }
 
-// The Switch language for a BCP 47 tag; en-US for a language the game does not ship.
+// The languages Pikmin 4 declares in its NACP: SupportedLanguageFlag 0xf3ff in the base game, 1.0.1 and 2.0.0, every
+// Switch language but Portuguese (bit 10) and Russian (bit 11). The pak has Localization/*/ru and pt folders, but told
+// "ru" the game draws no text at all (issue 19), so a Russian Windows must not reach it.
+static const char *const game_languages[] = {"ja", "en-US", "fr", "de", "it", "es", "ko", "nl", "en-GB", "fr-CA",
+                                             "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
+
+static int game_has(const char *code) {
+    for (size_t i = 0; i < sizeof game_languages / sizeof *game_languages; i++)
+        if (!strcmp(code, game_languages[i])) return 1;
+    return 0;
+}
+
+// A Switch language the game ships for any Switch language: Portuguese reads as Brazilian Portuguese, every other one
+// it lacks (Russian) as en-US.
+static const char *shipped(const char *code) {
+    if (game_has(code)) return code;
+    return !strcmp(code, "pt") ? "pt-BR" : "en-US";
+}
+
+// The Switch language for a BCP 47 tag; it may be one the game does not ship (shipped picks for those).
 static const char *switch_language(const char *tag) {
     char lang[8] = "", region[4] = "", script[8] = "";
     size_t n = strcspn(tag, "-_");
@@ -75,9 +94,10 @@ static const char *switch_language(const char *tag) {
         p += k;
     }
     if (!strcmp(lang, "ja") || !strcmp(lang, "de") || !strcmp(lang, "it") || !strcmp(lang, "nl") ||
-        !strcmp(lang, "ru") || !strcmp(lang, "ko") || !strcmp(lang, "pt"))
+        !strcmp(lang, "ru") || !strcmp(lang, "ko"))
         return !strcmp(lang, "ja") ? "ja" : !strcmp(lang, "de") ? "de" : !strcmp(lang, "it") ? "it"
-             : !strcmp(lang, "nl") ? "nl" : !strcmp(lang, "ru") ? "ru" : !strcmp(lang, "ko") ? "ko" : "pt";
+             : !strcmp(lang, "nl") ? "nl" : !strcmp(lang, "ru") ? "ru" : "ko";
+    if (!strcmp(lang, "pt")) return !strcmp(region, "BR") ? "pt-BR" : "pt";
     if (!strcmp(lang, "fr")) return !strcmp(region, "CA") ? "fr-CA" : "fr";
     if (!strcmp(lang, "es")) return *region && strcmp(region, "ES") ? "es-419" : "es";
     if (!strcmp(lang, "zh"))
@@ -89,27 +109,41 @@ static const char *switch_language(const char *tag) {
     return "en-US";
 }
 
-// The game's language as a Switch language code (PLUCKOMP_LANG, else PLUCKOMP_LOCALE, else the Windows user locale). TotK
-// accepts "zh-Hans" and "zh-Hant" for Chinese and falls back to Japanese for "zh-CN" and "zh-TW", so those two
-// spellings, which older totk.ini files and menus wrote, are mapped to them.
+// The game's language as a Switch language code the game ships: PLUCKOMP_LANG unless "auto" (the F1 menu's Language
+// row), else PLUCKOMP_LOCALE, else the user locale. "zh-CN" and "zh-TW", which TotK's menus wrote, stand for zh-Hans
+// and zh-Hant. Read once; the first call logs the choice.
 const char *ov_language(void) {
     static const char *const codes[] = {"ja", "en-US", "fr", "de", "it", "es", "ko", "nl", "pt", "ru",
                                         "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
-    const char *code = cfg_get("PLUCKOMP_LANG");   // no fixed default: PLUCKOMP_LOCALE or the Windows user locale decides when unset
-    if (code && *code) {
-        if (!strcmp(code, "zh-CN")) return "zh-Hans";
-        if (!strcmp(code, "zh-TW")) return "zh-Hant";
-        for (size_t i = 0; i < sizeof codes / sizeof *codes; i++)
-            if (!strcmp(code, codes[i])) return codes[i];
-        rt_fatal("PLUCKOMP_LANG '%s' is not a Switch language code", code);
+    static const char *volatile chosen;
+    const char *lang = chosen;
+    if (lang) return lang;
+    const char *code = cfg_value("PLUCKOMP_LANG"), *from = "PLUCKOMP_LANG";
+    char sys[85] = "en-US", origin[100];
+    if (*code && strcmp(code, "auto")) {
+        if (!strcmp(code, "zh-CN")) code = "zh-Hans";
+        else if (!strcmp(code, "zh-TW")) code = "zh-Hant";
+        size_t i = 0;
+        while (i < sizeof codes / sizeof *codes && strcmp(code, codes[i])) i++;
+        if (i == sizeof codes / sizeof *codes) rt_fatal("PLUCKOMP_LANG '%s' is not a Switch language code", code);
+        code = codes[i];
+    } else {
+        const char *tag = cfg_get("PLUCKOMP_LOCALE");
+        if (!tag || !*tag) {
+            if (*plat_user_locale()) snprintf(sys, sizeof sys, "%s", plat_user_locale());
+            tag = sys;
+            snprintf(origin, sizeof origin, "the user locale %s", tag);
+        } else {
+            snprintf(origin, sizeof origin, "PLUCKOMP_LOCALE %s", tag);
+        }
+        from = origin;
+        code = switch_language(tag);
     }
-    const char *tag = cfg_get("PLUCKOMP_LOCALE");
-    char sys[85] = "en-US";
-    if (!tag || !*tag) {
-        if (*plat_user_locale()) snprintf(sys, sizeof sys, "%s", plat_user_locale());
-        tag = sys;
-    }
-    return switch_language(tag);
+    lang = shipped(code);
+    if (lang != code) rt_log("oe: the game has no text in %s (from %s): it runs in %s", code, from, lang);
+    else rt_log("oe: game language %s (from %s)", lang, from);
+    chosen = lang;
+    return lang;
 }
 
 // LanguageCode GetDesiredLanguage(): char[8] in x0

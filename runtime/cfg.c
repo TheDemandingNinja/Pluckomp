@@ -23,6 +23,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_FREE_CORES", "0"},        // kernel.c: 1 lifts the virtual core gate (experiments only)
     {"PLUCKOMP_TIMER_1MS", "1"},         // main.c: 1 ms system timer resolution
     {"PLUCKOMP_OPERATION_MODE", "docked"},   // ov_system.c: nn::oe::GetOperationMode
+    {"PLUCKOMP_LANG", "auto"},           // ov_system.c ov_language: auto follows PLUCKOMP_LOCALE or the user locale
     {"PLUCKOMP_ASSUME_FOCUS", "1"},      // ov_system.c: report focus while the window has none
     {"PLUCKOMP_BACKGROUND_INPUT", "0"},  // input.c: 1 reads the gamepad while the window has no focus
     {"PLUCKOMP_RUMBLE", "100"},          // input.c input_apply_rumble: the gamepad's rumble strength in percent
