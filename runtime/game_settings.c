@@ -1,5 +1,6 @@
 // The PC Settings button in Pikmin 4's own Options screens (v2.0.0 only): the title screen's Options list and the
-// field's Options grid each get a "PC Settings" button, and confirming it opens the host settings page (menu.c).
+// field's Options grid each get a "PC Settings" button, and confirming it opens the game's own Settings page in PC mode
+// (settings_page.c).
 // Research: notes/settings-menu.md (not in the repository); the facts are summed up at each definition here.
 //
 // Only indirect calls can be rerouted (dispatch.c rt_dispatch_reroute). The presenters bind their input actions as
@@ -10,8 +11,8 @@
 // ETitlePauseMenuOpenType each) and the cursor at +0x508. The button of type 2 (index 1), which opens the game's own
 // settings in the field, is hidden on the title, and the cursor step (main+0x2d76bf0) jumps over index 1 in both
 // directions. Here that button is shown, named PC Settings, and the presenter's move handler (main+0x291ac30) is
-// replaced by a step over all four buttons; its confirm handler (main+0x291ac80) opens the host page when the cursor
-// is on index 1.
+// replaced by a step over all four buttons. Its confirm handler (main+0x291ac80) runs as the game has it: index 1 has
+// type 2, which opens the game's Settings page on the title screen too, and the page is asked to be ours.
 #include <stdio.h>
 #include <string.h>
 
@@ -33,7 +34,10 @@
 #define PAUSE_CONFIRM 0x291ff40u       // UPauseMenuPresenter's confirm handler (presenter)
 #define CANVAS_SET_LAYOUT 0x4c79b10u   // UCanvasPanelSlot::SetLayout(const FAnchorData *): offsets, anchors, alignment
 #define PAUSE_OPEN 0x291cf70u          // UPauseMenuPresenter vtable slot 90: binds the inputs, resets the widget
+#define PAUSE_TICK 0x291d820u          // UPauseMenuPresenter vtable slot 92: its per-frame update
+#define PAUSE_SETTINGS 0x2921e00u      // what the grid's button 4 runs: opens the game's Settings page
 #define PAUSE_STEP 0x291f980u          // its cursor step handler (presenter, direction, ...)
+#define PAUSE_FOCUS 0x2487a70u         // the grid widget: a button's focus look (widget, index, focused, enabled)
 #define PAUSE_ROWS 0x93e81f0u          // TArray<int32>: buttons per row of the grid, {2, 2, 2, 2} (static init)
 #define GMALLOC 0x98a0340u             // FMalloc *GMalloc; vtable +0x28 Realloc(ptr, size, align)
 #define CREATE_WIDGET 0x4cfbe80u       // UWidgetBlueprintLibrary::Create(world context, class, owning player)
@@ -44,7 +48,9 @@ static uint64_t g_base;
 static GuestFn title_open_original, title_move_original, title_confirm_original, pause_confirm_original;
 static uint64_t g_text;                // the button's FText (0x18 bytes), made once
 static uint16_t *g_label;              // its UTF-16 string, kernel memory
-static volatile int g_request;         // the game thread asks the window thread for the page
+
+void settings_page_request(void);
+int settings_page_install(uint64_t base);
 
 static uint64_t rd64(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
 static int32_t rd32(uint64_t a) { return *(const int32_t *)(uintptr_t)a; }
@@ -151,12 +157,14 @@ static void title_move(Cpu *c) {
 
 static void title_confirm(Cpu *c) {
     uint64_t w = rd64(c->x[0] + 0x80);
+    // Index 1 is the button of type 2, the game's own Settings page: the game opens it, as ours.
+    Regs r;
+    regs_save(c, &r);
     if (w && rd32(w + 0x508) == 1 && rt_call(c, g_base + TITLE_INPUT_OK, 1, w)) {
         rt_log("game_settings: PC Settings chosen on the title screen");
-        __atomic_store_n(&g_request, 1, __ATOMIC_RELEASE);
-        c->x[0] = 1;
-        return;
+        settings_page_request();
     }
+    regs_load(c, &r);
     __attribute__((musttail)) return title_confirm_original(c);
 }
 
@@ -165,6 +173,7 @@ static void title_confirm(Cpu *c) {
 // button, made from the class of the others, goes below index 6 (the fourth row's left) as a fifth row of one: the step
 // handler sees five rows while the presenter's widget has nine buttons.
 static GuestFn pause_open_original, pause_step_original;
+static uint64_t g_pause_return;        // the presenter whose grid comes back from PC Settings
 static int32_t *g_rows;                // PAUSE_ROWS' storage once grown to five rows (GMalloc), else NULL
 
 static void pause_add(Cpu *c, uint64_t w) {
@@ -212,6 +221,18 @@ static void pause_open(Cpu *c) {
     regs_save(c, &r);
     pause_add(c, rd64(p + 0x90));
     pause_label(c, rd64(p + 0x90));
+    // Back from PC Settings: the open handler took the cursor from +0x78, which holds only buttons 0 to 7 (here 4,
+    // the game's Settings, whose path the page took); the cursor goes back to PC Settings, as the step handler moves it.
+    uint64_t w = rd64(p + 0x90);
+    if (p == g_pause_return && w && rd32(w + 0x500) == 9) {
+        int32_t old = rd32(p + 0xe8);
+        if (old != 8) {
+            rt_call(c, g_base + PAUSE_FOCUS, 4, w, (uint64_t)old, (uint64_t)0, (uint64_t)1);
+            *(int32_t *)(uintptr_t)(p + 0xe8) = 8;
+            rt_call(c, g_base + PAUSE_FOCUS, 4, w, (uint64_t)8, (uint64_t)1, (uint64_t)1);
+        }
+    }
+    g_pause_return = 0;
     regs_load(c, &r);
 }
 
@@ -235,17 +256,34 @@ static void pause_step(Cpu *c) {
     __attribute__((musttail)) return pause_step_original(c);
 }
 
+// The confirm handler plays the button's press and sets +0xec; once it has played, the tick runs the button's action
+// (main+0x291edf0, by index: none for index 8). For PC Settings the tick then opens the game's Settings page, as ours.
+static GuestFn pause_tick_original;
+static uint64_t g_pause_chosen;        // the presenter whose PC Settings button is playing its press
+
 static void pause_confirm(Cpu *c) {
     uint64_t p = c->x[0], w = rd64(p + 0x90);
     if (w && rd32(w + 0x500) == 9 && rd32(p + 0xe8) == 8 && *(const uint8_t *)(uintptr_t)(p + 0x73)) {
         rt_log("game_settings: PC Settings chosen in the field");
-        __atomic_store_n(&g_request, 1, __ATOMIC_RELEASE);
-        return;
+        g_pause_chosen = p;
     }
     __attribute__((musttail)) return pause_confirm_original(c);
 }
 
-int game_settings_take_request(void) { return __atomic_exchange_n(&g_request, 0, __ATOMIC_ACQ_REL); }
+static void pause_tick(Cpu *c) {
+    uint64_t p = c->x[0];
+    pause_tick_original(c);
+    if (p == g_pause_chosen && !*(const uint8_t *)(uintptr_t)(p + 0xec)) {
+        g_pause_chosen = 0;
+        Regs r;
+        regs_save(c, &r);
+        *(uint8_t *)(uintptr_t)(p + 0x73) = 0;   // as button 4: no grid input while the page is open
+        settings_page_request();
+        g_pause_return = p;
+        rt_call(c, g_base + PAUSE_SETTINGS, 1, p);
+        regs_load(c, &r);
+    }
+}
 
 static int reroute(uint32_t off, GuestFn fn, GuestFn *orig) {
     *orig = rt_dispatch_lookup(g_base + off);
@@ -267,7 +305,8 @@ void game_settings_install(void) {
     if (!reroute(TITLE_OPEN, title_open, &title_open_original) || !reroute(TITLE_MOVE, title_move, &title_move_original) ||
         !reroute(TITLE_CONFIRM, title_confirm, &title_confirm_original) ||
         !reroute(PAUSE_CONFIRM, pause_confirm, &pause_confirm_original) ||
-        !reroute(PAUSE_OPEN, pause_open, &pause_open_original) || !reroute(PAUSE_STEP, pause_step, &pause_step_original))
+        !reroute(PAUSE_OPEN, pause_open, &pause_open_original) || !reroute(PAUSE_STEP, pause_step, &pause_step_original) ||
+        !reroute(PAUSE_TICK, pause_tick, &pause_tick_original) || !settings_page_install(g_base))
         return;
     rt_log("game_settings: PC Settings button installed");
 }

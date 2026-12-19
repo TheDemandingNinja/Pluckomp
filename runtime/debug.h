@@ -10,7 +10,7 @@ int debug_menu_on(void);
 void debug_install(void);
 // game_settings.c: the PC Settings button in the game's Options screens (v2.0.0), and its request for the page.
 void game_settings_install(void);
-int game_settings_take_request(void);
+int settings_page_take_apply(void);   // the PC Settings page (settings_page.c) asked for Apply
 
 // The window thread (menu.c, the PC Settings page's Debug tab). Requests run on the game thread at its next frame.
 int debug_unlock(void);                 // Unlock's state: 0 off, 1 on

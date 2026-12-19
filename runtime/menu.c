@@ -187,8 +187,11 @@ static void preview_finish(int keep) {
 void menu_check_display(void) {
     uint64_t until = __atomic_load_n(&settings_preview_until, __ATOMIC_ACQUIRE);
     if (until && plat_now_ns() >= until) preview_finish(0);
-    // The PC Settings button in the game's Options (game_settings.c); while the quit panel is open it waits
-    if (!ld(&g_open) && game_settings_take_request()) set_open(1, SCREEN_SETTINGS);
+    // Apply on the PC Settings page made of the game's widgets (settings_page.c), which runs on the game thread
+    if (settings_page_take_apply()) {
+        settings_apply();
+        if (ld(&settings_save_failed)) rt_log("menu: PC Settings could not apply (%d)", (int)ld(&settings_save_failed));
+    }
 }
 
 // ---- moving
