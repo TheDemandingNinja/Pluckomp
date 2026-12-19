@@ -24,6 +24,7 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
+#include "fps_overlay.h"
 #include "menu.h"
 #include "osk.h"
 #include "nvn_api.h"
@@ -710,8 +711,8 @@ static void copy_panel(VkCommandBuffer cb, VkImage dst, int k, unsigned slot, in
 static void draw_menu(VkCommandBuffer cb, VkImage dst, unsigned slot) {
     int x, y, mw, mh, sw = (int)g_sc_ext.width, sh = (int)g_sc_ext.height;
     int bgra = g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB;
-    if (menu_fps_layout(sw, sh, &x, &y, &mw, &mh) && ensure_menu_buffer(PANEL_FPS, slot, (VkDeviceSize)mw * mh * 4)) {
-        menu_fps_paint(g_menu_ptr[PANEL_FPS][slot], mw, mh, bgra);
+    if (fps_overlay_layout(sw, sh, &x, &y, &mw, &mh) && ensure_menu_buffer(PANEL_FPS, slot, (VkDeviceSize)mw * mh * 4)) {
+        fps_overlay_paint(g_menu_ptr[PANEL_FPS][slot], mw, mh, bgra);
         copy_panel(cb, dst, PANEL_FPS, slot, x, y, mw, mh);
     }
     if (menu_layout(sw, sh, &mw, &mh) && ensure_menu_buffer(PANEL_MENU, slot, (VkDeviceSize)mw * mh * 4)) {

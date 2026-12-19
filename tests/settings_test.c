@@ -1,4 +1,5 @@
-// Run with tests/settings_test.py. Exercise the menu and its device hooks without opening a game window.
+// Run with tests/settings_test.py. Exercise the menu, the settings model and the device hooks without opening a game
+// window.
 #include <assert.h>
 #include "ov.h"
 #define main game_main
@@ -115,7 +116,7 @@ int main(int argc, char **argv) {
         assert(cfg_int("PLUCKOMP_RIGHT_DEADZONE") == 15);
         assert(input_bind_get(0, BIND_KEY) == bind_pack1(SDL_SCANCODE_V));
         assert(gfx_game_aspect() > 2.3);
-        assert(!any_restart_due());
+        assert(!settings_any_restart_due());
         return 0;
     }
     // First use creates the profile. A failed Apply keeps every change staged, including bindings.
@@ -158,40 +159,40 @@ int main(int argc, char **argv) {
     key(SDL_SCANCODE_1);
     key(SDL_SCANCODE_1);
     key(SDL_SCANCODE_7);
-    assert(!strcmp(shown_value("PLUCKOMP_FPS_LIMIT"), "117"));
+    assert(!strcmp(settings_shown_value("PLUCKOMP_FPS_LIMIT"), "117"));
     set_row(0);
     gfx_window_set_refresh(165);
     assert(cfg_set("fps_limit", "60"));
-    const Row *limit = &display_rows[4];
+    const Row *limit = &settings_tabs[TAB_DISPLAY].rows[4];
     char buf[64];
-    assert(strstr(row_text(limit, limit->n - 2, buf, sizeof buf), "165 FPS"));
+    assert(strstr(settings_row_text(limit, limit->n - 2, buf, sizeof buf), "165 FPS"));
     gfx_window_set_refresh(360);
     assert(frame_display_limit() == 240);
     change(1, 0);
-    assert(row_unused(&display_rows[3]));
+    assert(settings_row_unused(&settings_tabs[TAB_DISPLAY].rows[3]));
     set_row(3);
     change(-1, 0);
-    apply_all();
-    assert(ld(&save_failed) == 2 && any_pending() && !cfg_file_get("PLUCKOMP_WINDOW_SIZE"));
+    settings_apply();
+    assert(ld(&settings_save_failed) == 2 && settings_any_pending() && !cfg_file_get("PLUCKOMP_WINDOW_SIZE"));
     change(1, 0);
     assert(SDL_InitSubSystem(SDL_INIT_VIDEO));
     g_window_tid = plat_thread_id();
     g_win = SDL_CreateWindow("Settings test", 640, 360, SDL_WINDOW_HIDDEN);
     assert(g_win);
-    apply_all();
+    settings_apply();
     assert(menu_previewing() && gfx_cfg_window_mode() == WINDOW_MODE_WINDOWED);
-    __atomic_store_n(&preview_until, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&settings_preview_until, 1, __ATOMIC_RELEASE);
     menu_check_display();
-    assert(!menu_previewing() && gfx_cfg_window_mode() == WINDOW_MODE_WINDOWED && any_pending());
+    assert(!menu_previewing() && gfx_cfg_window_mode() == WINDOW_MODE_WINDOWED && settings_any_pending());
     reset_tab();
-    assert(!row_unused(&display_rows[3]));
+    assert(!settings_row_unused(&settings_tabs[TAB_DISPLAY].rows[3]));
     set_row(3);
     change(-1, 0);
-    apply_all();
+    settings_apply();
     assert(menu_previewing() && !cfg_file_get("PLUCKOMP_WINDOW_SIZE"));
     SDL_Event confirm = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_RETURN}};
     assert(menu_sdl_event(&confirm));
-    assert(!menu_previewing() && !any_pending() && !strcmp(cfg_value("PLUCKOMP_WINDOW_SIZE"), "1600x900"));
+    assert(!menu_previewing() && !settings_any_pending() && !strcmp(cfg_value("PLUCKOMP_WINDOW_SIZE"), "1600x900"));
     int sw, sh;
     assert(SDL_GetWindowSizeInPixels(g_win, &sw, &sh));
     int scale = panel_scale(SCREEN_SETTINGS, sw, sh);
@@ -202,7 +203,7 @@ int main(int argc, char **argv) {
                                   .mouse_x = sw / 2.f, .mouse_y = (sh - SET_H * scale) / 2.f + (ROWS_Y + 4) * scale,
                                   .y = -1}};
     mouse(&wheel);
-    assert(ld(&g_scroll) == 1 && !any_pending());
+    assert(ld(&g_scroll) == 1 && !settings_any_pending());
     st(&g_tab, 1);
     set_row(0);
     SDL_DestroyWindow(g_win);
@@ -228,19 +229,19 @@ int main(int argc, char **argv) {
     map_open();
     assert(plat_setenv("PLUCKOMP_KEY_B", "V"));
     bind_capture(0, BIND_KEY, SDL_SCANCODE_V);
-    assert(ld(&locked_binding) && shown_bind(0, BIND_KEY) == input_bind_default(0, BIND_KEY));
+    assert(ld(&settings_locked_binding) && settings_shown_bind(0, BIND_KEY) == input_bind_default(0, BIND_KEY));
     assert(plat_setenv("PLUCKOMP_KEY_B", NULL));
     bind_capture(0, BIND_KEY, SDL_SCANCODE_V);
     back();
     assert(ld(&g_tab) == TAB_CONTROLS && ld(&g_row) == MAP_ROW);
     assert(plat_file_set_readonly(path, 1));
-    apply_all();
-    assert(any_pending() && ld(&save_failed) && !any_restart_due());
+    settings_apply();
+    assert(settings_any_pending() && ld(&settings_save_failed) && !settings_any_restart_due());
     assert(cfg_int("PLUCKOMP_VOLUME") == 100 && SDL_GetAudioDeviceGain(g_device) == 1);
     assert(input_bind_get(0, BIND_KEY) == input_bind_default(0, BIND_KEY));
     assert(plat_file_set_readonly(path, 0));
-    apply_all();
-    assert(!any_pending() && !ld(&save_failed) && any_restart_due());
+    settings_apply();
+    assert(!settings_any_pending() && !ld(&settings_save_failed) && settings_any_restart_due());
     assert(gfx_game_aspect() < 1.8 && !strcmp(cfg_value("PLUCKOMP_GAME_ASPECT"), "21:9"));
     assert(cfg_int("PLUCKOMP_FPS_LIMIT") == 30 && cfg_int("PLUCKOMP_ANISO") == 2);
     assert(source_levels == (95 | (90 << 8) | (85 << 16)));
@@ -271,16 +272,27 @@ int main(int argc, char **argv) {
     input_poll(&state);
     assert(state.ry == NPAD_STICK_MAX);
     reset_tab();
-    assert(any_pending());
+    assert(settings_any_pending());
     back();
-    assert(!any_pending() && cfg_int("PLUCKOMP_RIGHT_DEADZONE") == 15);
+    assert(!settings_any_pending() && cfg_int("PLUCKOMP_RIGHT_DEADZONE") == 15);
     assert(cfg_set("menu_lang", "es"));
-    for (int t = 0; t < TAB_COUNT; t++)
-        for (int i = 0; i < tabs[t].n; i++) {
-            const Row *r = &tabs[t].rows[i];
+    for (int t = 0; t < settings_tab_count(); t++)
+        for (int i = 0; i < settings_tabs[t].n; i++) {
+            const Row *r = &settings_tabs[t].rows[i];
             if (!r->choices) continue;
             assert(menu_help(r->key, NULL));
             assert(ui_text_w(menu_label(r->label)) < SET_W - VALUE_W - 2 * MARGIN);
         }
+    // The model without the screen: stage a value that turns another row off, commit it, stage the tab's defaults,
+    // and drop them.
+    const Row *sharpness = &settings_tabs[2].rows[2];
+    assert(!strcmp(sharpness->key, "PLUCKOMP_FSR_SHARPNESS") && !strcmp(settings_tabs[2].rows[1].key, "PLUCKOMP_UPSCALER"));
+    for (int i = 0; i < 8 && strcmp(settings_shown_value("PLUCKOMP_UPSCALER"), "game"); i++) settings_step(2, 1, 1, 1);
+    assert(settings_any_pending() && settings_row_unused(sharpness) && strcmp(cfg_value("PLUCKOMP_UPSCALER"), "game"));
+    assert(settings_commit() && !settings_any_pending() && !strcmp(cfg_value("PLUCKOMP_UPSCALER"), "game"));
+    settings_reset_tab(2);
+    assert(settings_any_pending() && !settings_row_unused(sharpness));
+    settings_discard();
+    assert(!settings_any_pending() && settings_row_unused(sharpness));
     return 0;
 }
