@@ -10,7 +10,7 @@
 // gfx_window_start (wsys_open).
 //
 // PLUCKOMP_WINDOW_SIZE is in pixels. On a display that scales windows (Wayland, HiDPI) the window asks for its pixels in
-// the display's units (SDL_GetWindowDisplayScale).
+// the display's units (SDL_GetWindowPixelDensity).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,10 +82,11 @@ unsigned gfx_window_dpi(void) {
 }
 
 // The window's size in its units for w x h pixels.
-static void set_pixel_size(int w, int h) {
-    float scale = SDL_GetWindowDisplayScale(g_win);
+static bool set_pixel_size(int w, int h) {
+    // Windows UI scaling changes display scale even when a window unit is still one pixel.
+    float scale = SDL_GetWindowPixelDensity(g_win);
     if (!(scale > 0)) scale = 1;
-    SDL_SetWindowSize(g_win, (int)(w / scale + 0.5f), (int)(h / scale + 0.5f));
+    return SDL_SetWindowSize(g_win, (int)(w / scale + 0.5f), (int)(h / scale + 0.5f));
 }
 
 static int g_fs_mode = WINDOW_MODE_BORDERLESS;   // window thread: the fullscreen kind F11 goes to from a window
@@ -95,14 +96,10 @@ static int g_fs_mode = WINDOW_MODE_BORDERLESS;   // window thread: the fullscree
 // player picks it in the menu). Borderless: no display mode, SDL covers the display with the window at the desktop's
 // mode; the resolution is not used. Fullscreen: the display mode closest to the resolution at the desktop's refresh
 // rate given as the window's own, which makes SDL take the display exclusively.
-static void set_mode(int mode) {
-    int w, h;
-    gfx_cfg_window_size(&w, &h);
+static bool set_mode_size(int mode, int w, int h) {
     SDL_DisplayID display = SDL_GetDisplayForWindow(g_win);
     if (mode == WINDOW_MODE_WINDOWED) {
-        SDL_SetWindowFullscreen(g_win, false);
-        SDL_SyncWindow(g_win);
-        set_pixel_size(w, h);
+        if (!SDL_SetWindowFullscreen(g_win, false) || !SDL_SyncWindow(g_win) || !set_pixel_size(w, h)) goto failed;
         SDL_SetWindowPosition(g_win, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
     } else {
         SDL_DisplayMode closest;
@@ -113,12 +110,32 @@ static void set_mode(int mode) {
             if (!d) rt_log("gfx: no display mode for %dx%d (%s); fullscreen is borderless", w, h, SDL_GetError());
             else rt_log("gfx: fullscreen display mode %dx%d at %.2f Hz", d->w, d->h, d->refresh_rate);
         }
-        if (!SDL_SetWindowFullscreenMode(g_win, d)) rt_log("gfx: SDL_SetWindowFullscreenMode failed (%s)", SDL_GetError());
-        SDL_SetWindowFullscreen(g_win, true);
-        g_fs_mode = mode;
+        if (!SDL_SetWindowFullscreenMode(g_win, d) || !SDL_SetWindowFullscreen(g_win, true)) goto failed;
     }
-    SDL_SyncWindow(g_win);
+    if (!SDL_SyncWindow(g_win) || is_fullscreen() != (mode != WINDOW_MODE_WINDOWED)) goto failed;
+    if (mode != WINDOW_MODE_WINDOWED) g_fs_mode = mode;
     rt_log("gfx: window mode %s, %dx%d", gfx_window_mode_name(mode), w, h);
+    return true;
+failed:
+    rt_log("gfx: cannot switch to %s %dx%d (%s)", gfx_window_mode_name(mode), w, h, SDL_GetError());
+    return false;
+}
+
+static bool set_mode(int mode) {
+    int w, h;
+    gfx_cfg_window_size(&w, &h);
+    return set_mode_size(mode, w, h);
+}
+
+// Preview without publishing the new settings. A crash or forced exit restarts with the last saved mode.
+int wsys_preview_display(const char *name, const char *size) {
+    if (!g_win) return 0;
+    int mode = gfx_cfg_window_mode(), w, h;
+    for (int i = 0; i < 3; i++)
+        if (!strcmp(name, gfx_window_mode_name(i))) mode = i;
+    if (sscanf(size, "%dx%d", &w, &h) != 2 || w < 640 || h < 360 || w > 7680 || h > 4320)
+        gfx_cfg_window_size(&w, &h);
+    return set_mode_size(mode, w, h);
 }
 
 static void apply_cfg_display(void *arg) {
@@ -167,16 +184,23 @@ static void handle(const SDL_Event *e) {
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
     // The software keyboard first, then the F1 menu: while open each takes the keys and buttons
+    if (!input_selected_event(e)) return;
     if (!osk_sdl_event(e) && !menu_sdl_event(e)) input_sdl_event(e);
+    // A newly opened controller and a focus regain both resync held inputs. Keep that state out of
+    // gameplay while an overlay owns the controls, even on a hotplug or task switch.
+    if ((e->type == SDL_EVENT_WINDOW_FOCUS_GAINED || e->type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+         e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED) &&
+        (menu_is_open() || osk_is_open())) input_release(0);
     if (!g_win) return;
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
-        if (e->key.scancode == SDL_SCANCODE_F11 && !e->key.repeat) {
+        if (e->key.scancode == SDL_SCANCODE_F11 && !e->key.repeat && !menu_previewing()) {
             // Back to a window, or to the fullscreen kind used last (the setting's, else borderless). Saved as the
             // setting, so the menu's Display tab and the next start agree with it.
             int mode = is_fullscreen() ? WINDOW_MODE_WINDOWED : g_fs_mode;
-            set_mode(mode);
-            cfg_set("PLUCKOMP_WINDOW_MODE", gfx_window_mode_name(mode));
+            // Keep F11 available as a way out of fullscreen even with a read-only profile.
+            if (set_mode(mode) && !cfg_from_env("PLUCKOMP_WINDOW_MODE"))
+                cfg_set("PLUCKOMP_WINDOW_MODE", gfx_window_mode_name(mode));
         }
         break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -226,6 +250,7 @@ static void window_main(void *arg) {
     for (;;) {
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 100)) handle(&e);
+        menu_check_display();
     }
 }
 

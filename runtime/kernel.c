@@ -900,7 +900,13 @@ static void core_count(void) {
 
 static struct DgRel g_dg_rel;   // PLUCKOMP_CORE_DIAG: the owner core_put is releasing, for core_grant
 
+// A focus pause stops granting guest cores. Owners park at their normal safe points,
+// leaving the host window, storage and device threads free to finish work and resume us.
+static int focus_paused;
+static PlatCond focus_cv = PLAT_COND_INIT;
+
 static void core_grant(int c) {
+    if (focus_paused) return;
     RtThread *b = NULL, **bp = NULL;
     int bpri = 0;
     for (RtThread **p = &g_core_wait; *p; p = &(*p)->cnext) {
@@ -948,6 +954,7 @@ static void core_put(RtThread *t) {
 
 // Whether a waiter better than t may run on core c.
 static int core_better_waiter(const RtThread *t, int c) {
+    if (focus_paused) return 1;
     int tp = prio_of(t);
     for (const RtThread *w = g_core_wait; w; w = w->cnext)
         if (core_allowed(w, c) && prio_of(w) < tp) return 1;
@@ -997,7 +1004,25 @@ static void core_kick(void) {
     }
 }
 
+void kern_focus_pause(int pause) {
+    lock();
+    if (focus_paused != pause) {
+        focus_paused = pause;
+        for (int i = 0; i < NCORE; i++) {
+            RtThread *owner = g_core_owner[i];
+            if (pause && owner) __atomic_store_n(&owner->preempt, 1, __ATOMIC_RELEASE);
+            if (!pause && !owner) core_grant(i);
+        }
+        if (!pause) {
+            core_kick();
+            plat_cond_broadcast(&focus_cv);
+        }
+    }
+    unlock();
+}
+
 static void core_take(RtThread *t) {
+    while (focus_paused) plat_cond_wait(&focus_cv, &G);
     if (t->cur_core >= 0) return;
     if (!cores_enabled()) {
         acct(t, S_RUN);

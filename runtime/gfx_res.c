@@ -14,8 +14,8 @@
 //
 // The 3D render scale is the game's own: Pikmin 4 renders the field at 1600x900 docked and upscales it to the
 // 1920x1080 window image itself (with FSR 1 in place of its bilinear upscale, vk_fsr.c), so at a 4K game resolution
-// the field is 3200x1800. PLUCKOMP_RENDER_SCALE, a percentage of that, changes it for tests and only from the
-// environment: the menu no longer has the row, and a value an older menu saved in settings.ini is ignored.
+// the field is 3200x1800. PLUCKOMP_SCENE_SCALE sets a percentage of that. Keep the legacy
+// PLUCKOMP_RENDER_SCALE override environment-only so old profiles cannot silently change the scene.
 //
 // PLUCKOMP_DYNAMIC_RES: 1 lowers the 3D render scale when the GPU cannot keep the frame limit, down to half of the
 // one above, and raises it back when it has room, never above it. The GPU's busy time per frame comes from the
@@ -40,6 +40,7 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
+#include "ov.h"
 #include "platform/platform.h"
 #include "vk.h"
 
@@ -56,12 +57,12 @@ static int dyn_on;
 static uint64_t win_start, win_frames, hold_until;
 static double win_busy_ns;
 
-static int console_height(void) { return strcmp(cfg_value("PLUCKOMP_OPERATION_MODE"), "handheld") ? 1080 : 720; }
+static int console_height(void) { return ov_handheld() ? 720 : 1080; }
 
 // PLUCKOMP_GAME_ASPECT as width / height: 16:9, 21:9 (64:27, as 2560x1080 and the like), 32:9, or "window", the
 // window's drawable area held to 16:9 .. 32:9. Unknown values are 16:9.
 double gfx_game_aspect(void) {
-    const char *v = cfg_value("PLUCKOMP_GAME_ASPECT");
+    const char *v = cfg_start_value("PLUCKOMP_GAME_ASPECT");
     if (!strcmp(v, "21:9")) return 64.0 / 27;
     if (!strcmp(v, "32:9")) return 32.0 / 9;
     if (!strcmp(v, "window")) {
@@ -89,7 +90,7 @@ uint32_t rt_game_width(uint32_t w, uint32_t h) {
     static uint32_t logged;
     if (__atomic_exchange_n(&logged, nw * 4096 + h, __ATOMIC_RELAXED) != nw * 4096 + h)
         rt_log("gfx: game resolution %ux%u widened to %ux%u (PLUCKOMP_GAME_ASPECT=%s)", w, h, nw, h,
-               cfg_value("PLUCKOMP_GAME_ASPECT"));
+               cfg_start_value("PLUCKOMP_GAME_ASPECT"));
     return nw;
 }
 
@@ -116,7 +117,10 @@ static float out_scale_of(const char *res) {
 
 // The 3D render scale: 1, or PLUCKOMP_RENDER_SCALE (a percentage) set in the environment.
 static float scene_scale(void) {
-    if (!cfg_from_env("PLUCKOMP_RENDER_SCALE")) return 1;
+    if (!cfg_from_env("PLUCKOMP_RENDER_SCALE")) {
+        int pct = cfg_int("PLUCKOMP_SCENE_SCALE");
+        return (pct < 50 ? 50 : pct > 120 ? 120 : pct) / 100.0f;
+    }
     int p = atoi(cfg_value("PLUCKOMP_RENDER_SCALE"));
     if (p <= 0) p = 100;
     return (p < 25 ? 25 : p > 400 ? 400 : p) / 100.0f;
@@ -126,7 +130,8 @@ void gfx_res_apply(void) {
     plat_mutex_lock(&res_lock);
     float out = out_scale_of(NULL), max = scene_scale();
     int dyn = cfg_bool("PLUCKOMP_DYNAMIC_RES");
-    if (dyn != dyn_on) {
+    if (dyn != dyn_on || max != cur_max) {
+        hold_until = 0;
         rt_log("gfx: dynamic resolution %s", dyn ? "on: the 3D render scale follows the GPU's load" : "off");
         perf_gpu_timing_force(dyn);
         win_start = win_frames = 0, win_busy_ns = 0;

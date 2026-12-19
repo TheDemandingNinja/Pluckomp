@@ -216,7 +216,7 @@ static void wait_ring(uint64_t fence) {
 }
 
 extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
-    if (F.failed) return 0;
+    if (__atomic_load_n(&F.failed, __ATOMIC_RELAXED)) return 0;
     VkCtx *c = vk_ctx();
     if (!F.live || f->ow != F.ow || f->oh != F.oh) {
         if (F.live) {
@@ -226,13 +226,13 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
         F.fp16 = fp16_usable(c->phys);
         if (!create(c, f->ow, f->oh)) {
             destroy();
-            F.failed = true;
+            __atomic_store_n(&F.failed, true, __ATOMIC_RELAXED);
             return 0;
         }
     }
     if (f->w > F.ow || f->h > F.oh) {
         rt_log("fsr3: a %ux%u scene is larger than the %ux%u output: FSR 3.1 off for this run", f->w, f->h, F.ow, F.oh);
-        F.failed = true;
+        __atomic_store_n(&F.failed, true, __ATOMIC_RELAXED);
         return 0;
     }
     wait_ring(f->fence);
@@ -268,7 +268,7 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     if (e != FFX_OK) {
         rt_log("fsr3: dispatch failed (%#x) at %ux%u -> %ux%u: FSR 3.1 off for this run", (unsigned)e, f->w, f->h, f->ow,
                f->oh);
-        F.failed = true;
+        __atomic_store_n(&F.failed, true, __ATOMIC_RELAXED);
         return 0;
     }
     return 1;
@@ -282,4 +282,4 @@ extern "C" void fsr3_release(void) {
     destroy();
 }
 
-extern "C" int fsr3_failed(void) { return F.failed; }
+extern "C" int fsr3_failed(void) { return __atomic_load_n(&F.failed, __ATOMIC_RELAXED); }

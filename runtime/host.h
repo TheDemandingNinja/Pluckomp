@@ -245,6 +245,7 @@ uint32_t kern_main_thread(Cpu **cpu);                      // main thread object
 void kern_main_stack(uint64_t *base, uint64_t *size);      // the main thread's stack, size 0 before kern_main_thread;
                                                            // svc.c reports it to QueryMemory, memory.c does not know it
 void kern_run_on_guest_main(void (*fn)(Cpu *c));           // start the guest main host thread, run fn there, join
+void kern_focus_pause(int pause);                          // park guest threads on focus loss
 int kern_core_away(void);                                  // give the virtual core up around a blocking host wait
 void kern_core_back(int *away);
 void kern_checkpoint(void);                                // preemption point, at every SVC and indirect call
@@ -301,6 +302,7 @@ uint64_t rt_presents(void);                                // boot.c: the game's
 void game_state_install(void);                             // game_state.c: the boot sequence log; after hostfn_seal
 // ---- frame rate (frame_rate.c)
 void frame_rate_install(void);                             // after hostfn_seal: finds the engine for the frame limit
+int frame_display_limit(void);                           // effective FPS when Display is selected
 double frame_limit_hz(void);                               // PLUCKOMP_FPS_LIMIT in Hz; 0 for the game's own 30 fps
 void frame_rate_present(void);                             // each present: the engine's fixed rate follows the limit
 // Modes of pluckomp.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the

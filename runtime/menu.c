@@ -1,13 +1,13 @@
 // The F1 menu: a panel in the middle of the window, drawn over the game picture. Its main screen has Resume, Settings
-// and Quit game; Settings is a screen of tabs (Game, Display, Controls) whose rows change settings in
-// <profile>/settings.ini through cfg_set (cfg.c). The Controls tab holds the menu's button style and Map controls,
+// and Quit game; Settings is a screen of tabs (Game, Display, Graphics, Audio, Controls) whose rows change settings in
+// <profile>/settings.ini through cfg_save (cfg.c). The Controls tab holds the menu's button style and Map controls,
 // which opens a screen of its own (the Map controls page, TAB_MAP) binding keys and gamepad buttons to the Switch's
 // buttons and stick directions (input.c bindings); its rows scroll. A changed value is only shown (in blue) until Apply
 // saves every changed value and puts it in effect; Back, or closing the menu, drops values not applied. Each row says whether Apply puts it in effect at once
 // or it is used at the next start. A row of the second kind whose applied value differs from the one the game started
 // with shows RESTART beside its value, and the main screen says a restart is due (restart_due).
 //
-// With `debug_menu = 1` in settings.ini (debug_warp.c, set by hand only) a third tab, Debug, holds action rows: they
+// With `debug_menu = 1` in settings.ini (debug_warp.c, set by hand only) an extra tab, Debug, holds action rows: they
 // act at once on Enter or a click, need no Apply and save nothing. Both screens then show a DEBUG mark in their top
 // right corner, so screenshots tell such a run apart.
 //
@@ -25,7 +25,7 @@
 // Mouse: hovering an item selects it; a left click picks it, or on a row steps its value (on "<" back, elsewhere
 // forward); a right click on a row steps back; a click on a tab opens it.
 //
-// The FPS overlay (PLUCKOMP_FPS_OVERLAY, a row of the Display tab) is drawn by the same code: a small panel in the window's
+// The FPS overlay (PLUCKOMP_FPS_OVERLAY, a row of the Game tab) is drawn by the same code: a small panel in the window's
 // top left corner with the game's presents per second and the mean frame time, open menu or not.
 //
 // Threads: the window thread owns the state (menu_sdl_event); the present reads it from atomics and paints the panel
@@ -37,6 +37,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "audio.h"
 #include "cfg.h"
 #include "debug.h"
 #include "gfx.h"
@@ -44,6 +45,7 @@
 #include "host.h"
 #include "input.h"
 #include "menu.h"
+#include "menu_locale.h"
 #include "platform/platform.h"
 #include "ui_paint.h"
 
@@ -72,10 +74,17 @@ typedef struct {
     int bind;                 // a Controls row: input.c's action bind - 1, its keys and gamepad inputs; else 0
 } Row;
 
+// Every supported integer cap is a valid value, including caps entered through the launcher.
+#define FPS(n) {#n, #n " FPS"}
+#define DECADE(d) FPS(d##0), FPS(d##1), FPS(d##2), FPS(d##3), FPS(d##4), FPS(d##5), FPS(d##6), FPS(d##7), FPS(d##8), FPS(d##9)
 static const Choice fps_choices[] = {
-    {"30", "30 FPS (GAME)"}, {"40", "40 FPS"}, {"45", "45 FPS"}, {"60", "60 FPS"}, {"90", "90 FPS"},
-    {"120", "120 FPS"}, {"144", "144 FPS"}, {"display", "DISPLAY"}, {"unlimited", "UNLIMITED"},
+    DECADE(3), DECADE(4), DECADE(5), DECADE(6), DECADE(7), DECADE(8), DECADE(9), DECADE(10),
+    DECADE(11), DECADE(12), DECADE(13), DECADE(14), DECADE(15), DECADE(16), DECADE(17), DECADE(18),
+    DECADE(19), DECADE(20), DECADE(21), DECADE(22), DECADE(23), FPS(240),
+    {"display", "DISPLAY"}, {"unlimited", "UNLIMITED"},
 };
+#undef DECADE
+#undef FPS
 static const Choice mode_choices[] = {{"docked", "DOCKED"}, {"handheld", "HANDHELD"}};
 // PLUCKOMP_LANG (ov_system.c ov_language): the languages Pikmin 4 has text for, read once at the start
 static const Choice language_choices[] = {
@@ -87,8 +96,8 @@ static const Choice language_choices[] = {
 static const Choice focus_choices[] = {{"1", "ON"}, {"0", "OFF"}};
 static const Choice overlay_choices[] = {{"0", "OFF"}, {"1", "ON"}};
 static const Choice resolution_choices[] = {
-    {"1280x720", "1280 X 720"}, {"1366x768", "1366 X 768"}, {"1600x900", "1600 X 900"},
-    {"1920x1080", "1920 X 1080"}, {"2560x1440", "2560 X 1440"}, {"3200x1800", "3200 X 1800"},
+    {"1280x720", "1280 X 720"}, {"1280x800", "1280 X 800"}, {"1366x768", "1366 X 768"}, {"1600x900", "1600 X 900"},
+    {"1920x1080", "1920 X 1080"}, {"1920x1200", "1920 X 1200"}, {"2560x1440", "2560 X 1440"}, {"2560x1600", "2560 X 1600"}, {"3200x1800", "3200 X 1800"},
     {"3840x2160", "3840 X 2160"}, {"2560x1080", "2560 X 1080"}, {"3440x1440", "3440 X 1440"},
     {"5120x1440", "5120 X 1440"},
 };
@@ -123,6 +132,53 @@ static const Choice rumble_choices[] = {{"0", "OFF"}, {"50", "LOW"}, {"100", "NO
 static void apply_vsync(void) { gfx_window_mark_dirty(); }
 #define N(a) (int)(sizeof a / sizeof *a)
 
+#define PCT(n) {#n, #n "%"}
+static const Choice volume_choices[] = {
+    {"0", "MUTED"}, PCT(5), PCT(10), PCT(15), PCT(20), PCT(25), PCT(30), PCT(35), PCT(40), PCT(45),
+    PCT(50), PCT(55), PCT(60), PCT(65), PCT(70), PCT(75), PCT(80), PCT(85), PCT(90), PCT(95), PCT(100),
+};
+static const Choice dead_choices[] = {
+    PCT(0), PCT(5), PCT(10), PCT(15), PCT(20), PCT(25), PCT(30), PCT(35), PCT(40),
+};
+static const Choice menu_languages[] = {{"en", "ENGLISH"}, {"es", "ESPANOL"}};
+static const Choice scene_choices[] = {PCT(50), PCT(60), PCT(67), PCT(75), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120)};
+static const Choice gain_choices[] = {PCT(25), PCT(50), PCT(75), PCT(100), PCT(125), PCT(150), PCT(175), PCT(200), PCT(300), PCT(400)};
+static const Choice size_choices[] = {PCT(50), PCT(75), PCT(100), PCT(125), PCT(150), PCT(200)};
+static const Choice color_choices[] = {PCT(50), PCT(60), PCT(70), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120), PCT(130), PCT(140), PCT(150)};
+static const Choice saturation_choices[] = {PCT(0), PCT(25), PCT(50), PCT(60), PCT(70), PCT(80), PCT(90), PCT(100), PCT(110), PCT(120), PCT(130), PCT(140), PCT(150)};
+static const Choice device_choices[] = {{"0","AUTO"}, {"1","1"}, {"2","2"}, {"3","3"}, {"4","4"},
+                                        {"5","5"}, {"6","6"}, {"7","7"}, {"8","8"}};
+#undef PCT
+static const Choice filter_choices[] = {{"game", "GAME"}, {"2", "2X"}, {"4", "4X"}, {"8", "8X"}, {"16", "16X"}};
+
+static const char *reset_text(char *buf, size_t cap) { (void)buf; (void)cap; return ""; }
+static void reset_tab(void);
+static const Action defaults_act = {reset_text, NULL, reset_tab};
+#define RESET_TAB {"", "RESET THIS TAB", NULL, 0, \
+    "Restore this tab's defaults. Bindings are separate under Map controls. Apply saves changes. Back discards them.", \
+    0, NULL, &defaults_act}
+
+static const Row audio_rows[] = {
+    {"PLUCKOMP_VOLUME", "MASTER VOLUME", volume_choices, N(volume_choices),
+     "Adjusts all game audio on Apply. Choose Muted for silence. Your system volume stays the same.", 0, audio_apply_volume},
+    {"PLUCKOMP_BACKGROUND_MUTE", "MUTE IN BACKGROUND", overlay_choices, N(overlay_choices),
+     "Silence the game while another window has focus. Returning restores your chosen volume. Takes effect on Apply.",
+     0, audio_apply_volume},
+    {"PLUCKOMP_GAME_VOLUME", "GAME MIX", volume_choices, N(volume_choices),
+     "Overall gameplay level after the Music, Voices and Effects controls. Master volume also applies.", 0, audio_apply_volume},
+    {"PLUCKOMP_MUSIC_VOLUME", "MUSIC", volume_choices, N(volume_choices),
+     "Music routed through the game music bus. Movie soundtracks use Movie mix.", 0, audio_apply_volume},
+    {"PLUCKOMP_VOICE_VOLUME", "VOICES", volume_choices, N(volume_choices),
+     "Character dialogue. Creature calls and character sounds mixed with actions follow Effects.", 0, audio_apply_volume},
+    {"PLUCKOMP_EFFECTS_VOLUME", "EFFECTS", volume_choices, N(volume_choices),
+     "Actions, environment, creature calls and interface sounds.", 0, audio_apply_volume},
+    {"PLUCKOMP_MOVIE_VOLUME", "MOVIE MIX", volume_choices, N(volume_choices),
+     "Adjusts the separate engine audio stream used for movies. Sounds played by the game over a movie keep their game mix level.", 0, audio_apply_volume},
+    {"PLUCKOMP_OUTPUT_DEVICE", "OUTPUT DEVICE", device_choices, N(device_choices),
+     "Auto follows your system output. Choose a numbered playback device to use on the next start. Missing devices fall back to Auto.", 1},
+    RESET_TAB,
+};
+
 static const Row game_rows[] = {
     {"PLUCKOMP_OPERATION_MODE", "CONSOLE MODE", mode_choices, N(mode_choices),
      "Whether the game runs as on a docked or a handheld console. Applies at the next start.", 1},
@@ -130,14 +186,19 @@ static const Row game_rows[] = {
      "The language of the game's text. Auto: your system's language, or English (US) when the game does not "
      "have it. Applies at the next start.", 1},
     {"PLUCKOMP_ASSUME_FOCUS", "RUN IN BACKGROUND", focus_choices, N(focus_choices),
-     "On: the game keeps running when the window is in the background. Off pauses it, and a load paused that way "
-     "may never finish. Applies at the next focus change.", 0},
+     "On keeps the game running when you switch windows. Off pauses gameplay and loading until you return. "
+     "Takes effect the next time you switch windows.", 0, input_apply_background},
     {"PLUCKOMP_BACKGROUND_INPUT", "GAMEPAD IN BACKGROUND", overlay_choices, N(overlay_choices),
      "On: the gamepad keeps controlling the game while another window has the focus, with Run in background on. "
      "The keyboard works only in the game's window. Takes effect on Apply.", 0, input_apply_background},
     {"PLUCKOMP_FPS_OVERLAY", "FPS OVERLAY", overlay_choices, N(overlay_choices),
      "Shows the game's frame rate and frame time in the top left corner, averaged over half a second. Takes "
      "effect on Apply.", 0},
+    {"PLUCKOMP_MENU_LANG", "MENU LANGUAGE", menu_languages, N(menu_languages),
+     "Choose the language of this panel. The game language is separate.", 0},
+    {"PLUCKOMP_MENU_SCALE", "MENU SIZE", size_choices, N(size_choices),
+     "Changes the F1 panel in whole pixel steps, limited by the window size. The game HUD stays unchanged.", 0},
+    RESET_TAB,
 };
 
 static const Row display_rows[] = {
@@ -147,7 +208,7 @@ static const Row display_rows[] = {
     {"PLUCKOMP_GAME_ASPECT", "GAME ASPECT", game_aspect_choices, N(game_aspect_choices),
      "The shape the game renders at. 16:9 is the console's. 21:9 and 32:9 show more to the sides, for ultrawide "
      "monitors. Window: the window's shape. Applies at the next start.", 1},
-    {"PLUCKOMP_ASPECT", "ASPECT RATIO", aspect_choices, N(aspect_choices),
+    {"PLUCKOMP_ASPECT", "PICTURE FIT", aspect_choices, N(aspect_choices),
      "Fit: the picture keeps its shape, with black bars in a window of another shape. Stretch: it fills the "
      "window. Takes effect on Apply.", 0,
 #ifdef __linux__
@@ -156,24 +217,36 @@ static const Row display_rows[] = {
     },
     // The game renders at the window's size (gfx_res.c): a new size reaches it with the new swapchain
     {"PLUCKOMP_WINDOW_SIZE", "WINDOW SIZE", resolution_choices, N(resolution_choices),
-     "The window's size, or the monitor's mode in fullscreen. The game, its menus and HUD render at it. "
+     "Windowed uses this size. Fullscreen picks the nearest supported mode. Borderless uses the desktop. "
      "Takes effect on Apply.", 0, wsys_apply_display},
+    {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
+     "Type 30 to 240 or use arrows for 1 FPS steps. Confirm cycles presets. Display follows the monitor up to 240 FPS. "
+     "Unlimited removes the cap. Above 30 FPS is experimental and can cause glitches.", 0},
+    {"PLUCKOMP_VK_PRESENT", "VSYNC", vsync_choices, N(vsync_choices),
+     "Fast: no tearing or waiting, extra frames dropped. On: waits for the monitor. Off: no waiting, may tear. "
+     "Takes effect on Apply.", 0, apply_vsync},
+    RESET_TAB,
+};
+
+static const Row graphics_rows[] = {
     {"PLUCKOMP_DYNAMIC_RES", "DYNAMIC RESOLUTION", overlay_choices, N(overlay_choices),
      "On: when the GPU cannot keep the frame limit, the 3D resolution drops, to half at most, and rises again "
      "when it can. Takes effect on Apply.", 0, gfx_res_apply},
     {"PLUCKOMP_UPSCALER", "UPSCALER", upscaler_choices, N(upscaler_choices),
-     "How the 3D scene is scaled up to the window. FSR 1: AMD's edge-aware upscale, sharper. FSR 3.1 "
-     "(experimental): AMD's temporal upscale, which also smooths edges over frames; moving creatures can leave "
-     "trails. DLSS (experimental): NVIDIA's, on RTX GPUs with nvngx_dlss.dll beside the game; FSR 1 stands in "
-     "without them. Bilinear: the game's own, softer. Takes effect on Apply.", 0},
+     "FSR 1 sharpens. Bilinear is softer. FSR 3.1 and DLSS are experimental and may leave trails. DLSS needs an RTX "
+     "GPU and NVIDIA's DLSS library. If either method fails, FSR 1 takes over.", 0},
     {"PLUCKOMP_FSR_SHARPNESS", "FSR SHARPNESS", sharpness_choices, N(sharpness_choices),
      "How much FSR sharpens the upscaled 3D scene. 0 turns its sharpening pass off. Takes effect on Apply.", 0},
-    {"PLUCKOMP_FPS_LIMIT", "FRAME LIMIT", fps_choices, N(fps_choices),
-     "30 is the game's own fixed rate. Anything above 30 is experimental and glitchy. Display: the monitor's "
-     "rate. Unlimited: no cap. Takes effect on Apply.", 0},
-    {"PLUCKOMP_VK_PRESENT", "VSYNC", vsync_choices, N(vsync_choices),
-     "Fast: no tearing or waiting, extra frames dropped. On: waits for the monitor. Off: no waiting, may tear. "
-     "Takes effect on Apply.", 0, apply_vsync},
+    {"PLUCKOMP_ANISO", "ANISOTROPIC FILTERING", filter_choices, N(filter_choices),
+     "Keeps tiled textures sharper at an angle. Higher levels can cost GPU time. Game keeps the original filtering. "
+     "Applies at the next start.", 1},
+    {"PLUCKOMP_SCENE_SCALE", "3D RENDER SCALE", scene_choices, N(scene_choices),
+     "Experimental. Scales each side of the 3D scene relative to the game's normal resolution. Dynamic resolution uses this as its ceiling. HUD resolution stays fixed.", 0, gfx_res_apply},
+    {"PLUCKOMP_BRIGHTNESS", "BRIGHTNESS", color_choices, N(color_choices),
+     "Adjust the final picture before the F1 overlay. 100% keeps the original brightness.", 0},
+    {"PLUCKOMP_SATURATION", "SATURATION", saturation_choices, N(saturation_choices),
+     "Adjust color intensity before the F1 overlay. 100% keeps the original colors.", 0},
+    RESET_TAB,
 };
 
 // ---- the Debug tab (debug_warp.c); shown only when settings.ini turns it on
@@ -217,7 +290,6 @@ static const Row debug_rows[] = {
 // direction with its keys and gamepad inputs side by side, the cell picked by Left / Right (g_col). Enter, A or a click on a cell waits for the next key
 // or gamepad button or trigger (capture_event), which becomes that cell's binding, moved off any other row of the
 // column that had it. Delete, the gamepad's top face button or a right click clears a cell. Changes wait for Apply.
-static const char *reset_text(char *buf, size_t cap) { (void)buf; (void)cap; return ""; }
 static const char *open_text(char *buf, size_t cap) { (void)buf; (void)cap; return "OPEN"; }
 static void bind_reset(void);
 static void map_open(void);
@@ -226,8 +298,8 @@ static const Action reset_act = {reset_text, NULL, bind_reset}, map_act = {open_
 static const Row map_rows[] = {
     B(0), B(1), B(2), B(3), B(4), B(5), B(6), B(7), B(8), B(9), B(10), B(11),
     B(12), B(13), B(14), B(15), B(16), B(17), B(18), B(19), B(20), B(21), B(22), B(23),
-    {"", "RESET ALL CONTROLS", NULL, 0,
-     "Enter sets every key and gamepad binding back to its default (Input in docs/building.md). Apply saves them.",
+    {"", "RESET ALL BINDINGS", NULL, 0,
+     "Restore all keyboard and gamepad bindings. Apply saves them. Stick settings and rumble stay as they are.",
      0, NULL, &reset_act},
 };
 #undef B
@@ -242,8 +314,28 @@ static const Row control_rows[] = {
      "How strongly the gamepad rumbles when the game vibrates the controller. Off: never. Takes effect on Apply.", 0,
      input_apply_rumble},
     {"", "MAP CONTROLS", NULL, 0,
-     "Enter opens the list of the Switch's buttons and stick directions, to bind keys and gamepad buttons to them.",
+     "Choose a Switch button or stick direction, then assign your own keys or gamepad buttons.",
      0, NULL, &map_act},
+    {"PLUCKOMP_LEFT_DEADZONE", "LEFT STICK DEAD ZONE", dead_choices, N(dead_choices),
+     "Raise this if your character moves when you release the stick. Lower values respond to smaller movements. "
+     "Applies to gameplay on Apply.", 0, input_apply_sticks},
+    {"PLUCKOMP_RIGHT_DEADZONE", "RIGHT STICK DEAD ZONE", dead_choices, N(dead_choices),
+     "Raise this if the camera drifts when you release the stick. Applies to gameplay on Apply.", 0, input_apply_sticks},
+    {"PLUCKOMP_INVERT_RIGHT_X", "INVERT RIGHT STICK X", overlay_choices, N(overlay_choices),
+     "Reverse left and right for the right stick and its keyboard bindings in game, including menus. Takes effect on Apply.",
+     0, input_apply_sticks},
+    {"PLUCKOMP_INVERT_RIGHT_Y", "INVERT RIGHT STICK Y", overlay_choices, N(overlay_choices),
+     "Reverse up and down for the right stick and its keyboard bindings in game, including menus. Takes effect on Apply.",
+     0, input_apply_sticks},
+    {"PLUCKOMP_CONTROLLER", "CONTROLLER", device_choices, N(device_choices),
+     "Auto keeps the current gamepad. Choose a connected slot to switch. A missing slot falls back to an available pad.", 0, input_select_controller},
+    {"PLUCKOMP_STICK_SENSITIVITY", "RIGHT STICK SPEED", gain_choices, N(gain_choices),
+     "Scales the physical right stick after its dead zone. Higher settings reach full turning speed sooner.", 0, input_apply_camera},
+    {"PLUCKOMP_MOUSE_CAMERA", "MOUSE CAMERA", overlay_choices, N(overlay_choices),
+     "Hold the right mouse button and move to steer the right stick. Release to return the pointer. The game limits turn speed.", 0, input_apply_camera},
+    {"PLUCKOMP_MOUSE_SENSITIVITY", "MOUSE SENSITIVITY", gain_choices, N(gain_choices),
+     "Adjust how much mouse movement is needed to turn while holding the right mouse button.", 0, input_apply_camera},
+    RESET_TAB,
 };
 
 // The pages of the settings screen. The tab bar shows the first TAB_COUNT; Debug only when turned on, and Map
@@ -251,18 +343,20 @@ static const Row control_rows[] = {
 typedef struct { const char *name; const Row *rows; int n; int controls; } Tab;
 static const Tab tabs[] = {
     {"GAME", game_rows, N(game_rows)}, {"DISPLAY", display_rows, N(display_rows)},
+    {"GRAPHICS", graphics_rows, N(graphics_rows)}, {"AUDIO", audio_rows, N(audio_rows)},
     {"CONTROLS", control_rows, N(control_rows)}, {"DEBUG", debug_rows, N(debug_rows)},
     {"MAP CONTROLS", map_rows, N(map_rows), 1},
 };
 #define TAB_MAX N(tabs)
-#define TAB_CONTROLS 2
+#define TAB_CONTROLS 4
 #define TAB_MAP (TAB_MAX - 1)
 #define TAB_COUNT tab_count()
 static int tab_count(void) { return TAB_MAX - 1 - !debug_menu_on(); }   // Debug, the last of the bar, when turned on
 #define ROWS_MAX 10                     // the rows the panel shows; a tab with more scrolls (g_scroll)
 #define ROWS_ALLOC 32                   // the most rows a tab has
 _Static_assert(N(game_rows) <= ROWS_MAX && N(display_rows) <= ROWS_MAX && N(debug_rows) <= ROWS_MAX &&
-               N(control_rows) <= ROWS_MAX && N(map_rows) <= ROWS_ALLOC, "a tab has more rows than ROWS_MAX");
+               N(graphics_rows) <= ROWS_MAX && N(audio_rows) <= ROWS_MAX &&
+               N(control_rows) <= ROWS_ALLOC && N(map_rows) <= ROWS_ALLOC, "a tab has more rows than ROWS_MAX");
 
 // ---- state, written on the window thread
 enum { SCREEN_MAIN, SCREEN_SETTINGS };
@@ -275,15 +369,16 @@ static volatile int32_t g_pending[TAB_MAX][ROWS_ALLOC];
 // The Map controls page's bindings changed and not applied: the packed binding (input.h) | BIND_PENDING, 0 for none.
 #define BIND_PENDING (1 << 30)
 static volatile int32_t g_bind[INPUT_ACTIONS][2];
-// A row read only at the start (Row.restart): the value the game started with, kept by apply_all before it first
-// saves another; NULL while none was applied. Written once on the window thread, read by the present's paint.
-static const char *volatile g_start_value[TAB_MAX][ROWS_ALLOC];
 static int stick_dir, stick_x;   // window thread: the left stick's last step on each axis (-1, 0, 1), one per push
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
 static void st(volatile int32_t *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
 
+static volatile int32_t save_failed, locked_binding;
+
 static void discard(void) {
+    st(&save_failed, 0);
+    st(&locked_binding, 0);
     int n = 0;
     st(&g_capture, 0);
     for (int t = 0; t < TAB_COUNT; t++)
@@ -296,8 +391,7 @@ static void discard(void) {
 // A restart is due for the row: it is read at the start and the value applied since differs from the one in use.
 static int restart_due(int tab, int row) {
     const Row *r = &tabs[tab].rows[row];
-    const char *v = __atomic_load_n(&g_start_value[tab][row], __ATOMIC_ACQUIRE);
-    return r->restart && v && strcmp(v, cfg_value(r->key));
+    return r->restart && strcmp(cfg_start_value(r->key), cfg_value(r->key));
 }
 
 static int any_restart_due(void) {
@@ -324,6 +418,7 @@ static int32_t shown_bind(int a, int dev) {
 
 // Shows packed as action a's binding on dev, to apply; the binding in use leaves nothing to apply.
 static void set_bind(int a, int dev, int32_t packed) {
+    if (cfg_from_env(input_bind_cfg(a, dev))) return;
     st(&g_bind[a][dev], packed == input_bind_get(a, dev) ? 0 : packed | BIND_PENDING);
 }
 
@@ -333,6 +428,17 @@ static int bind_col(int a) { return input_action_has_pad(a) ? ld(&g_col) : BIND_
 // code becomes action a's only input on dev and leaves every other action's binding on dev.
 static void bind_capture(int a, int dev, int code) {
     st(&g_capture, 0);
+    st(&locked_binding, 0);
+    // Check all locked cells before taking this input away from any other action.
+    for (int b = 0; b < INPUT_ACTIONS; b++) {
+        if (dev == BIND_PAD && !input_action_has_pad(b)) continue;
+        if (!cfg_from_env(input_bind_cfg(b, dev))) continue;
+        for (int k = 0; k < BIND_MAX; k++) {
+            if (bind_code(shown_bind(b, dev), k) != code) continue;
+            st(&locked_binding, 1 + a * 2 + dev);
+            return;
+        }
+    }
     for (int b = 0; b < INPUT_ACTIONS; b++) {
         if (b == a || (dev == BIND_PAD && !input_action_has_pad(b))) continue;
         int32_t old = shown_bind(b, dev), keep = 0;
@@ -349,6 +455,7 @@ static void bind_capture(int a, int dev, int code) {
 }
 
 static void bind_reset(void) {
+    st(&locked_binding, 0);
     for (int a = 0; a < INPUT_ACTIONS; a++)
         for (int d = BIND_KEY; d <= BIND_PAD; d++)
             if (d == BIND_KEY || input_action_has_pad(a)) set_bind(a, d, input_bind_default(a, d));
@@ -364,6 +471,7 @@ static int cur_action(void) {
 
 static void bind_clear(void) {
     int a = cur_action();
+    st(&locked_binding, 0);
     if (a >= 0) set_bind(a, bind_col(a), 0);
 }
 
@@ -396,6 +504,7 @@ static int via_button = -1, drain_button = -1;
 static void set_open(int on) {
     if (on == ld(&g_open)) return;
     discard();
+    st(&g_tab, 0);
     st(&g_sel, ITEM_RESUME);
     st(&g_screen, SCREEN_MAIN);
     st(&g_open, on);
@@ -455,9 +564,28 @@ static const char *shown_value(const char *key) {
 // The text a row shows for choice i (-1: the value in use, which the row does not list).
 static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
     if (i < 0) {
-        snprintf(buf, cap, "%s", row_value(r));
+        snprintf(buf, cap, "%.31s", row_value(r));
         for (char *p = buf; *p; p++)
             if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+        return buf;
+    }
+    if (r->choices == device_choices && i > 0) {
+        int n = 0;
+        const char *name = NULL;
+        if (r->apply == input_select_controller) {
+            SDL_JoystickID *ids = SDL_GetGamepads(&n);
+            if (ids && i <= n) name = SDL_GetGamepadNameForID(ids[i - 1]);
+            SDL_free(ids);
+        } else {
+            SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n);
+            if (ids && i <= n) name = SDL_GetAudioDeviceName(ids[i - 1]);
+            SDL_free(ids);
+        }
+        snprintf(buf, cap, "%d %.20s", i, name ? name : "(UNAVAILABLE)");
+        return buf;
+    }
+    if (r->choices == upscaler_choices && !strcmp(r->choices[i].value, cfg_value(r->key)) && gfx_upscaler_failed()) {
+        snprintf(buf, cap, "%s (USING FSR 1)", r->choices[i].name);
         return buf;
     }
     // VSync applied but the driver offers another mode: the one the swapchain got (pick_present_mode falls back to fifo)
@@ -485,11 +613,8 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
         return buf;
     }
     if (r->choices == fps_choices && !strcmp(r->choices[i].value, "display")) {
-        double hz = gfx_window_refresh_hz();
-        if (hz > 0) {
-            snprintf(buf, cap, "DISPLAY (%.0f HZ)", frame_limit_hz() > 0 ? frame_limit_hz() : hz);
-            return buf;
-        }
+        snprintf(buf, cap, "DISPLAY (%d FPS)", frame_display_limit());
+        return buf;
     }
     return r->choices[i].name;
 }
@@ -497,8 +622,20 @@ static const char *row_text(const Row *r, int i, char *buf, size_t cap) {
 // Why a row has no effect with the values the menu shows (changes not yet applied included), NULL when it has one.
 // Such a row is drawn dimmed and its value does not step: FSR sharpness with the bilinear upscaler or DLSS.
 static const char *row_unused(const Row *r) {
+    if (cfg_from_env(r->key)) return "Controlled by the environment.";
+    if (!strcmp(r->key, "PLUCKOMP_WINDOW_SIZE") && !strcmp(shown_value("PLUCKOMP_WINDOW_MODE"), "borderless"))
+        return "Borderless fills your monitor. Choose Windowed or Fullscreen to set a size.";
+    if (!strcmp(r->key, "PLUCKOMP_BACKGROUND_INPUT") && !strcmp(shown_value("PLUCKOMP_ASSUME_FOCUS"), "0"))
+        return "Turn on Run in background to control the game while another window has focus.";
+    if (!strcmp(r->key, "PLUCKOMP_SCENE_SCALE") && cfg_from_env("PLUCKOMP_RENDER_SCALE"))
+        return "The PLUCKOMP_RENDER_SCALE test override controls the scene.";
+    if (!strcmp(r->key, "PLUCKOMP_MOUSE_SENSITIVITY") && !strcmp(shown_value("PLUCKOMP_MOUSE_CAMERA"), "0"))
+        return "Enable Mouse camera first.";
+    if ((r->apply == audio_apply_volume || !strcmp(r->key, "PLUCKOMP_OUTPUT_DEVICE")) && !cfg_bool("PLUCKOMP_AUDIO"))
+        return "Audio output is disabled. Remove PLUCKOMP_AUDIO=0 from your environment or profile and restart.";
     if (strcmp(r->key, "PLUCKOMP_FSR_SHARPNESS")) return NULL;
     const char *u = shown_value("PLUCKOMP_UPSCALER");
+    if (!strcmp(u, cfg_value("PLUCKOMP_UPSCALER")) && gfx_upscaler_failed()) return NULL;
     return !strcmp(u, "game") ? "Not used: the upscaler is bilinear."
            : !strcmp(u, "dlss") ? "Not used: DLSS does not sharpen." : NULL;
 }
@@ -508,47 +645,109 @@ static const char *row_unused(const Row *r) {
 static void step(int tab, int row, int d, int wrap) {
     const Row *r = &tabs[tab].rows[row];
     int i = shown_index(tab, row), j = i < 0 ? 0 : i + d;
+    // A hand-edited percentage between two ticks steps to the nearest tick in the requested direction.
+    if (i < 0 && (r->choices == volume_choices || r->choices == dead_choices || r->choices == sharpness_choices ||
+                  r->choices == scene_choices || r->choices == gain_choices || r->choices == size_choices ||
+                  r->choices == saturation_choices || r->choices == color_choices)) {
+        int value = cfg_int(r->key);
+        while (j < r->n && atoi(r->choices[j].value) < value) j++;
+        if (d < 0 && j > 0) j--;
+        if (j == r->n) j--;
+    }
+    if (r->choices == fps_choices && wrap && i >= 0 && i < 210) {
+        // Confirm cycles the presets. Left and right still reach every integer cap.
+        const int presets[] = {40, 45, 60, 75, 90, 120, 144, 165, 200, 240};
+        for (int k = 0; k < N(presets); k++)
+            if (presets[k] > i + 30) { j = presets[k] - 30; break; }
+    }
     if (wrap) j = (j + r->n) % r->n;
     else if (j < 0 || j >= r->n) return;
     if (j == i) return;
     st(&g_pending[tab][row], j == row_index(r) ? 0 : j + 1);
 }
 
+// Stage only ordinary rows. Defaults follow the host, including the Deck's legacy borderless default.
+static void reset_tab(void) {
+    int tab = ld(&g_tab);
+    for (int k = 0; k < tabs[tab].n; k++) {
+        const Row *r = &tabs[tab].rows[k];
+        if (!r->choices || cfg_from_env(r->key)) continue;
+        const char *v = cfg_default(r->key);
+        if (r->choices == window_mode_choices)
+            v = !strcmp(cfg_default("PLUCKOMP_FULLSCREEN"), "1") ? "borderless" : "windowed";
+        for (int i = 0; i < r->n; i++)
+            if (!strcmp(v, r->choices[i].value)) st(&g_pending[tab][k], i == row_index(r) ? 0 : i + 1);
+    }
+}
+
 // Saves every changed value, then runs each distinct apply hook once (the window mode and the resolution share one).
-static void apply_all(void) {
+static void commit_all(void) {
     void (*hooks[TAB_MAX * ROWS_ALLOC])(void);
-    int nh = 0, n = 0;
+    CfgEdit edits[TAB_MAX * ROWS_ALLOC + INPUT_ACTIONS * 2];
+    char bindings[INPUT_ACTIONS * 2][128];
+    int nh = 0, n = 0, nb = 0;
     for (int t = 0; t < TAB_COUNT; t++)
         for (int k = 0; k < tabs[t].n; k++) {
-            int p = __atomic_exchange_n(&g_pending[t][k], 0, __ATOMIC_RELAXED);
+            int p = ld(&g_pending[t][k]);
             if (!p) continue;
             const Row *r = &tabs[t].rows[k];
-            if (cfg_from_env(r->key)) rt_log("menu: %s is set in the environment, which wins over the menu", r->key);
-            if (r->restart && !g_start_value[t][k]) {
-                char *v = strdup(cfg_value(r->key));
-                if (v) __atomic_store_n(&g_start_value[t][k], v, __ATOMIC_RELEASE);
-            }
-            cfg_set(r->key, r->choices[p - 1].value);
-            if (r->restart) rt_log("menu: %s applies at the next start", r->key);
-            n++;
+            edits[n++] = (CfgEdit){r->key, r->choices[p - 1].value};
             int seen = 0;
             for (int h = 0; h < nh; h++) seen |= hooks[h] == r->apply;
             if (r->apply && !seen) hooks[nh++] = r->apply;
         }
-    int nb = 0;
     for (int a = 0; a < INPUT_ACTIONS; a++)
         for (int d = BIND_KEY; d <= BIND_PAD; d++) {
-            int32_t p = __atomic_exchange_n(&g_bind[a][d], 0, __ATOMIC_RELAXED);
+            int32_t p = ld(&g_bind[a][d]);
             if (!p) continue;
-            if (cfg_from_env(input_bind_cfg(a, d)))
-                rt_log("menu: %s is set in the environment, which wins over the menu", input_bind_cfg(a, d));
-            input_bind_save(a, d, p & ~BIND_PENDING);
-            nb++;
+            input_bind_value(a, d, p & ~BIND_PENDING, bindings[nb], sizeof bindings[0]);
+            edits[n++] = (CfgEdit){input_bind_cfg(a, d), bindings[nb++]};
         }
-    n += nb;
+    if (!cfg_save(edits, n)) {
+        st(&save_failed, 1);
+        return;
+    }
+    st(&save_failed, 0);
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int k = 0; k < tabs[t].n; k++) st(&g_pending[t][k], 0);
+    for (int a = 0; a < INPUT_ACTIONS; a++)
+        for (int d = BIND_KEY; d <= BIND_PAD; d++) st(&g_bind[a][d], 0);
     if (n) rt_log("menu: applied %d setting%s", n, n == 1 ? "" : "s");
-    for (int h = 0; h < nh; h++) hooks[h]();
+    for (int h = 0; h < nh; h++)
+        if (hooks[h] != wsys_apply_display) hooks[h]();   // display edits were already previewed
     if (nb) input_apply_bindings();
+    if (ld(&g_open)) input_release(0);
+}
+
+// The timer runs on the window thread, even if a bad fullscreen mode stops presentation.
+static uint64_t preview_until;
+int menu_is_open(void) { return ld(&g_open); }
+int menu_previewing(void) { return __atomic_load_n(&preview_until, __ATOMIC_ACQUIRE) != 0; }
+
+static void apply_all(void) {
+    for (int t = 0; t < TAB_COUNT; t++)
+        for (int i = 0; i < tabs[t].n; i++)
+            if (tabs[t].rows[i].apply == wsys_apply_display && ld(&g_pending[t][i])) {
+                if (wsys_preview_display(shown_value("PLUCKOMP_WINDOW_MODE"), shown_value("PLUCKOMP_WINDOW_SIZE"))) {
+                    __atomic_store_n(&preview_until, plat_now_ns() + 15000000000ull, __ATOMIC_RELEASE);
+                } else {
+                    st(&save_failed, 2);
+                    wsys_apply_display();
+                }
+                return;
+            }
+    commit_all();
+}
+
+static void preview_finish(int keep) {
+    __atomic_store_n(&preview_until, 0, __ATOMIC_RELEASE);
+    if (keep) commit_all();
+    if (!keep || ld(&save_failed)) wsys_apply_display();
+}
+
+void menu_check_display(void) {
+    uint64_t until = __atomic_load_n(&preview_until, __ATOMIC_ACQUIRE);
+    if (until && plat_now_ns() >= until) preview_finish(0);
 }
 
 // ---- the button style
@@ -605,8 +804,8 @@ static void change(int d, int wrap) {
     int tab = ld(&g_tab), r = ld(&g_row), n = tabs[tab].n, b = cur_action();
     const Action *a = r < n ? tabs[tab].rows[r].act : NULL;
     if (b >= 0) {
-        if (wrap) st(&g_capture, 1);   // on the cell bind_col gives
-        else if (input_action_has_pad(b)) st(&g_col, d < 0 ? BIND_KEY : BIND_PAD);
+        if (wrap && !cfg_from_env(input_bind_cfg(b, bind_col(b)))) st(&g_capture, 1);
+        else if (!wrap && input_action_has_pad(b)) st(&g_col, d < 0 ? BIND_KEY : BIND_PAD);
     } else if (a) {
         if (wrap) a->pick();
         else if (a->step) a->step(d);
@@ -638,7 +837,26 @@ static void pick(void) {
     }
 }
 
+// The frame limit accepts a typed number as well as arrows and presets. One or two digits below
+// the minimum leave the pending value alone while the player types the rest.
 static void key(SDL_Scancode s) {
+    static uint64_t last_digit;
+    static int number;
+    int t = ld(&g_tab), r = ld(&g_row);
+    if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_0 && ld(&g_screen) == SCREEN_SETTINGS &&
+        r < tabs[t].n && tabs[t].rows[r].choices == fps_choices && !row_unused(&tabs[t].rows[r])) {
+        uint64_t now = plat_now_ns();
+        if (now - last_digit > 1500000000ull || number >= 100) number = 0;
+        last_digit = now;
+        number = number * 10 + (s == SDL_SCANCODE_0 ? 0 : s - SDL_SCANCODE_1 + 1);
+        if (number >= 30 && number <= 240) {
+            int i = number - 30;
+            st(&g_pending[t][r], i == row_index(&tabs[t].rows[r]) ? 0 : i + 1);
+        }
+        return;
+    }
+    last_digit = 0;
+    number = 0;
     switch (s) {
     case SDL_SCANCODE_UP: case SDL_SCANCODE_KP_8: case SDL_SCANCODE_W: move(-1); break;
     case SDL_SCANCODE_DOWN: case SDL_SCANCODE_KP_2: case SDL_SCANCODE_S: move(1); break;
@@ -770,6 +988,22 @@ static int capture_event(const SDL_Event *e) {
 }
 
 int menu_sdl_event(const SDL_Event *e) {
+    if (menu_previewing()) {
+        if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {
+            SDL_Scancode k = e->key.scancode;
+            if (k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER) preview_finish(1);
+            else if (k == SDL_SCANCODE_ESCAPE || k == SDL_SCANCODE_F1) preview_finish(0);
+        } else if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            if (e->gbutton.button == menu_confirm()) preview_finish(1);
+            else if (e->gbutton.button == menu_cancel()) preview_finish(0);
+        } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            if (e->button.button == SDL_BUTTON_LEFT || e->button.button == SDL_BUTTON_RIGHT)
+                preview_finish(e->button.button == SDL_BUTTON_LEFT);
+        }
+        return e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP ||
+               e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
+               e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+    }
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1) {
         if (!e->key.repeat) set_open(!ld(&g_open));
         return 1;
@@ -782,7 +1016,8 @@ int menu_sdl_event(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F11) return 0;   // fullscreen stays with the window
-        key(e->key.scancode);   // repeats too: a held arrow walks the list
+        if (!e->key.repeat || e->key.scancode < SDL_SCANCODE_1 || e->key.scancode > SDL_SCANCODE_0)
+            key(e->key.scancode);   // a held arrow walks the list
         return 1;
     case SDL_EVENT_KEY_UP: return e->key.scancode != SDL_SCANCODE_F11;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: button(e->gbutton.button); return 1;
@@ -813,7 +1048,7 @@ int menu_sdl_event(const SDL_Event *e) {
 #define FOOT_Y (ITEMS_Y + ITEM_COUNT * ITEM_H + 6)
 #define MAIN_H (FOOT_Y + 7 + 7)
 // settings screen
-#define SET_W 270
+#define SET_W 382
 #define TABS_Y 22
 #define TAB_H 12
 #define TAB_W 52
@@ -828,16 +1063,16 @@ int menu_sdl_event(const SDL_Event *e) {
 #define BACK_X (SET_W / 2 + 4)
 #define SET_H (BACK_Y + ITEM_H + 6)
 #define MARGIN 8
-#define VALUE_W 126                     // the value column: "<", the text centred, ">"
-#define KEY_X 94                        // the Controls tab's keyboard and gamepad columns
-#define KEY_W 84
+#define VALUE_W 214                     // the value column: "<", the text centred, ">"
+#define KEY_X 122                        // the Controls tab's keyboard and gamepad columns
+#define KEY_W 125
 #define PAD_X (KEY_X + KEY_W + 2)
 #define PAD_W (SET_W - MARGIN - PAD_X)
 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? SET_W : MAIN_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? SET_H : MAIN_H + (any_restart_due() ? 10 : 0); }
 
-static void text(const Canvas *cv, int y, const char *s, Rgb c) { ui_text_at(cv, (cv->pw - ui_text_w(s)) / 2, y, s, c); }
+static void text(const Canvas *cv, int y, const char *s, Rgb c) { s = menu_label(s); ui_text_at(cv, (cv->pw - ui_text_w(s)) / 2, y, s, c); }
 
 // Up to `lines` lines of s, broken at spaces to fit w units, from (x, y).
 static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const char *s, Rgb c) {
@@ -859,6 +1094,8 @@ static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const ch
 
 static int panel_scale(int screen, int sw, int sh) {
     int pw = panel_w(screen), ph = panel_h(screen), s = sh / REF_H;
+    int pct = cfg_int("PLUCKOMP_MENU_SCALE");
+    if (pct >= 50 && pct <= 200 && pct != 100) s = (sh * pct + REF_H * 50) / (REF_H * 100);
     if (s < 1) s = 1;
     while (s > 1 && (pw * s > sw || ph * s > sh)) s--;
     return pw * s <= sw && ph * s <= sh ? s : 0;
@@ -939,13 +1176,19 @@ static void mouse(const SDL_Event *e) {
         break;
     case HIT_ROW:
         st(&g_row, h.index);
+        // On scrollable pages the wheel must reach the hidden rows without editing values on the way.
+        if (wheel && tabs[ld(&g_tab)].n > rows_vis(ld(&g_tab))) {
+            int before = ld(&g_scroll);
+            if (e->wheel.y != 0) scroll_by(e->wheel.y > 0 ? -1 : 1);
+            st(&g_row, h.index + ld(&g_scroll) - before);
+            break;
+        }
         if (tabs[ld(&g_tab)].rows[h.index].bind) {   // a Map controls row: a click binds the cell, a right click clears it
             if (h.col >= 0) st(&g_col, h.col);
             if (click && h.col >= 0) {
                 if (right) bind_clear();
-                else st(&g_capture, 1);
+                else if (!cfg_from_env(input_bind_cfg(tabs[ld(&g_tab)].rows[h.index].bind - 1, h.col))) st(&g_capture, 1);
             }
-            if (wheel && e->wheel.y != 0) scroll_by(e->wheel.y > 0 ? -1 : 1);
             break;
         }
         // a click on "<" or ">" steps without wrapping round (on an action row it does not pick)
@@ -1150,6 +1393,8 @@ static const char *bind_desc(int a, char *buf, size_t cap) {
     if (ld(&g_capture)) {
         snprintf(buf, cap, dev == BIND_KEY ? "Press the key for %s. Escape cancels."
                                            : "Press the gamepad button or trigger for %s. Escape cancels.", label);
+    } else if (ld(&locked_binding) == 1 + a * 2 + dev) {
+        snprintf(buf, cap, "That input is locked to another action by an environment variable. Choose a different input.");
     } else if (cfg_from_env(input_bind_cfg(a, dev))) {
         snprintf(buf, cap, "%s is set in the environment, which wins over this menu.", input_bind_cfg(a, dev));
     } else {
@@ -1164,12 +1409,14 @@ static void paint_settings(const Canvas *cv) {
     int tab = ld(&g_tab), sel = ld(&g_row);
     const Tab *t = &tabs[tab];
     text(cv, TITLE_Y, tab == TAB_MAP ? "MAP CONTROLS" : "SETTINGS", C_TITLE);
+    if (ld(&save_failed)) ui_text_at(cv, MARGIN, TITLE_Y, menu_label("SAVE FAILED"), C_WARN);
+    else if (any_pending()) ui_text_at(cv, MARGIN, TITLE_Y, menu_label("UNSAVED"), C_PEND);
     debug_mark(cv, SET_W);
     for (int i = 0; i < TAB_COUNT && tab != TAB_MAP; i++) {
         int x = MARGIN + i * (TAB_W + 2);
         ui_fill(cv, x, TABS_Y, TAB_W, TAB_H, i == tab ? C_SEL : C_TAB);
         if (i == tab) ui_fill(cv, x, TABS_Y + TAB_H - 1, TAB_W, 1, C_BORDER);
-        ui_text_at(cv, x + (TAB_W - ui_text_w(tabs[i].name)) / 2, TABS_Y + 3, tabs[i].name, i == tab ? C_TEXT : C_DIM);
+        ui_text_at(cv, x + (TAB_W - ui_text_w(menu_label(tabs[i].name))) / 2, TABS_Y + 3, menu_label(tabs[i].name), i == tab ? C_TEXT : C_DIM);
     }
     if (tab == TAB_MAP) ui_text_at(cv, MARGIN, TABS_Y + 3, "CONTROLS >", C_DIM);
     else if (TAB_COUNT > 1) {   // the connected gamepad's shoulder buttons, Q / E without one
@@ -1179,8 +1426,8 @@ static void paint_settings(const Canvas *cv) {
     ui_fill(cv, MARGIN, TABS_Y + TAB_H + 2, SET_W - 2 * MARGIN, 1, C_DIM);
     int vx = SET_W - MARGIN - VALUE_W, sc = ld(&g_scroll), vis = rows_vis(tab);
     if (t->controls) {
-        ui_text_at(cv, KEY_X + (KEY_W - ui_text_w("KEYBOARD")) / 2, ROWS_Y + 3, "KEYBOARD", C_DIM);
-        ui_text_at(cv, PAD_X + (PAD_W - ui_text_w("GAMEPAD")) / 2, ROWS_Y + 3, "GAMEPAD", C_DIM);
+        ui_text_at(cv, KEY_X + (KEY_W - ui_text_w(menu_label("KEYBOARD"))) / 2, ROWS_Y + 3, menu_label("KEYBOARD"), C_DIM);
+        ui_text_at(cv, PAD_X + (PAD_W - ui_text_w(menu_label("GAMEPAD"))) / 2, ROWS_Y + 3, menu_label("GAMEPAD"), C_DIM);
     }
     if (t->n > vis) {   // the scroll bar, in the right margin
         int top = ROWS_Y + rows_top(tab) * ROW_H, h = vis * ROW_H - 2;
@@ -1196,10 +1443,10 @@ static void paint_settings(const Canvas *cv) {
             continue;
         }
         int unused = !r->act && row_unused(r) != NULL;
-        ui_text_at(cv, MARGIN + 4, y + 3, r->label, unused ? C_DIM : C_TEXT);
+        ui_text_at(cv, MARGIN + 4, y + 3, menu_label(r->label), unused ? C_DIM : C_TEXT);
         char buf[48];
         if (r->act) {
-            const char *v = r->act->text(buf, sizeof buf);
+            const char *v = menu_label(r->act->text(buf, sizeof buf));
             // Map controls' OPEN is a hint, not a value: dimmed
             ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, r->act == &map_act ? C_DIM : C_TITLE);
             if (i == sel && r->act->step) {
@@ -1209,10 +1456,10 @@ static void paint_settings(const Canvas *cv) {
             continue;
         }
         int idx = shown_index(tab, i), due = !ld(&g_pending[tab][i]) && restart_due(tab, i);
-        const char *v = row_text(r, idx, buf, sizeof buf);
+        const char *v = menu_label(row_text(r, idx, buf, sizeof buf));
         char vbuf[64];
-        if (due) snprintf(vbuf, sizeof vbuf, "%s (RESTART)", v), v = vbuf;
-        Rgb vc = unused ? C_DIM : ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) || due ? C_WARN : C_TITLE;
+        if (due) snprintf(vbuf, sizeof vbuf, "%.21s (%s)", v, menu_spanish() ? "REINICIAR" : "RESTART"), v = vbuf;
+        Rgb vc = ld(&g_pending[tab][i]) ? C_PEND : cfg_from_env(r->key) || due ? C_WARN : unused ? C_DIM : C_TITLE;
         ui_text_at(cv, vx + (VALUE_W - ui_text_w(v)) / 2, y + 3, v, vc);
         if (i == sel && !unused) {
             ui_text_at(cv, vx + 2, y + 3, "<", idx > 0 || idx < 0 ? C_TEXT : C_DIM);
@@ -1227,6 +1474,7 @@ static void paint_settings(const Canvas *cv) {
                   ld(&g_capture) || cfg_from_env(input_bind_cfg(a, bind_col(a))) ? C_WARN : C_DIM);
     } else if (sel < t->n) {
         const Row *r = &t->rows[sel];
+        const char *unused = r->act ? NULL : row_unused(r);
         if (!r->act && cfg_from_env(r->key)) {
             char note[160];
             snprintf(note, sizeof note, "%s is set in the environment, which wins over this menu.", r->key);
@@ -1235,11 +1483,17 @@ static void paint_settings(const Canvas *cv) {
             text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
                       "Restart required: this value is saved and the game uses it from its next start. Quit the "
                       "game and start it again.", C_WARN);
-        } else if (!r->act && row_unused(r)) {
-            text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, row_unused(r), C_WARN);
+        } else if (unused) {
+            text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, unused, C_WARN);
         } else {
-            text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES, r->desc, C_DIM);
+            text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
+                      r->act ? r->desc : menu_help(r->key, r->desc), C_DIM);
         }
+    } else if (sel == t->n && ld(&save_failed)) {
+        text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
+                  ld(&save_failed) == 2 ? "The window could not switch modes. Try another mode or resolution. Your changes are still pending." :
+                  "Could not save settings.ini. Check the profile folder and file permissions, then try Apply again. "
+                  "Your changes are still pending.", C_WARN);
     } else if (sel == t->n) {
         text_wrap(cv, MARGIN + 4, DESC_Y + 2, SET_W - 2 * MARGIN - 8, DESC_LINES,
                   "Saves the changed values (in blue) to settings.ini in the profile folder and puts them in effect. "
@@ -1252,8 +1506,9 @@ static void paint_settings(const Canvas *cv) {
     int pending = any_pending();
     if (sel == t->n) ui_fill(cv, APPLY_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
     if (sel > t->n) ui_fill(cv, BACK_X, BACK_Y, BACK_W, ITEM_H - 2, C_SEL);
-    ui_text_at(cv, APPLY_X + (BACK_W - ui_text_w("APPLY")) / 2, BACK_Y + 3, "APPLY", pending ? C_PEND : C_DIM);
-    ui_text_at(cv, BACK_X + (BACK_W - ui_text_w("BACK")) / 2, BACK_Y + 3, "BACK", C_TEXT);
+    ui_text_at(cv, APPLY_X + (BACK_W - ui_text_w(menu_label("APPLY"))) / 2, BACK_Y + 3, menu_label("APPLY"), pending ? C_PEND : C_DIM);
+    const char *back_text = menu_label(pending && tab != TAB_MAP ? "DISCARD" : "BACK");
+    ui_text_at(cv, BACK_X + (BACK_W - ui_text_w(back_text)) / 2, BACK_Y + 3, back_text, C_TEXT);
 }
 
 void menu_paint(uint8_t *dst, int w, int h, int bgra) {
@@ -1261,7 +1516,16 @@ void menu_paint(uint8_t *dst, int w, int h, int bgra) {
     Canvas cv = {dst, w, h, w / W, bgra, W};
     ui_fill(&cv, 0, 0, W, H, C_BORDER);
     ui_fill(&cv, 1, 1, W - 2, H - 2, C_BG);
-    if (paint_screen == SCREEN_SETTINGS) paint_settings(&cv);
+    uint64_t until = __atomic_load_n(&preview_until, __ATOMIC_ACQUIRE);
+    if (until && paint_screen == SCREEN_SETTINGS) {
+        uint64_t now = plat_now_ns();
+        char line[64];
+        snprintf(line, sizeof line, menu_spanish() ? "SE RESTAURA EN %u SEGUNDOS" : "REVERTING IN %u SECONDS", until > now ? (unsigned)((until - now + 999999999) / 1000000000) : 0);
+        text(&cv, 75, "KEEP DISPLAY SETTINGS?", C_TITLE);
+        text(&cv, 99, line, C_WARN);
+        text(&cv, 125, "ENTER / CONFIRM / LEFT CLICK TO SAVE", C_TEXT);
+        text(&cv, 142, "ESC / BACK / RIGHT CLICK TO REVERT", C_TEXT);
+    } else if (paint_screen == SCREEN_SETTINGS) paint_settings(&cv);
     else paint_main(&cv);
     __atomic_fetch_add(&g_paints, 1, __ATOMIC_RELEASE);   // the test hook's sign that the page is on screen
 }

@@ -33,6 +33,10 @@ void input_sdl_event(const union SDL_Event *e);
 // Window thread: reads PLUCKOMP_BACKGROUND_INPUT and has SDL deliver gamepad events in the background or not (at
 // input_sdl_init, and the F1 menu's Apply).
 void input_apply_background(void);
+void input_apply_sticks(void);
+void input_apply_camera(void);
+void input_select_controller(void);
+int input_selected_event(const union SDL_Event *e);
 // ---- rumble: the game's vibration (ov_hid.c) on the open gamepad's motors
 // Any thread: the controller's vibration now, as the amplitudes (0..1) of its low (160 Hz) and high (320 Hz) bands.
 // They drive the gamepad's low and high frequency motors, scaled by PLUCKOMP_RUMBLE.
@@ -69,8 +73,8 @@ void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_cha
 // The menu's hint for switching tabs: the open gamepad's shoulder buttons by its type ("L1/R1", "LB/RB",
 // "L / R"), the keys Q / E without one. At most as wide as "Q / E", which fits beside the Debug tab.
 const char *input_shoulder_text(void);
-// Window thread: saves the binding to settings.ini (the default removes the line). Call input_apply_bindings after.
-void input_bind_save(int a, int dev, int32_t packed);
+// Format a binding for cfg_save. An empty value restores its default.
+void input_bind_value(int a, int dev, int32_t packed, char *v, size_t cap);
 // Window thread: reads every binding from the settings and puts it in effect (input_sdl_init, the menu's Apply).
 void input_apply_bindings(void);
 static inline int bind_code(int32_t packed, int k) { return (int)((packed >> (10 * k)) & 1023) - 1; }

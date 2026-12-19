@@ -11,7 +11,6 @@
 // ---- shared with the system overrides
 enum { OE_MSG_FOCUS_STATE_CHANGED = 15, OE_MSG_OPERATION_MODE_CHANGED = 30, OE_MSG_PERFORMANCE_MODE_CHANGED = 31 };
 void oe_push_message(uint32_t message);                   // ov_system.c
-void oe_set_focus(int in_focus);                          // ov_system.c: GetCurrentFocusState; PLUCKOMP_ASSUME_FOCUS pins 1
 
 // ---- GPU address window for CPU-invisible pools
 #define RT_GPU_VA_BASE 0x8000000000ull                     // 2^39, never mapped on the host
@@ -31,6 +30,7 @@ float gfx_res_scene_scale(void);                           // the 3D render scal
 double gfx_game_aspect(void);                              // PLUCKOMP_GAME_ASPECT as width / height (16:9 and up)
 float gfx_game_shape(void);                                // width / height of the game's resolution (16:9 or wider)
 int gfx_window_focused(void);
+int gfx_upscaler_failed(void);
 uint64_t gfx_presents_shown(void);                         // gfx_present.c: presents queued since the start
 
 // ---- shader service client (gfx_shader.c): Maxwell programs through build/xlate/pluckomp_xlate --serve

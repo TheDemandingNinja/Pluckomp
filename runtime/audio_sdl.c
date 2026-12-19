@@ -1,4 +1,4 @@
-// The host's audio output (audio.h): one logical SDL3 playback device on the default output, shared by every stream
+// The host's audio output (audio.h): one logical SDL3 playback device on the selected output, shared by every stream
 // bound to it (SDL mixes them): one PCM16 stream per guest audio out (audout.c, which queues the game's PCM here and gives
 // buffers back as the device pulls them) and one float stream per audio renderer (audio_mixer.c, which the device pulls
 // its mix from); and the PLUCKOMP_AUDIO_DUMP WAV writer, fed from the shared device's postmix, so a windowed dump holds
@@ -13,12 +13,16 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "gfx.h"
 #include "host.h"
 #include "platform/platform.h"
 
 #define PULL_CHANNELS_MAX 8
 
 struct AudioDev {
+    AudioDev *next;
+    float guest_gain;
+    int movie;
     SDL_AudioStream *stream;
     unsigned frame_bytes;
     int bound;                          // audio_dev_pause: a paused stream is unbound, the others play on
@@ -36,6 +40,7 @@ static volatile int32_t g_sdl_audio;   // 1 initialised, -1 failed
 static volatile int32_t g_lock;
 static SDL_AudioDeviceID g_device;
 static int g_users;
+static AudioDev *streams;
 
 static int audio_wanted(void) {
     return !rt_config()->null_gfx && cfg_bool("PLUCKOMP_AUDIO");
@@ -43,6 +48,74 @@ static int audio_wanted(void) {
 
 static void lock(void) { while (plat_cas32(&g_lock, 1, 0) != 0) plat_yield(); }   // 0 -> 1
 static void unlock(void) { plat_xchg32(&g_lock, 0); }
+
+// Master gain belongs to the shared device. Guest streams retain their own gains, even while muted.
+static void device_volume(void) {
+    int volume = cfg_int("PLUCKOMP_VOLUME");
+    if (cfg_bool("PLUCKOMP_BACKGROUND_MUTE") && !gfx_window_focused()) volume = 0;
+    float gain = volume <= 0 ? 0 : volume >= 100 ? 1 : volume / 100.0f;
+    if (!SDL_SetAudioDeviceGain(g_device, gain)) rt_log("audio: cannot set volume: %s", SDL_GetError());
+}
+
+// Wwise sends its final stereo mix through audout. The separate UE renderer carries the movie soundtrack.
+// Keep the guest volume multiplier when the player changes either channel.
+static void stream_volume(AudioDev *d) {
+    int volume = cfg_int(d->movie ? "PLUCKOMP_MOVIE_VOLUME" : "PLUCKOMP_GAME_VOLUME");
+    float gain = volume <= 0 ? 0 : volume >= 100 ? 1 : volume / 100.0f;
+    SDL_SetAudioStreamGain(d->stream, gain * d->guest_gain);
+}
+
+// Publish all three percentages together. The Wwise render thread never reads the profile or locks SDL.
+static volatile int32_t source_levels = 0x646464;
+
+static int source_level(const char *key) {
+    int v = cfg_int(key);
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
+// v2.0.0 CAkBehavioralCtx::GetOutputBusPtr and CAkParameterNodeBase::GetMixingBus.
+// Follow the sound's actor parents (+0x90) to its output override (+0x98), then the bus parents.
+// Match the music and dialogue subtrees in Init.bnk. Other sources include UI and ambience.
+uint32_t rt_wwise_gain(uint64_t ctx, uint32_t bits) {
+    int levels = __atomic_load_n(&source_levels, __ATOMIC_RELAXED);
+    if (levels == 0x646464) return bits;
+    if (LD8(ctx + 0x180) & 0x40) return bits;   // no output bus
+    uint64_t node = LD64(ctx + 0x168);
+    if (!node) return bits;
+    int shift = 16;
+    for (int depth = 0; node && depth < 64; depth++) {
+        if ((node & 7) || !mem_guest_readable(node, 0xa0)) return bits;
+        uint32_t id = LD32(node + 0x10);
+        if (id == 3991942870u) { shift = 0; break; }
+        if (id == 3070427600u) { shift = 8; break; }
+        uint64_t bus = LD64(node + 0x98);
+        node = bus ? bus : LD64(node + 0x90);
+    }
+    int level = (levels >> shift) & 255;
+    if (rt_trace & RT_TRACE_AUDIO) {
+        static volatile int32_t seen[3];
+        if (!plat_xchg32(&seen[shift / 8], 1))
+            rt_log("audio: Wwise %s at %d%% frame %llu", shift == 0 ? "music" : shift == 8 ? "voice" : "effects",
+                   level, (unsigned long long)rt_presents());
+    }
+    if (level == 100) return bits;
+    if (!level) return 0;
+    float gain;
+    memcpy(&gain, &bits, sizeof gain);
+    gain *= level / 100.0f;
+    memcpy(&bits, &gain, sizeof bits);
+    return bits;
+}
+
+void audio_apply_volume(void) {
+    int levels = source_level("PLUCKOMP_MUSIC_VOLUME") | (source_level("PLUCKOMP_VOICE_VOLUME") << 8)
+               | (source_level("PLUCKOMP_EFFECTS_VOLUME") << 16);
+    plat_xchg32(&source_levels, levels);
+    lock();
+    if (g_device) device_volume();
+    for (AudioDev *d = streams; d; d = d->next) stream_volume(d);
+    unlock();
+}
 
 // The device thread asks the stream for more than it holds: count the bytes of silence it plays instead.
 static void SDLCALL on_get(void *ud, SDL_AudioStream *s, int additional, int total) {
@@ -86,9 +159,18 @@ static SDL_AudioDeviceID device_get(void) {
         __atomic_store_n(&g_sdl_audio, st, __ATOMIC_RELEASE);
     }
     if (st > 0 && !g_device) {
-        g_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);   // SDL follows the default
+        int index = atoi(cfg_start_value("PLUCKOMP_OUTPUT_DEVICE"));
+        if (index > 0) {
+            int n = 0;
+            SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n);
+            if (ids && index <= n) g_device = SDL_OpenAudioDevice(ids[index - 1], NULL);
+            SDL_free(ids);
+            if (!g_device) rt_log("audio: output %d unavailable, following the system default", index);
+        }
+        if (!g_device) g_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
         if (!g_device) rt_log("audio: no output, cannot open the default playback device: %s", SDL_GetError());
         else {
+            device_volume();
             SDL_AudioSpec dev;
             int period = 0;
             if (SDL_GetAudioDeviceFormat(g_device, &dev, &period))
@@ -128,6 +210,13 @@ static AudioDev *stream_new(SDL_AudioFormat format, unsigned channels, unsigned 
         device_put();
         return NULL;
     }
+    d->movie = format == SDL_AUDIO_F32;
+    d->guest_gain = 1;
+    lock();
+    stream_volume(d);
+    d->next = streams;
+    streams = d;
+    unlock();
     return d;
 }
 
@@ -195,7 +284,12 @@ void audio_dev_pause(AudioDev *d, int paused) {
         stream_bind(d);
 }
 
-void audio_dev_gain(AudioDev *d, float gain) { SDL_SetAudioStreamGain(d->stream, gain); }
+void audio_dev_gain(AudioDev *d, float gain) {
+    lock();
+    d->guest_gain = gain;
+    stream_volume(d);
+    unlock();
+}
 
 void audio_dev_underruns(AudioDev *d, uint64_t *count, uint64_t *bytes) {
     *count = (uint64_t)__atomic_load_n(&d->underruns, __ATOMIC_RELAXED);
@@ -204,6 +298,11 @@ void audio_dev_underruns(AudioDev *d, uint64_t *count, uint64_t *bytes) {
 
 void audio_dev_close(AudioDev *d) {
     if (!d) return;
+    lock();
+    AudioDev **link = &streams;
+    while (*link != d) link = &(*link)->next;
+    *link = d->next;
+    unlock();
     SDL_DestroyAudioStream(d->stream);   // unbinds it; returns once a running callback of it has finished
     free(d);
     device_put();

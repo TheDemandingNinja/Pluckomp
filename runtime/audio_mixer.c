@@ -7,7 +7,7 @@
 //
 // Pluckomp's changes: the output is a float pull stream on audio_sdl.c's shared device (audio_dev_open_pull), next to
 // audout's streams, always stereo at the renderer's rate (SDL converts it to the device's); TotK's per-category volumes,
-// player volume, output device choice and switching, 5.1 output and sink dump are left out. Without a device (--null-gfx,
+// 5.1 output and sink dump are left out. Host gain and output choice live in audio_sdl.c. Without a device (--null-gfx,
 // PLUCKOMP_AUDIO=0, no output) the renderer gets no mixer state (r->mixer NULL) and every call here does what
 // the silent mixer audio_null.c did: nothing is decoded, voices still consume their buffers in real time on the render
 // thread's timer (audren.c advance_voice with audio_voice_consumed), effect results are zeros. Headless runs stay as they

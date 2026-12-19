@@ -113,7 +113,7 @@ changes). `--null-gfx` runs open no device and stay silent; their pacing is the 
 ## Input
 
 The game sees one connected Pro Controller (handheld with `PLUCKOMP_OPERATION_MODE=handheld`). Its buttons and sticks
-are the first gamepad SDL finds (while the window has the focus, or always with `PLUCKOMP_BACKGROUND_INPUT=1`), the
+are the selected SDL gamepad (by default the first available, while the window has the focus, or in the background when both background settings are enabled), the
 keyboard while the window has the focus, and the input script, all at once.
 
 Gamepad buttons go by position, as on a Switch controller: the right face button is A, the bottom one B, the top one
@@ -155,22 +155,40 @@ game ends the game as closing the window does.
 
 Settings is a screen of tabs (Q / E, Page Up / Page Down or the gamepad's shoulder buttons switch them, and the hint
 beside the tabs names the connected gamepad's: L / R, L1/R1 or LB/RB; a click on a tab opens it). On a row,
-Left / Right (A / D, the d-pad, the left stick, the mouse wheel) change the value, Enter, Space, A or a click step it
+Left / Right (A / D, the d-pad, the left stick, the mouse wheel on short pages) change the value, Enter, Space, A or a click step it
 forward, a click on `<` or a right click steps back. A changed value shows in blue and does nothing yet: Apply (under
 the rows, beside Back) saves every changed value, on any tab, and puts it in effect; Back or closing the menu drops
 them. The choices go to `settings.ini` in the profile (`name = value` lines, the `PLUCKOMP_` prefix optional), which is
-read at start; an environment variable of the same name wins over it, and the menu shows such a value in yellow. The
+read at start; an environment variable of the same name wins and locks the corresponding row or binding. The
 "Applies" column says when an applied value takes effect. A "next start" value applied while the game runs shows
 `(RESTART)` beside it in yellow, its description says to quit and start the game again, and the main screen shows
-RESTART TO APPLY until the value is set back to the one the game started with. The Game tab:
+RESTART TO APPLY until the value is set back to the one the game started with.
+
+**Reset this tab** stages the platform defaults for that tab. Map controls has its own **Reset all bindings**.
+Apply saves all tabs together in one atomic write. If it fails, the changes stay pending for a retry. The menu
+keeps unrelated lines and comments. With pending changes, Back reads **Discard** on the main tabs. Escape and F1
+still discard pending edits when leaving Settings. F11 still toggles the window temporarily if the profile is read-only or the environment sets window mode.
+
+When a window mode or resolution changes, Apply starts a 15-second preview. Press Enter, gamepad confirm
+or the left mouse button to save the whole batch. Escape, gamepad back, a right click or timeout restores
+the previous display. Edits stay staged for adjustment or discard. F11 is an immediate shortcut outside this preview.
+
+In launcher Settings, cycle the startup mode and size, type an FPS cap or use minus and plus, then choose
+**Save display**. Clicking the FPS value clears that edit. **Safe display** writes windowed 1280x720, 30 FPS,
+VSync on, 16:9, Fit, bilinear upscaling, static 100% scene scale and neutral colors. Close the game first.
+These commands preserve unrelated profile keys. Environment variables still take priority.
+
+The Game tab:
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
 | Console mode | `PLUCKOMP_OPERATION_MODE` | `docked`, `handheld` | next start |
 | Language | `PLUCKOMP_LANG` | `auto` (default: the language of `PLUCKOMP_LOCALE`, a BCP 47 tag, else of the user locale), or a language the game has text for: `en-US`, `en-GB`, `ja`, `fr`, `fr-CA`, `de`, `es`, `es-419`, `it`, `nl`, `pt-BR`, `ko`, `zh-Hans`, `zh-Hant`. Pikmin 4's NACP lists every Switch language but Portuguese and Russian, and told `ru` the game draws no text (issue 19): Portuguese becomes `pt-BR` and Russian, or any other language, `en-US`. The log's `oe:` line names the language chosen | next start |
-| Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1`, `0` | next focus change |
+| Run in background | `PLUCKOMP_ASSUME_FOCUS` | `1` continues running (default), `0` pauses guest threads including loading until focus returns | next focus change |
 | Gamepad in background | `PLUCKOMP_BACKGROUND_INPUT` | `0` (default), `1`: the gamepad keeps controlling the game while another window has the focus (with Run in background on); the keyboard stays the game window's | on Apply |
 | FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
+| Menu language | PLUCKOMP_MENU_LANG | en (default), es. The F1 labels and preference help are independent of the game text. The font uses ASCII. Some prompts remain English | on Apply |
+| Menu size | PLUCKOMP_MENU_SCALE | 50, 75, 100 (default), 125, 150 or 200 percent. Whole pixel sizes are limited by the available window, so adjacent choices can look the same | on Apply |
 
 The Display tab:
 
@@ -178,22 +196,68 @@ The Display tab:
 | --- | --- | --- | --- |
 | Window mode | `PLUCKOMP_WINDOW_MODE` | `windowed` (default; a window of fixed size), `borderless` (a window over the whole monitor), `fullscreen` (exclusive, in the display mode closest to the resolution at the desktop's refresh rate); unset, `PLUCKOMP_FULLSCREEN=1` means borderless | on Apply |
 | Game aspect | `PLUCKOMP_GAME_ASPECT` | `16:9` (default, the console's), `21:9` (2560x1080 docked, 1704x720 handheld), `32:9`, `window` (the window's shape, held to 16:9 to 32:9). The game renders at that shape with the console's height: its HUD goes to the screen's edges and the 3D view shows more to the sides with the same vertical view (see below) | next start |
-| Aspect ratio | `PLUCKOMP_ASPECT` | `fit` (default: the picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
-| Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1366x768`, `1600x900`, `1920x1080` (default), `2560x1440`, `3200x1800`, `3840x2160`, and for ultrawide monitors `2560x1080`, `3440x1440`, `5120x1440`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. The game renders its frame, menus and HUD at it: the game resolution scale is the window's height over the console's (1080 docked, 720 handheld), held to 0.5 to 4 | on Apply |
-| Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D resolution goes down, to half of the game's own at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
-| Upscaler | `PLUCKOMP_UPSCALER` | `fsr` (default: AMD FidelityFX Super Resolution 1, edge-adaptive upscaling and sharpening), `fsr3` (experimental: AMD FidelityFX Super Resolution 3.1, temporal upscaling and anti-aliasing; see below), `dlss` (experimental: NVIDIA DLSS on the same inputs; an RTX GPU and `nvngx_dlss.dll` beside the executable, else FSR 1 stands in; see below), `game` (the game's own bilinear upscale). The game renders its 3D at 5/6 of the window on each side (1600x900 of 1920x1080), so it is upscaled in every 3D scene; the game's own dynamic resolution and the one above vary that a little or lower it. The menu greys FSR sharpness out with the bilinear upscaler and DLSS | on Apply (next frame) |
-| FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100. FSR 1's RCAS pass, or FSR 3.1's own | on Apply (next frame) |
-| Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default, the game's own), 40, 45, 60, 90, 120, 144, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most. A limit the refresh rate is not a multiple of judders: each frame stays up for a whole number of refreshes, so 30 on a 40 Hz display shows frames for 1, 1 and 2 refreshes, 40 on 60 Hz for 1 and 2, 30 on 75 Hz for 2 and 3 | on Apply |
+| Picture fit | `PLUCKOMP_ASPECT` | `fit` (default: the picture keeps its shape, black bars in a window of another shape), `stretch` (fills the window) | on Apply |
+| Window size | `PLUCKOMP_WINDOW_SIZE` | `1280x720`, `1280x800`, `1366x768`, `1600x900`, `1920x1080` (default), `1920x1200`, `2560x1440`, `2560x1600`, `3200x1800`, `3840x2160`, and for ultrawide monitors `2560x1080`, `3440x1440`, `5120x1440`; by hand any `<w>x<h>` from 640x360 to 7680x4320. The window's drawable area, or the fullscreen display mode; borderless uses the monitor's own. The game renders its frame, menus and HUD at it: the game resolution scale is the window's height over the console's (1080 docked, 720 handheld), held to 0.5 to 4 | on Apply |
+| Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default) through 240 in single FPS steps. Type a number or use Left/Right. Confirm cycles presets, `display` (the monitor's rate), `unlimited` (no pacing); a number is held to 240 at most. A limit the refresh rate is not a multiple of judders: each frame stays up for a whole number of refreshes, so 30 on a 40 Hz display shows frames for 1, 1 and 2 refreshes, 40 on 60 Hz for 1 and 2, 30 on 75 Hz for 2 and 3 | on Apply |
 | VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen. On Linux, Fast on a driver without mailbox (NVIDIA under X11) uses FIFO_LATEST_READY when the driver has `VK_EXT_present_mode_fifo_latest_ready`, which also shows each frame whole at a refresh and drops the ones the display cannot show; the row reads Fast (latest ready). Gamescope (the Steam Deck's Game Mode) offers mailbox, `fifo_latest_ready` and `fifo` but not `immediate`, so Off gets On there; it composites every frame, so nothing tears under it | on Apply (a new swapchain) |
 
-The Controls tab has Button style (above), Rumble (`PLUCKOMP_RUMBLE`, see Input; on Apply) and Map controls, whose Enter or click opens a page of its own (Back returns
+The Graphics tab:
+
+| Row | Setting | Values | Applies |
+| --- | --- | --- | --- |
+| Dynamic resolution | `PLUCKOMP_DYNAMIC_RES` | `0` (default), `1`: the 3D resolution goes down, to half of the game's own at most, while the GPU is busy for more than 92% of the frame limit's frame time, and back up below 70%, in 5% steps at most once a second | on Apply |
+| Upscaler | `PLUCKOMP_UPSCALER` | `fsr` (default: AMD FidelityFX Super Resolution 1, edge-adaptive upscaling and sharpening), `fsr3` (experimental: AMD FidelityFX Super Resolution 3.1, temporal upscaling and anti-aliasing; see below), `dlss` (experimental: NVIDIA DLSS on the same inputs; an RTX GPU and `nvngx_dlss.dll` beside the executable, else FSR 1 stands in; see below), `game` (the game's own bilinear upscale). The game renders its 3D at 5/6 of the window on each side (1600x900 of 1920x1080), so it is upscaled in every 3D scene; the game's own dynamic resolution and the one above vary that a little or lower it. The menu greys FSR sharpness out with the bilinear upscaler and DLSS. If the temporal upscaler fails, the row reports FSR 1 and sharpening becomes available | on Apply (next frame) |
+| FSR sharpness | `PLUCKOMP_FSR_SHARPNESS` | `0` (no sharpening pass), `20`, `40`, `60`, `80` (default), `100`; by hand 0 to 100. FSR 1's RCAS pass, or FSR 3.1's own | on Apply (next frame) |
+| Anisotropic filtering | PLUCKOMP_ANISO | game (default), 2, 4, 8, 16. Raises filtering on eligible tiled textures up to the GPU limit | next start |
+| 3D render scale | PLUCKOMP_SCENE_SCALE | 50 to 120% of the normal scene dimensions. 100% by default. Dynamic resolution uses it as its ceiling. The HUD stays at output resolution | on Apply |
+| Brightness | PLUCKOMP_BRIGHTNESS | 50 to 150%, default 100% | on Apply |
+| Saturation | PLUCKOMP_SATURATION | 0 (grayscale) to 150%, default 100% | on Apply |
+
+Color adjustments use the 8-bit RGBA or BGRA swapchain after the game image and before the overlays.
+Neutral settings skip this pass. The raw game texture captured by --shot excludes these adjustments.
+Use the menu test hook for captures of the final display.
+
+The Audio tab controls the shared SDL playback device. Disabling the device with PLUCKOMP_AUDIO=0 disables
+these controls. All three volume levels start at 100% and step by 5% down to zero.
+
+| Row | Setting | Scope | Applies |
+| --- | --- | --- | --- |
+| Master volume | PLUCKOMP_VOLUME | All streams on the game's logical device | on Apply |
+| Mute in background | PLUCKOMP_BACKGROUND_MUTE | 0 (default) or 1. Restores master gain on focus return | on Apply |
+| Game mix | PLUCKOMP_GAME_VOLUME | Combined Wwise output including music, effects and voices | on Apply |
+| Music | PLUCKOMP_MUSIC_VOLUME | Wwise music, 0-100% (default 100) | on Apply |
+| Voices | PLUCKOMP_VOICE_VOLUME | Wwise dialogue, 0-100% (default 100). Creature calls and action sounds follow Effects | on Apply |
+| Effects | PLUCKOMP_EFFECTS_VOLUME | Other Wwise sources including UI and ambience, 0-100% (default 100) | on Apply |
+| Movie mix | PLUCKOMP_MOVIE_VOLUME | UE audio renderer, including movie soundtracks. Sounds mixed by Wwise over a movie still use Game mix | on Apply |
+| Output device | PLUCKOMP_OUTPUT_DEVICE | 0 follows the system default. 1 to 8 select a playback slot. Missing slots fall back to the default. Device order can change | next start |
+
+In Controls, left and right stick dead zones (PLUCKOMP_LEFT_DEADZONE and PLUCKOMP_RIGHT_DEADZONE) start at 10%.
+Choose 0 to 40% in 5% steps. Each stick uses a circular dead zone and rescales the remaining range to full travel.
+Invert right stick X and Y (PLUCKOMP_INVERT_RIGHT_X and PLUCKOMP_INVERT_RIGHT_Y) start off. They reverse the
+respective gamepad and keyboard axes, including in the game's own menus. The F1 menu and input scripts are unaffected.
+
+Controller selection (PLUCKOMP_CONTROLLER) uses the SDL connection order. Auto (0) keeps the active pad.
+A numbered slot (1 to 8) takes over when available. Only the selected pad operates the F1 panel and keyboard.
+Changing the slot takes effect on Apply. The list can reorder after a disconnect.
+
+Mouse camera (PLUCKOMP_MOUSE_CAMERA=1) uses relative movement while holding the right mouse button.
+Release it to restore the pointer. Focus loss and opening a host overlay also release capture.
+It starts off and emulates the right stick, including its turn-rate limit and its effects in game menus.
+It does not provide native pointer input. Gyro aiming is not offered, since it could only steer the same
+emulated stick.
+
+PLUCKOMP_STICK_SENSITIVITY and PLUCKOMP_MOUSE_SENSITIVITY independently scale the physical right stick and the
+mouse. Both start at 100%. The panel offers 25% to 400%. Scripted stick input
+takes precedence. The physical stick setting leaves keyboard directions at full travel.
+
+The mouse wheel scrolls the Controls and Map controls pages. The Controls tab has Button style (above), Rumble (`PLUCKOMP_RUMBLE`, see Input; on Apply) and Map controls, whose Enter or click opens a page of its own (Back returns
 to the Controls tab, keeping its changes until Apply or leaving Settings). That page has a row per Switch button and
 stick direction with its keys and its gamepad inputs. Up / Down move
 (the list scrolls), Left / Right pick the keyboard or the gamepad column. Enter, the confirm button or a click on a cell waits for a
 key (keyboard column) or a gamepad button or trigger (gamepad column): the one pressed becomes that row's only input
 in the column, and leaves any other row that had it. Escape, an input of the other kind or a click cancels; F1, F11,
 Escape and Guide cannot be bound. Delete, the gamepad's top face button or a right click clears a cell. Reset all
-controls sets every row back to the defaults above. Like the tabs, changes show in blue until Apply. The face
+bindings sets every row back to the defaults above. Like the tabs, changes show in blue until Apply. The face
 buttons show the connected gamepad's own labels where SDL knows them (an Xbox pad's bottom button shows as A). The
 sticks themselves stay the gamepad's sticks; the menu's own controls do not change.
 
@@ -206,9 +270,8 @@ the gamepad `south`, `east`, `west`, `north`, `back`, `start`, `leftstick`, `rig
 `rightpaddle1`, `leftpaddle2`, `rightpaddle2`, `touchpad`. A value that does not parse is logged and the default
 stays. They take effect on Apply.
 
-The 3D is rendered at the game's own share of the window: 1600x900 of 1920x1080, so 3200x1800 in a 3840x2160 window.
-`PLUCKOMP_RENDER_SCALE` (a percentage of that, 25 to 400) changes it for tests, only when set in the environment; the
-menu has no row for it and a value an older menu saved in `settings.ini` is ignored.
+By default the 3D is rendered at the game's own share of the window: 1600x900 of 1920x1080, so 3200x1800 in a 3840x2160 window.
+`PLUCKOMP_RENDER_SCALE` (a percentage of that, 25 to 400) overrides PLUCKOMP_SCENE_SCALE for tests, only when set in the environment. A legacy RENDER_SCALE line in settings.ini stays ignored.
 
 A wider game aspect (issue 12) needs two patches of the game (`recomp/patches.py`). Unreal sets the game's resolution
 through the cvar `r.SetRes`, `1920x1080w` docked; its sink takes the width from `runtime/gfx_res.c` rt_game_width,
@@ -293,6 +356,9 @@ presents and expect the default 30. Cutscenes keep their speed: the game's seque
 `FApp::FixedDeltaTime`, which follows the frame's real delta above 30. The Pikmin keep up with the captain: where
 their movement takes 1/30 s for a frame (its stuck checks, the move target), the lifted code takes the frame's delta
 (`recomp/patches.py`, issue 9).
+
+After building, run `python tests/settings_test.py build/<title>-v<version>` to test settings with a temporary
+profile, virtual controllers and SDL dummy audio and video. This uses the compiled objects and requires no game window.
 
 `PLUCKOMP_MENU_TEST=N` opens the menu at present N and saves each page as `menu-test-<page>.png` (in
 `PLUCKOMP_MENU_TEST_DIR`, default the working directory), and closes it 30 presents after the last. A page is shot

@@ -65,6 +65,10 @@ def view_load(v, fn):
 # {module: {offset: (expected word, C)}}
 PATCHES = {
     'main': {
+        # v2.0.0 CAkVPLSrcCbxNode::ComputeVolumeRays, str s0, [x19, #0x10]. Scale the freshly
+        # calculated linear source gain before UpdateConnections distributes it to dry and auxiliary paths.
+        0xd6dd4: (0xbd001260, '{ uint32_t rt_wwise_gain(uint64_t ctx, uint32_t gain); '
+                              'ST32(c->x[19] + 0x10, rt_wwise_gain(c->x[20], (uint32_t)VGET(0))); }'),
         # main+0x1a60f50: ldr s0, [x8, #0x1bc], the threshold's and the stuck time's step
         0x1a612e8: (0xbd41bd00, f'VSET(0, (uint32_t){step()});'),
         # main+0x1a60f50: ldr s0, [x8, #0xc5c], -1/60 off the stuck time while the Pikmin gets on

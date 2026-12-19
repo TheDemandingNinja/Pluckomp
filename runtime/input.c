@@ -7,7 +7,7 @@
 //
 // By default the gamepad's face buttons go by position, as on a Switch controller: A is the east button, B south, X
 // north, Y west, whatever the pad prints on them (an Xbox pad's B is the Switch's A). ZL and ZR are the triggers,
-// pressed past TRIGGER_DOWN. Sticks get a radial dead zone (STICK_DEAD) and are rescaled beyond it to nn::hid's range;
+// pressed past TRIGGER_DOWN. Sticks get a radial dead zone and are rescaled beyond it to nn::hid's range;
 // +y is up.
 //
 // Which keys and gamepad inputs press which Switch button or push which stick is the bindings' (acts, below): the
@@ -40,10 +40,21 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "gfx.h"
 #include "input.h"
 #include "platform/platform.h"
 
-#define STICK_DEAD 0.10f        // of full deflection
+static int32_t dead_pct[2] = {10, 10}, invert_right;
+
+void input_apply_sticks(void) {
+    for (int i = 0; i < 2; i++) {
+        int pct = cfg_int(i ? "PLUCKOMP_RIGHT_DEADZONE" : "PLUCKOMP_LEFT_DEADZONE");
+        __atomic_store_n(&dead_pct[i], pct < 0 ? 0 : pct > 40 ? 40 : pct, __ATOMIC_RELAXED);
+    }
+    int axes = cfg_bool("PLUCKOMP_INVERT_RIGHT_X") | (cfg_bool("PLUCKOMP_INVERT_RIGHT_Y") << 1);
+    __atomic_store_n(&invert_right, axes, __ATOMIC_RELAXED);
+}
+
 #define TRIGGER_DOWN 9830       // of SDL's 0..32767 trigger range, 30%
 #define STICK_DIR_AT 16384      // a stick direction bit is set past half deflection on that axis
 #define KEY_DIAG 23170          // NPAD_STICK_MAX / sqrt(2): two keys of a stick keep it on the circle
@@ -274,11 +285,9 @@ void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_cha
     if (max_chars >= 0 && (size_t)max_chars < cap && (int)strlen(buf) > max_chars) buf[max_chars] = 0;
 }
 
-void input_bind_save(int a, int dev, int32_t packed) {
-    char v[128];
+void input_bind_value(int a, int dev, int32_t packed, char *v, size_t cap) {
     if (packed == input_bind_default(a, dev)) v[0] = 0;   // the line goes: the default applies again
-    else bind_ini(dev, packed, v, sizeof v);
-    cfg_set(input_bind_cfg(a, dev), v);
+    else bind_ini(dev, packed, v, cap);
 }
 
 // ---- the gamepad (written on the window thread)
@@ -315,6 +324,65 @@ static void pad_resync(void) {
         __atomic_store_n(&pad_axis[i], SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i), __ATOMIC_RELAXED);
 }
 
+// The mouse camera is opt-in. Gather mouse deltas until the next present so both polls of a frame see
+// the same deflection.
+static SDL_Window *mouse_window;
+static PlatMutex motion_lock = PLAT_MUTEX_INIT;
+static struct {
+    float dx, dy, mx, my;
+    uint64_t frame_ns;
+} motion;
+static int mouse_enabled;
+static int32_t motion_enabled;
+static int32_t stick_pct = 100, mouse_pct = 100;
+
+static int sensitivity(const char *name) {
+    int v = cfg_int(name);
+    return v < 10 ? 10 : v > 400 ? 400 : v;
+}
+
+static void camera_release(void) {
+    if (mouse_window) SDL_SetWindowRelativeMouseMode(mouse_window, false);
+    mouse_window = NULL;
+    plat_mutex_lock(&motion_lock);
+    memset(&motion, 0, sizeof motion);
+    plat_mutex_unlock(&motion_lock);
+}
+
+static void camera_frame(uint64_t now) {
+    plat_mutex_lock(&motion_lock);
+    float dt = motion.frame_ns ? (float)(now - motion.frame_ns) / 1e9f : 1.f / 30;
+    float speed = 1.f / (900.f * fmaxf(1.f / 240, fminf(dt, 0.1f)));
+    motion.mx = motion.dx * speed;
+    motion.my = motion.dy * speed;
+    motion.dx = motion.dy = 0;
+    motion.frame_ns = now;
+    plat_mutex_unlock(&motion_lock);
+}
+
+static void camera_stick(int32_t *x, int32_t *y, uint64_t now) {
+    float sx = *x / 32767.f, sy = *y / 32767.f;
+    plat_mutex_lock(&motion_lock);
+    if (motion.frame_ns && now - motion.frame_ns < 100000000ull) {
+        sx += motion.mx * mouse_pct / 100;
+        sy += motion.my * mouse_pct / 100;
+    }
+    plat_mutex_unlock(&motion_lock);
+    float k = 32767.f / fmaxf(1, sqrtf(sx * sx + sy * sy));
+    *x = (int32_t)lrintf(sx * k);
+    *y = (int32_t)lrintf(sy * k);
+}
+
+void input_apply_camera(void) {
+    camera_release();
+    mouse_enabled = cfg_bool("PLUCKOMP_MOUSE_CAMERA");
+    __atomic_store_n(&motion_enabled, mouse_enabled, __ATOMIC_RELAXED);
+    __atomic_store_n(&stick_pct, sensitivity("PLUCKOMP_STICK_SENSITIVITY"), __ATOMIC_RELAXED);
+    plat_mutex_lock(&motion_lock);
+    mouse_pct = sensitivity("PLUCKOMP_MOUSE_SENSITIVITY");
+    plat_mutex_unlock(&motion_lock);
+}
+
 static void pad_open(SDL_JoystickID id) {
     if (pad) return;
     SDL_Gamepad *g = SDL_OpenGamepad(id);
@@ -332,7 +400,7 @@ static void pad_open(SDL_JoystickID id) {
                          __ATOMIC_RELAXED);
     __atomic_store_n(&pad_type, (int32_t)SDL_GetGamepadType(pad), __ATOMIC_RELAXED);
     rt_log("input: gamepad \"%s\" is the Pro Controller", SDL_GetGamepadName(pad));
-    pad_resync();
+    if (gfx_window_focused() || (cfg_bool("PLUCKOMP_BACKGROUND_INPUT") && cfg_bool("PLUCKOMP_ASSUME_FOCUS"))) pad_resync();
 }
 
 static void pad_close(SDL_JoystickID id) {
@@ -347,10 +415,28 @@ static void pad_close(SDL_JoystickID id) {
     for (int i = 0; i < 4; i++) __atomic_store_n(&face_label[i], 0, __ATOMIC_RELAXED);
     __atomic_store_n(&pad_type, SDL_GAMEPAD_TYPE_UNKNOWN, __ATOMIC_RELAXED);
     pad_clear();
-    int n = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);   // the next one connected takes its place
+    camera_release();
+}
+
+// Index 0 follows the first usable controller. Fall back while a preferred slot is missing, and
+// re-evaluate on hotplug. A controller that disappears cannot leave a held axis behind.
+void input_select_controller(void) {
+    int n = 0, index = cfg_int("PLUCKOMP_CONTROLLER");
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    SDL_JoystickID preferred = ids && index > 0 && index <= n ? ids[index - 1] : 0;
+    if (pad && preferred && preferred != pad_id) pad_close(pad_id);
+    if (preferred && !pad) pad_open(preferred);
     for (int i = 0; ids && i < n && !pad; i++) pad_open(ids[i]);
     SDL_free(ids);
+}
+
+int input_selected_event(const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: return e->gaxis.which == pad_id;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: return e->gbutton.which == pad_id;
+    default: return 1;
+    }
 }
 
 // The NpadButton bits of the gamepad inputs in held (a bit per code)
@@ -495,7 +581,7 @@ void input_apply_bindings(void) {
 // gives.
 static volatile int32_t background;
 void input_apply_background(void) {
-    int on = cfg_bool("PLUCKOMP_BACKGROUND_INPUT");
+    int on = cfg_bool("PLUCKOMP_BACKGROUND_INPUT") && cfg_bool("PLUCKOMP_ASSUME_FOCUS");
     plat_xchg32(&background, on);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, on ? "1" : "0");
     rt_log("input: gamepad %s while the window is in the background", on ? "read" : "ignored");
@@ -504,6 +590,8 @@ void input_apply_background(void) {
 void input_sdl_init(void) {
     input_apply_bindings();
     input_apply_rumble();
+    input_apply_sticks();
+    input_apply_camera();
     input_apply_background();   // before the gamepad subsystem, for joystick back ends that read it once at init
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         rt_log("input: SDL gamepad init failed (%s); keyboard only", SDL_GetError());
@@ -517,8 +605,25 @@ void input_sdl_init(void) {
 
 void input_sdl_event(const SDL_Event *e) {
     switch (e->type) {
-    case SDL_EVENT_GAMEPAD_ADDED: pad_open(e->gdevice.which); break;
-    case SDL_EVENT_GAMEPAD_REMOVED: pad_close(e->gdevice.which); break;
+    case SDL_EVENT_GAMEPAD_ADDED: input_select_controller(); break;
+    case SDL_EVENT_GAMEPAD_REMOVED: pad_close(e->gdevice.which); input_select_controller(); break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (mouse_enabled && e->button.button == SDL_BUTTON_RIGHT) {
+            SDL_Window *win = SDL_GetWindowFromID(e->button.windowID);
+            if (win && SDL_GetKeyboardFocus() == win && SDL_SetWindowRelativeMouseMode(win, true)) mouse_window = win;
+        }
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (e->button.button == SDL_BUTTON_RIGHT) camera_release();
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        if (mouse_window) {
+            plat_mutex_lock(&motion_lock);
+            motion.dx += e->motion.xrel;
+            motion.dy -= e->motion.yrel;
+            plat_mutex_unlock(&motion_lock);
+        }
+        break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
         if (pad && e->gbutton.which == pad_id && e->gbutton.button < SDL_GAMEPAD_BUTTON_COUNT) {
@@ -554,6 +659,11 @@ void input_sdl_event(const SDL_Event *e) {
 }
 
 void input_release(int resync) {
+    camera_release();
+    plat_mutex_lock(&latch_lock);
+    latch = latch_left = 0;
+    __atomic_store_n(&pressed, 0, __ATOMIC_RELAXED);
+    plat_mutex_unlock(&latch_lock);
     memset(key_down, 0, sizeof key_down);
     keys_publish();
     if (resync) pad_resync();
@@ -641,6 +751,7 @@ void input_script_load(const char *path) {
 }
 
 void input_frame(uint64_t n) {
+    if (__atomic_load_n(&motion_enabled, __ATOMIC_RELAXED)) camera_frame(plat_now_ns());
     __atomic_store_n(&frame, n, __ATOMIC_RELAXED);
     for (int i = 0; i < script_n; i++)
         if (script[i].first == n) rt_log("input: script present %llu: %s", (unsigned long long)n, script[i].text);
@@ -659,11 +770,12 @@ static void pad_stick(int ax, int ay, int32_t *x, int32_t *y) {
     float fx = __atomic_load_n(&pad_axis[ax], __ATOMIC_RELAXED) / 32767.0f;
     float fy = -__atomic_load_n(&pad_axis[ay], __ATOMIC_RELAXED) / 32767.0f;
     float m = sqrtf(fx * fx + fy * fy);
-    if (m <= STICK_DEAD) {
+    float dead = __atomic_load_n(&dead_pct[ax == SDL_GAMEPAD_AXIS_RIGHTX], __ATOMIC_RELAXED) / 100.0f;
+    if (m <= dead) {
         *x = *y = 0;
         return;
     }
-    float k = (fminf(m, 1.0f) - STICK_DEAD) / (1.0f - STICK_DEAD) / m;
+    float k = (fminf(m, 1.0f) - dead) / (1.0f - dead) / m;
     *x = (int32_t)lrintf(fx * k * NPAD_STICK_MAX);
     *y = (int32_t)lrintf(fy * k * NPAD_STICK_MAX);
 }
@@ -684,11 +796,21 @@ void input_poll(InputState *out) {
     int32_t s[2][2];
     pad_stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, &s[0][0], &s[0][1]);
     pad_stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, &s[1][0], &s[1][1]);
+    int pct = __atomic_load_n(&stick_pct, __ATOMIC_RELAXED);
+    if (pct != 100) {
+        s[1][0] = s[1][0] * pct / 100;
+        s[1][1] = s[1][1] * pct / 100;
+    }
     for (int i = 0; i < 2; i++)
         if (!s[i][0] && !s[i][1]) {   // the keyboard's when the gamepad's stick rests
             s[i][0] = __atomic_load_n(&key_stick[i * 2], __ATOMIC_RELAXED);
             s[i][1] = __atomic_load_n(&key_stick[i * 2 + 1], __ATOMIC_RELAXED);
         }
+    if (pct != 100 || __atomic_load_n(&motion_enabled, __ATOMIC_RELAXED))
+        camera_stick(&s[1][0], &s[1][1], plat_now_ns());
+    int axes = __atomic_load_n(&invert_right, __ATOMIC_RELAXED);
+    if (axes & 1) s[1][0] = -s[1][0];
+    if (axes & 2) s[1][1] = -s[1][1];
     uint64_t n = __atomic_load_n(&frame, __ATOMIC_RELAXED);
     for (int i = 0; i < script_n; i++) {
         const ScriptLine *l = &script[i];

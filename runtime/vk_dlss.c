@@ -206,7 +206,7 @@ static int vtable_ok(void) {
 
 static int fail(const char *what, NgxResult r) {
     rt_log("dlss: %s (%08x): DLSS off for this run", what, (unsigned)r);
-    N.failed = 1;
+    __atomic_store_n(&N.failed, 1, __ATOMIC_RELAXED);
     return 0;
 }
 
@@ -335,7 +335,7 @@ static NgxResourceVK res_image(VkImageView v, VkImage img, VkFormat fmt, uint32_
 }
 
 int dlss_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
-    if (N.failed) return 0;
+    if (__atomic_load_n(&N.failed, __ATOMIC_RELAXED)) return 0;
     if (!N.up && !bring_up()) return 0;
     if (!f->color_view || !f->depth_view || !f->mv_view || !f->out_view) return fail("an input without a view", 0);
     if (f->cw > f->ow || f->ch > f->oh) return fail("the picture is larger than the output", 0);
@@ -386,7 +386,7 @@ int dlss_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     return 1;
 }
 
-int dlss_failed(void) { return N.failed; }
+int dlss_failed(void) { return __atomic_load_n(&N.failed, __ATOMIC_RELAXED); }
 
 void dlss_release(void) {
     if (!N.up) return;

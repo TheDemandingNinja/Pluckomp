@@ -2574,7 +2574,7 @@ static void sampler_features(VkCtx *c) {
     sf.mirror_clamp_edge = f12.samplerMirrorClampToEdge;
     sf.minmax = f12.samplerFilterMinmax;
     sf.border_no_format = c->has_custom_border_color && cbf.customBorderColors && cbf.customBorderColorWithoutFormat;
-    const char *an = cfg_value("PLUCKOMP_ANISO");
+    const char *an = cfg_start_value("PLUCKOMP_ANISO");
     sf.aniso = strcmp(an, "game") ? (float)atoi(an) : 0;
     rt_log("vk: anisotropic filtering: %s", sf.aniso > 1 ? an : "the game's");
     sf.init = 1;

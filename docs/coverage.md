@@ -66,7 +66,7 @@ than this list (the rest of TotK Recomp's set); an SVC it does not know stops wi
 | Service | Reached through | Served by | Commands seen (600 frames) |
 |---|---|---|---|
 | `audren:u` | `nn::audio` (Wwise `CAkLEngine::InitPlatformContext`, `CAkSink`) | `audren.c` and its mixer `audio_mixer.c` (TotK Recomp): UE4's audio mixer (32 kHz, 64 voices, one device sink) plays the movie sound on it, mixed to a second SDL3 stream on the output device; headless, voices are consumed silently in real time | manager 0, 1, 4; `IAudioRenderer` 4 (RequestUpdate, 540), 5, 7; `IAudioDevice` 5, 10, 12 |
-| `audout:u` | `nn::audio::OpenDefaultAudioOut` (Wwise `CAkSink::Init`) | `audout.c`: Wwise's final mix (PCM16, 48 kHz stereo, 1024 frames a buffer) to the host's default output through SDL3 (`audio_sdl.c`), buffers given back as the device takes them; headless, given back in real time without output | manager 1; `IAudioOut` 0, 1, 2, 7 (append, 938), 8 (released, 4993) |
+| `audout:u` | `nn::audio::OpenDefaultAudioOut` (Wwise `CAkSink::Init`) | `audout.c`: Wwise's final mix (PCM16, 48 kHz stereo, 1024 frames a buffer) to the selected output through SDL3 (`audio_sdl.c`), buffers given back as the device takes them; headless, given back in real time without output | manager 1; `IAudioOut` 0, 1, 2, 7 (append, 938), 8 (released, 4993) |
 | `hwopus` | `nn::codec::HardwareOpusDecoder` (Wwise `CAkOpusDecodingMgr::Init`) | `hwopus.c`: libopus, one decoder per session; the SDK client converts the session to a CMIF domain (`ipc.c`) | manager 1 (GetWorkBufferSize, 10); no decoder opened yet. Past the title: manager 0, `IHardwareOpusDecoder` 8 (DecodeInterleaved, auto-select buffers), 48 kHz stereo, 48 decoders to present 12600 |
 
 Every other service the game would open (fsp-srv, bsd:u, hid, nvdrv, time, appletOE, acc:u0, aoc:u, nifm:u, ...) is
@@ -231,6 +231,19 @@ comes 25.5 s after the renderer opens, as the movie starts, and from there the d
 own level (0.014, 0.015, 0.019, 0.013 RMS over 5 s). Neither stream underran or stalled, the renderer's queue stayed
 at 15 ms and nothing was skipped or dropped. With the renderer playing, `title_a.txt` still reaches `Finish` at present
 617 and `level_skip.txt` commits slot A (commit 6) in a windowed run. Listened to: not yet.
+
+### Wwise source volume and focus
+
+On v2.0.0, `recomp/patches.py` hooks the linear gain store in `CAkVPLSrcCbxNode::ComputeVolumeRays`.
+`runtime/audio_sdl.c` applies the percentage in `rt_wwise_gain` before Wwise distributes the source to its
+connections. The behavioral context points to the sound. Parent traversal follows the first output bus override
+and then that bus's ancestors. The music and NPC dialogue branches were identified from bank routing.
+The default levels bypass traversal and preserve the original float bits. Changing a slider affects ongoing
+sources at the next gain calculation. An existing build needs `recomp/gen.py` and a rebuild to pick up the hook.
+
+With background running disabled, `runtime/kernel.c` parks guest threads in `kern_focus_pause` and `core_take`
+at scheduler checkpoints. Window events and host I/O continue. The guest sees a consistent focused state,
+so the notification loop cannot pause only the main thread during an asynchronous load.
 
 ## Saves, v2.0.0
 

@@ -39,15 +39,17 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Saves kept across runs and updates
 - Launcher that builds the game from your files, starts it and updates it from GitHub Releases
 - The game, its menus and HUD rendered at the window's resolution
-- F1 menu with settings: window mode (windowed, borderless or exclusive fullscreen), window size,
-  dynamic resolution, FSR 1 or (experimental) FSR 3.1 or DLSS upscaling of the 3D scene, frame limit up to 144 or unlimited (above 30 is experimental), VSync, aspect ratio,
-  ultrawide 21:9 and 32:9 (the game rendered wider, with more to the sides), console mode, run in background, and an FPS overlay
+- Press **F1** or **Start + Back** to open [Settings](docs/building.md#input). Choose window mode and size,
+  ultrawide rendering, picture fit, VSync, dynamic resolution, upscaling, texture filtering and an FPS overlay.
+  Frame limits above the original 30 FPS are experimental.
+- Music, dialogue and effects levels, game and movie mixes, master volume, background mute and playback device selection
+- Mouse camera control through the right stick, controller selection, remapping, sensitivity and dead zones
+- Adjustable 3D render scale, brightness, saturation and numeric frame limits. The launcher can restore a safe
+  display mode before startup. [Settings guide and tested configurations](docs/settings-review.md)
 
 ## Planned features
 
 - Linux builds
-- Mouse controls and gyro
-- More settings in the F1 menu
 - Mods in the formats emulator mods use (RomFS replacements, ExeFS patches)
 
 ## Installing

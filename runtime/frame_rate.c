@@ -1,4 +1,4 @@
-// The frame limit (PLUCKOMP_FPS_LIMIT, the F1 menu's Game tab): 30, the game's own rate, or a higher one.
+// The frame limit (PLUCKOMP_FPS_LIMIT, the F1 menu's Display tab): 30, the game's own rate, or a higher one.
 //
 // Pikmin 4 runs Unreal Engine 4 with a fixed frame rate: UEngine's bUseFixedFrameRate is set and FixedFrameRate is 30,
 // so UEngine::UpdateTimeAndHandleMaxTickRate (main+0x5b66ac0 in v2.0.0) advances the game clock by exactly 1/30 s per
@@ -109,16 +109,18 @@ void frame_rate_install(void) {
     app_base = m->base;
 }
 
+// Shared with the Display row so its preview is independent of the currently applied frame limit.
+int frame_display_limit(void) {
+    double d = gfx_window_refresh_hz();
+    int hz = d >= LIMIT_MIN_HZ ? (int)(d + 0.5) : 60;
+    return hz <= 30 ? 30 : hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
+}
+
 double frame_limit_hz(void) {
     const char *v = cfg_value("PLUCKOMP_FPS_LIMIT");
     int hz;
     if (!strcmp(v, "unlimited")) return INFINITY;   // no pacing: present_period gives 0
-    if (!strcmp(v, "display")) {
-        double d = gfx_window_refresh_hz();
-        hz = d >= LIMIT_MIN_HZ ? (int)(d + 0.5) : 60;
-    } else {
-        hz = atoi(v);
-    }
+    hz = !strcmp(v, "display") ? frame_display_limit() : atoi(v);
     if (hz <= 30) return 0;
     return hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
 }

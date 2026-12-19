@@ -17,7 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio.h"
 #include "cfg.h"
+#include "color_shader.h"
 #include "fs.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
@@ -60,13 +62,14 @@ static int g_started;
 
 void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
 
-// The window gained or lost the focus: the game hears it as nn::oe's focus state and a notification message. The line
+// The window gained or lost the focus: the guest receives a notification and optionally pauses. The line
 // carries the local wall time, the only one in the log: when a GPU hang takes the whole system down, the log ends
 // without an error, and this time set against the driver's entry in the Windows event log (nvlddmkm 153, Display 4101)
 // tells whether an alt-tab or an overlay came before the hang or followed it.
 void gfx_window_focus_changed(int in) {
     plat_xchg32(&g_focused, in);
-    oe_set_focus(in);                          // pinned to 1 by PLUCKOMP_ASSUME_FOCUS inside
+    audio_apply_volume();
+    kern_focus_pause(!in && !cfg_bool("PLUCKOMP_ASSUME_FOCUS"));
     oe_push_message(OE_MSG_FOCUS_STATE_CHANGED);
     plat_inc32(&g_focus_msgs);
     struct tm t;
@@ -243,6 +246,7 @@ uint64_t gfx_vsync_ticks(void) { return (uint64_t)plat_cas64(&g_ticks, 0, 0); }
 uint64_t gfx_vsync_time_ns(uint64_t tick) { return (uint64_t)g_vs_start_ns + tick * VSYNC_NS / VSYNC_HZ; }
 
 // ---- focus
+int gfx_upscaler_failed(void) { return vk_scene_failed(); }
 int gfx_window_focused(void) { return g_focused; }
 unsigned gfx_window_focus_messages(void) { return (unsigned)g_focus_msgs; }
 
@@ -563,6 +567,102 @@ static void sync_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
     vkCmdPipelineBarrier2(cb, &d);
 }
 
+// Swapchain images support transfers, but need not support storage. Keep a device-local scratch
+// buffer per in-flight slot and run the color pass only when a setting differs from neutral.
+typedef struct { float row[3][4]; uint32_t stride; } ColorParams;
+static struct {
+    int tried;
+    VkPipeline pipeline;
+    VkPipelineLayout layout;
+    VkDescriptorSetLayout set;
+    PFN_vkCmdPushDescriptorSetKHR push;
+    VkBuffer buf[FRAMES];
+    VmaAllocation alloc[FRAMES];
+    VkDeviceSize size[FRAMES];
+} color;
+
+static void free_color(VkCtx *c) {
+    for (int i = 0; i < FRAMES; i++)
+        if (color.buf[i]) vmaDestroyBuffer(c->vma, color.buf[i], color.alloc[i]);
+    vkDestroyPipeline(c->device, color.pipeline, NULL);
+    vkDestroyPipelineLayout(c->device, color.layout, NULL);
+    vkDestroyDescriptorSetLayout(c->device, color.set, NULL);
+    memset(&color, 0, sizeof color);
+}
+
+static int color_init(VkDevice device) {
+    color.tried = 1;
+    color.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetKHR");
+    VkDescriptorSetLayoutBinding binding = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 1, .pBindings = &binding};
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ColorParams)};
+    VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1, .pSetLayouts = &color.set, .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
+    VkShaderModuleCreateInfo module = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = sizeof color_shader, .pCode = color_shader};
+    VkShaderModule shader;
+    if (!color.push || vkCreateDescriptorSetLayout(device, &set, NULL, &color.set) != VK_SUCCESS ||
+        vkCreatePipelineLayout(device, &layout, NULL, &color.layout) != VK_SUCCESS ||
+        vkCreateShaderModule(device, &module, NULL, &shader) != VK_SUCCESS) return 0;
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = color.layout,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"}};
+    VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, NULL, &color.pipeline);
+    vkDestroyShaderModule(device, shader, NULL);
+    return result == VK_SUCCESS;
+}
+
+static void calibrate(VkCommandBuffer cb, VkImage dst, unsigned slot) {
+    int b = cfg_int("PLUCKOMP_BRIGHTNESS"), s = cfg_int("PLUCKOMP_SATURATION");
+    if (b == 100 && s == 100) return;
+    int bgra = g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    if (!bgra && g_sc_fmt != VK_FORMAT_R8G8B8A8_UNORM && g_sc_fmt != VK_FORMAT_R8G8B8A8_SRGB) return;
+    VkCtx *c = vk_ctx();
+    if (!color.tried && !color_init(c->device)) rt_log("gfx: color pipeline unavailable");
+    if (!color.pipeline) return;
+    ColorParams p = {.stride = (g_sc_ext.width + 63u) & ~63u};
+    VkDeviceSize bytes = (VkDeviceSize)p.stride * g_sc_ext.height * 4;
+    if (bytes > c->props.limits.maxStorageBufferRange) return;
+    if (bytes > color.size[slot]) {
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (color.buf[slot]) vmaDestroyBuffer(c->vma, color.buf[slot], color.alloc[slot]);
+        color.size[slot] = 0;
+        color.buf[slot] = VK_NULL_HANDLE;
+        if (vmaCreateBuffer(c->vma, &bi, &ai, &color.buf[slot], &color.alloc[slot], NULL) != VK_SUCCESS) return;
+        color.size[slot] = bytes;
+        rt_log("gfx: color pass %ux%u, brightness %d, saturation %d", g_sc_ext.width, g_sc_ext.height, b, s);
+    }
+    float gain = (b < 50 ? 50 : b > 150 ? 150 : b) * 0.01f;
+    float sat = (s < 0 ? 0 : s > 150 ? 150 : s) * 0.01f;
+    const float luma[] = {0.2126f, 0.7152f, 0.0722f};
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) p.row[i][j] = gain * ((i == j ? sat : 0) + (1 - sat) * luma[bgra ? 2 - j : j]);
+    VkBufferImageCopy copy = {.bufferRowLength = p.stride, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                              .imageExtent = {g_sc_ext.width, g_sc_ext.height, 1}};
+    VkDescriptorBufferInfo buffer = {color.buf[slot], 0, bytes};
+    VkWriteDescriptorSet write = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffer};
+    const VkImageLayout src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkPipelineStageFlags2 transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    sync_barrier(cb, dst, target, src, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_2_TRANSFER_READ_BIT);
+    vkCmdCopyImageToBuffer(cb, dst, src, buffer.buffer, 1, &copy);
+    VkMemoryBarrier before = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                              .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &before, 0, NULL, 0, NULL);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, color.pipeline);
+    color.push(cb, VK_PIPELINE_BIND_POINT_COMPUTE, color.layout, 0, 1, &write);
+    vkCmdPushConstants(cb, color.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    vkCmdDispatch(cb, p.stride / 64, g_sc_ext.height, 1);
+    VkMemoryBarrier after = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                             .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &after, 0, NULL, 0, NULL);
+    sync_barrier(cb, dst, src, target, transfer, 0, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdCopyBufferToImage(cb, buffer.buffer, dst, target, 1, &copy);
+}
+
 static void free_menu_buffers(void) {
     VkCtx *c = vk_ctx();
     for (int k = 0; k < PANELS; k++)
@@ -760,6 +860,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         sync_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
     (void)fmt;
+    calibrate(cb, dst, slot);
     draw_menu(cb, dst, slot);
     // last: the image's layout, and the stage and access of its last write, as each step leaves it
     VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -857,6 +958,7 @@ void gfx_window_release_vk(void) {
         g_flip_n = 0;   // its blit is done (device idle); the swapchain goes away unpresented
         free_capture();
         free_menu_buffers();
+        free_color(c);
         for (int i = 0; i < FRAMES; i++) {
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_fence[i], NULL);

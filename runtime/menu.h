@@ -7,6 +7,9 @@ union SDL_Event;
 
 // gfx_window_sdl.c, window thread: 1 when the menu took the event (F1, and while open the keys and gamepad buttons
 // and axes), which then does not reach input.c.
+int menu_is_open(void);
+int menu_previewing(void);
+void menu_check_display(void);
 int menu_sdl_event(const union SDL_Event *e);
 
 // gfx_present.c: the panel's size in pixels for an sw x sh swapchain image; 0 when the menu is closed or does not fit.

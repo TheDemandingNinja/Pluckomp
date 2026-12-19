@@ -1,14 +1,16 @@
 // The host's audio output (audio_sdl.c): what audout.c plays the game's mix through and audio_mixer.c plays the audio
-// renderer's mix through. Every stream plays on one shared logical device, the default playback device.
+// renderer's mix through. Every stream plays on one shared logical device, following the default unless an output is selected.
 #pragma once
+
+// Reapply the master, stream and source gains after a focus change or a menu edit.
+void audio_apply_volume(void);
 #include <stdint.h>
 
 #define AUDIO_RATE 48000   // audout's output rate: the game's PCM goes to the device at this rate
 
 typedef struct AudioDev AudioDev;
 
-// An SDL3 stream of PCM16 at AUDIO_RATE with `channels` channels on the default playback device (SDL follows the
-// default when it changes), started. NULL when this run plays no audio: --null-gfx, PLUCKOMP_AUDIO=0, or no device.
+// An SDL3 stream of PCM16 at AUDIO_RATE with `channels` channels on the shared playback device, started. NULL when this run plays no audio: --null-gfx, PLUCKOMP_AUDIO=0, or no device.
 AudioDev *audio_dev_open(unsigned channels);
 void audio_dev_close(AudioDev *d);   // NULL is fine
 // Fills `frames` interleaved float frames of the stream's channels; runs on SDL's device thread.

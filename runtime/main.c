@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio.h"
 #include "cfg.h"
 #include "fs.h"
 #include "host.h"
@@ -673,6 +674,7 @@ int main(int argc, char **argv) {
     }
     log_open(!mode || !strcmp(mode, "--boot") || !strcmp(mode, "--frames"));
     cfg_load(cfg.profile);
+    audio_apply_volume();
     if (script) input_script_load(script);
     if (!mode) {
         rt_boot();

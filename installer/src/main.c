@@ -9,6 +9,7 @@
 //   --settings                                     open the settings panel at start
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
+#include "../../runtime/settings_ini.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -264,16 +265,96 @@ static void ask_dlss(void) {
 }
 
 // Drawn over the window, which takes no clicks while it is open (frame).
+// A prelaunch edit changes only the fields the player chose. Other profile items, including custom
+// bindings and comments, survive. Read again at save time in case the game was running earlier.
+static const char *const modes[] = {"windowed", "borderless", "fullscreen"};
+static const char *const sizes[] = {"1280x720", "1280x800", "1600x900", "1920x1080", "2560x1440",
+                                     "3840x2160", "2560x1080", "3440x1440", "5120x1440"};
+static int launch_mode = -1, launch_size = -1, launch_fps;
+static const char *launch_note = "Only changed fields are saved. Safe display restores 720p.";
+
+static void reset_launch_form(void) {
+    launch_mode = launch_size = -1;
+    launch_fps = 0;
+}
+
+static int save_launch_settings(int safe) {
+    char folder[PATH_CAP], path[PATH_CAP], fps[16];
+    path_join(folder, sizeof folder, g_dir, "profile");
+    path_join(path, sizeof path, folder, "settings.ini");
+    if (mkdirs(folder)) return 0;
+    size_t len = 0;
+    char *old = read_file(path, &len);
+    if ((!old && file_exists(path)) || (old && memchr(old, 0, len))) { free(old); return 0; }
+    CfgEdit changes[12];
+    int n = 0;
+    if (safe) {
+        changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_MODE", "windowed"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_SIZE", "1280x720"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_FPS_LIMIT", "30"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_VK_PRESENT", "fifo"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_GAME_ASPECT", "16:9"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_ASPECT", "fit"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_SCENE_SCALE", "100"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_UPSCALER", "game"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_DYNAMIC_RES", "0"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_BRIGHTNESS", "100"};
+        changes[n++] = (CfgEdit){"PLUCKOMP_SATURATION", "100"};
+    } else {
+        if (launch_mode >= 0) changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_MODE", modes[launch_mode]};
+        if (launch_size >= 0) changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_SIZE", sizes[launch_size]};
+        if (launch_fps) {
+            snprintf(fps, sizeof fps, "%d", launch_fps);
+            changes[n++] = (CfgEdit){"PLUCKOMP_FPS_LIMIT", fps};
+        }
+    }
+    char *out = ini_edit(old, len, changes, n, &len);
+    int ok = out && !write_file_atomic(path, out, len);
+    free(out);
+    free(old);
+    return ok;
+}
+
+static void launch_controls(float x, float y, int enabled, SDL_Color dim) {
+    text(x, y, 1.5f, dim, "Window mode       Resolution       FPS (type 30-240)");
+    y += 23;
+    if (button(x, y, 200, 38, launch_mode < 0 ? "Unchanged" : modes[launch_mode], enabled, 0))
+        launch_mode = launch_mode == 2 ? -1 : launch_mode + 1;
+    if (button(x + 216, y, 190, 38, launch_size < 0 ? "Unchanged" : sizes[launch_size], enabled, 0))
+        launch_size = launch_size + 1 == (int)(sizeof sizes / sizeof *sizes) ? -1 : launch_size + 1;
+    char fps[16] = "Unchanged";
+    if (launch_fps) snprintf(fps, sizeof fps, "%d", launch_fps);
+    if (button(x + 420, y, 45, 38, "-", enabled, 0))
+        launch_fps = launch_fps > 30 ? launch_fps - 1 : 0;
+    if (button(x + 471, y, 176, 38, fps, enabled, 0)) launch_fps = 0;
+    if (button(x + 653, y, 45, 38, "+", enabled, 0))
+        launch_fps = launch_fps < 30 ? 30 : launch_fps < 240 ? launch_fps + 1 : 240;
+    y += 50;
+    int valid = (!launch_fps || (launch_fps >= 30 && launch_fps <= 240)) &&
+                (launch_mode >= 0 || launch_size >= 0 || launch_fps);
+    int save = button(x, y, 300, 42, "Save display", enabled && valid, 1);
+    int safe = button(x + 316, y, 300, 42, "Safe display", enabled, 0);
+    if (save || safe) {
+        if (save_launch_settings(safe)) {
+            reset_launch_form();
+            launch_note = safe ? "Saved 720p windowed, 30 FPS and safe graphics." : "Display choices saved for the next start.";
+        } else launch_note = "Save failed. Check profile/settings.ini permissions.";
+    }
+    text(x, y + 55, 1.5f, dim, enabled ? launch_note : "Close the game and wait for tasks to finish to edit.");
+}
+
 static void settings_panel(const Status *st) {
-    const float px = 170, py = 118, pw = W - 340, ph = 350;
+    const float px = 170, py = 36, pw = W - 340, ph = 608;
     const SDL_Color white = {240, 248, 240, 255}, dim = {175, 200, 180, 255}, gold = {250, 210, 90, 255};
     rect(0, 0, W, H, (SDL_Color){0, 0, 0, 150});
     rect(px, py, pw, ph, (SDL_Color){10, 28, 20, 245});
     rect(px, py, pw, 4, gold);
-    text_shadow(px + 24, py + 22, 3, gold, "Settings");
-    if (button(px + pw - 24 - 120, py + 18, 120, 36, "Close", 1, 0)) g_settings_open = 0;
+    text_shadow(px + 24, py + 22, 3, gold, "Launcher settings");
+    if (button(px + pw - 24 - 120, py + 18, 120, 36, "Close", 1, 0)) { g_settings_open = 0; reset_launch_form(); }
 
-    float y = py + 84;
+    text(px + 24, py + 60, 1.5f, dim, "In game: F1 or Start + Back for all settings.");
+    launch_controls(px + 24, py + 90, st->running == TASK_NONE, dim);
+    float y = py + 253;
     text(px + 24, y, 2, white, "NVIDIA DLSS (experimental)");
     y += 32;
     const int cols = (int)((pw - 48) / 12);
@@ -281,7 +362,7 @@ static void settings_panel(const Status *st) {
                              "Upscales the game's 3D on NVIDIA RTX graphics cards. The game needs NVIDIA's "
                              "nvngx_dlss.dll for it, which Pluckomp does not ship: Download fetches it (56 MB) from "
                              "NVIDIA's GitHub repository and puts it in game/. Without it the game upscales with AMD "
-                             "FSR, which is built in. Pick the upscaler in the game's menu: F1, Display.",
+                             "FSR, which is built in. Pick the upscaler in the game's menu: F1, Settings, Graphics.",
                              cols, 8, 1);
     y += 14;
     // Any nvngx_dlss.dll in game/ counts, the launcher's or one the player put there.
@@ -498,6 +579,11 @@ int main(int argc, char **argv) {
                     if (!g_status.running || g_status.running == TASK_PLAY || confirm_quit()) quit = 1;
                 } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) {
                     g_settings_open = 0;
+                    reset_launch_form();
+                } else if (g_settings_open && !g_status.running && e.type == SDL_EVENT_KEY_DOWN) {
+                    if (e.key.key >= SDLK_0 && e.key.key <= SDLK_9)
+                        launch_fps = (launch_fps >= 100 ? 0 : launch_fps * 10) + (int)(e.key.key - SDLK_0);
+                    if (e.key.key == SDLK_BACKSPACE) launch_fps /= 10;
                 } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
                     g_mx = e.motion.x, g_my = e.motion.y;
                 } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {

@@ -10,8 +10,6 @@
 //   PLUCKOMP_LOCALE=<BCP 47 tag>           with auto, the language for this locale ("pt-BR"), else the user locale's;
 //                                      Portuguese becomes pt-BR and Russian, which the game does not ship, en-US
 //   PLUCKOMP_OPERATION_MODE=docked|handheld   operation and performance mode reported to the game (default docked)
-//   PLUCKOMP_ASSUME_FOCUS=1|0              1 (default, the Game tab's row): GetCurrentFocusState always reports in focus,
-//                                      whatever the window says; 0: out of focus while the window is, as on a Switch
 //   PLUCKOMP_SHARED_FONTS=<dir>            nn::pl shared fonts (tools/extract_fonts.py output), default
 //                                      <romfs>/../../firmware/shared-fonts
 #include <ctype.h>
@@ -44,10 +42,13 @@ int ov_handheld(void) {
     static volatile int32_t v = -1;
     int32_t h = v;
     if (h < 0) {
-        const char *e = cfg_value("PLUCKOMP_OPERATION_MODE");
+        const char *e = cfg_start_value("PLUCKOMP_OPERATION_MODE");
         if (!strcmp(e, "docked")) h = 0;
         else if (!strcmp(e, "handheld")) h = 1;
-        else rt_fatal("PLUCKOMP_OPERATION_MODE must be docked or handheld, not '%s'", e);
+        else {
+            h = !strcmp(cfg_default("PLUCKOMP_OPERATION_MODE"), "handheld");
+            rt_log("oe: unknown operation mode '%s', using the platform default", e);
+        }
         if (plat_cas32(&v, h, -1) == -1)
             rt_log("oe: operation mode reported to the game: %s", h ? "handheld (performance normal)"
                                                                   : "docked (performance boost)");
@@ -118,15 +119,17 @@ const char *ov_language(void) {
     static const char *volatile chosen;
     const char *lang = chosen;
     if (lang) return lang;
-    const char *code = cfg_value("PLUCKOMP_LANG"), *from = "PLUCKOMP_LANG";
+    const char *code = cfg_start_value("PLUCKOMP_LANG"), *from = "PLUCKOMP_LANG";
     char sys[85] = "en-US", origin[100];
     if (*code && strcmp(code, "auto")) {
         if (!strcmp(code, "zh-CN")) code = "zh-Hans";
         else if (!strcmp(code, "zh-TW")) code = "zh-Hant";
         size_t i = 0;
         while (i < sizeof codes / sizeof *codes && strcmp(code, codes[i])) i++;
-        if (i == sizeof codes / sizeof *codes) rt_fatal("PLUCKOMP_LANG '%s' is not a Switch language code", code);
-        code = codes[i];
+        if (i == sizeof codes / sizeof *codes) {
+            rt_log("oe: unknown language '%s', using en-US", code);
+            code = "en-US";
+        } else code = codes[i];
     } else {
         const char *tag = cfg_get("PLUCKOMP_LOCALE");
         if (!tag || !*tag) {
@@ -183,21 +186,9 @@ static void ov_focus_mode(Cpu *c) {
     rt_log("oe: focus handling mode %lld from %s", (long long)mode, caller(c, lr, sizeof lr));
 }
 
-// FocusState GetCurrentFocusState(): 1 in focus, 2 out of focus (nn::oe::FocusState). The game sets focus handling
-// mode 2: on a Switch the system then suspends the whole process while it is out of focus and sends Resume when it
-// returns. Here only the game's main thread stops (it waits in PopNotificationMessage for the next message) while its
-// loader threads, audio and clocks run on, and a load interrupted that way was seen to never finish (Linux, 1.4.3).
-// So PLUCKOMP_ASSUME_FOCUS=1, the default, keeps it at 1, as MacNativeGames does; with 0 it follows the window through
-// oe_set_focus. The caller of oe_set_focus also pushes OE_MSG_FOCUS_STATE_CHANGED.
-//
-// The setting is read on every focus change rather than once at start: a focus change is rare, the lookup is a short
-// walk of the loaded ini entries, and the Game tab's row then takes effect the next time the window is left, without
-// a restart.
-static volatile int32_t focus_state = 1;
-void oe_set_focus(int in_focus) {
-    plat_xchg32(&focus_state, in_focus || atoi(cfg_value("PLUCKOMP_ASSUME_FOCUS")) ? 1 : 2);
-}
-static void ov_focus_state(Cpu *c) { ret_x(c, (uint64_t)focus_state); }
+// Keep OE focused. Its mode 2 blocks only the main thread in PopNotificationMessage,
+// which can strand an in-flight load. kernel.c kern_focus_pause suspends the guest instead.
+static void ov_focus_state(Cpu *c) { ret_x(c, 1); }
 
 static volatile int32_t notify_resume, notify_operation, notify_performance;
 static void ov_resume_enabled(Cpu *c) { plat_xchg32(&notify_resume, (int32_t)(arg_x(c, 0) & 0xff)); }

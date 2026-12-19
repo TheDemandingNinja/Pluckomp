@@ -239,6 +239,8 @@ static void mouse(const SDL_Event *e) {
     if (click) press(-1, -1);
 }
 
+int osk_is_open(void) { return ld(&g_open) != 0; }
+
 int osk_sdl_event(const SDL_Event *e) {
     int open = ld(&g_open);
     if (!open) return 0;
