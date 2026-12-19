@@ -88,9 +88,9 @@ focus mute with dummy SDL audio.
 keys sent through SDL and saves a shot of each page. On Windows with an RTX 4060, input scripts opened the page from
 the title screen and from the field's pause menu, went through every tab, applied a restart-only value, greyed out FSR
 sharpness with the bilinear upscaler, used the leave prompt's Apply and Discard, and opened and closed the page 21
-times in a row. A Spanish run kept a new window size from the display prompt, and a 21:9 1680x720 window at 30 FPS
-drew every page. The display prompt's timeout was tested only in the settings test, and physical gamepads, Linux and
-the Steam Deck have not been tried with the page.
+times in a row. A Spanish run kept a new window size from the display prompt, another let the prompt time out and got
+the previous window size back with the change still staged, and a 21:9 1680x720 window at 30 FPS drew every page.
+Physical gamepads, Linux and the Steam Deck have not been tried with the page.
 
 Earlier checks still stand: on Windows, eight simulated focus losses during a 4,000-frame windowed run resumed at the
 same frame each time. A separate headless run reached frame 4,000 with three distinct Wwise gains. Headless PCM
