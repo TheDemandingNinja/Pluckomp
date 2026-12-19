@@ -22,6 +22,10 @@ typedef struct { uint64_t buttons; int32_t lx, ly, rx, ry; } InputState;
 
 // The merged state now, from any thread (the game's polling threads through ov_hid.c).
 void input_poll(InputState *out);
+// Any thread: the buttons of mask (NpadButton bits) pressed on the gamepad or the keyboard since the last call, which
+// are then cleared; input_poll's reading is not changed. The PC Settings page (settings_page.c) takes L and R with it.
+// The input script's button names do not reach it, its KEY= presses do.
+uint64_t input_take_pressed(uint64_t mask);
 // main.c: --input-script FILE, before the boot. Lines are "FIRST[-LAST] NAME..." (see input.c), fatal on a bad line.
 void input_script_load(const char *path);
 // boot.c rt_frame_presented: the game's nth present (from 1), the clock of the input script.

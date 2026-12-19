@@ -7,13 +7,16 @@
 // never changes the game's settings or its save. Research and every offset: notes/settings-menu.md (not in the
 // repository).
 //
-// The page: a section per group of the settings schema (settings_schema.c; Debug only with debug_menu = 1), each
-// ending in its Restore defaults row, and Apply as the last row. Left / right change a value (a change waits for Apply
-// and marks its label with *), A runs an action row, Y (and X) apply, B leaves. Rows that have no effect, or that the
-// environment sets, take the value widget's greyed look; a value read only at the start shows "(restart)" once applied.
-// The footer keeps the game's button icons with our labels. The prompts are the game's own dialog with our texts:
-// leaving with changes not applied (Apply / Keep editing / Discard), the 15 s display check after a window mode or size
-// Apply (Keep / Revert), and a failed Apply with its reason (Apply again / OK).
+// The page: a page per group of the settings schema (settings_schema.c; Debug only with debug_menu = 1), one at a time
+// in the game's first section, whose title names every group side by side between the L and R icons with the one shown
+// highlighted, as the F1 panel's page shows its tabs; the title stays at the top while the rows scroll under it (pin).
+// L and R switch group (the player's bindings, Q and E by default), going round, as on the F1 panel's page; each group
+// ends in its Restore defaults row and Apply. Left / right change a value (a change waits for Apply, across every
+// group, and marks its label with *), A runs an action row, Y (and X) apply, B leaves. Rows that have no effect, or
+// that the environment sets, take the value widget's greyed look; a value read only at the start shows "(restart)" once
+// applied. The footer keeps the game's button icons with our labels. The prompts are the game's own dialog with our
+// texts: leaving with changes not applied (Apply / Keep editing / Discard), the 15 s display check after a window mode
+// or size Apply (Keep / Revert), and a failed Apply with its reason (Apply again / OK).
 //
 // USettingsMenuWidget (the Settings list, one per menu: the field's and the title screen's): +0x4e0 its
 // UPlayerInputPresenter (input map +0xc8: code -> delegate), +0x4e8 state, +0x540 cursor (a row index over the whole
@@ -21,8 +24,11 @@
 // +0x5e0 the rows of all sections, +0x5e8 the section class.
 // The scroll box (+0x5a0, main+0x22bf1a0 scrolls it to an item: the cursor plus the sections before it plus one): in
 // the mode the list uses (+0x554 set), +0x518 TArray<float> the height of each item (each section's title, then its
-// rows), +0x538 the space between items, +0x548 the item count, +0x550 their total height.
-// USettingsMenuMajorItems (a section): +0x4d8 title text, +0x4e0 VerticalBox of its title, rows and description,
+// rows), +0x538 the space between items, +0x548 the item count, +0x550 their total height, +0x558 the height shown,
+// +0x500 its content (a VerticalBox), which it scrolls by setting the content's render translation to minus the
+// offset (main+0x22bf1a0), and +0x4f0 its bar, which main+0x22bf610 places from that translation.
+// USettingsMenuMajorItems (a section): +0x4d8 title text (in the canvas N_Cvs_Title with its line), +0x4e0
+// VerticalBox of its title, rows and description,
 // +0x4e8 TArray of rows, +0x4f8 section type, +0x4fc the rows the cursor stops on, +0x500 its list, +0x508 row class,
 // +0x518 and +0x528 two more row classes, +0x520 help box class.
 // UBattlePaScrollListText (a row): +0x4d8 label text, +0x4e0 value widget, +0x4f4 the cursor stops on it.
@@ -62,7 +68,8 @@
 #define CREATE_WIDGET 0x4cfbe80u    // UWidgetBlueprintLibrary::Create(world context, class, owning player)
 #define PANEL_ADD 0x4c79470u        // UPanelWidget::AddChild(content) -> UPanelSlot *
 #define CANVAS_SLOT_SIZE 0x4c79fb0u // UCanvasPanelSlot::SetSize(slot, s0 width, s1 height)
-#define SCROLL_TO 0x22bf1a0u        // the scroll box: scrolls to an item (box, index)
+#define SCROLL_BAR 0x22bf610u       // the scroll box: puts its bar where its content's translation is
+#define WIDGET_TRANSFORM 0x4cc8420u // UWidget: hands its render transform (+0x90) to its Slate widget
 #define WIDGET_PREPASS 0x4ccc170u   // UWidget::ForceLayoutPrepass: its desired size from what it shows now
 #define WIDGET_DESIRED 0x4ccc330u   // UWidget::GetDesiredSize -> s0 width, s1 height
 #define GMALLOC 0x98a0340u          // FMalloc *GMalloc; vtable +0x18 Malloc(size, align)
@@ -70,6 +77,8 @@
 #define WIDGET_SET_VISIBILITY 0x288u
 #define WIDGET_VISIBILITY 0xc3u
 #define VIS_COLLAPSED 1
+#define VIS_HIDDEN 2
+#define WIDGET_TRANSLATION 0x90u    // UWidget::RenderTransform.Translation (x, y), as the scroll box moves its content
 
 #define CODE_UP 0
 #define CODE_DOWN 1
@@ -117,9 +126,9 @@ static uint64_t text(Cpu *c, const char *s) {
     for (int i = 0; i < g_ntexts; i++)
         if (!strcmp(g_texts[i].s, s)) return g_texts[i].t;
     size_t n = strlen(s);
-    uint16_t w[512];
+    uint16_t w[2048];   // the footer's guides with their markup run past 512
     size_t k = 0;
-    for (size_t i = 0; i < n && k < 511;) {   // UTF-8 to UTF-16 (the Basic Multilingual Plane)
+    for (size_t i = 0; i < n && k < 2047;) {   // UTF-8 to UTF-16 (the Basic Multilingual Plane)
         uint8_t b = (uint8_t)s[i];
         uint32_t u = b;
         int len = b < 0x80 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
@@ -168,66 +177,70 @@ static void set_visible(Cpu *c, uint64_t w, uint8_t vis) {
 }
 
 // ---- the page
-// Our groups live in the game's own sections: a section we make ourselves draws its value boxes but not its title,
-// its labels or its help box, while a row added to one of the game's sections draws whole. So the PC page takes the
-// first sections of the game's list, adds its rows and help boxes to them once (collapsed while the game's page is
-// shown), and while it is open collapses the game's rows there and the other sections, shows ours, puts its titles in
-// and its rows in the sections' row arrays. Leaving puts the arrays back before the game reads them; the titles and
-// what is shown go back when the game's own Settings page opens.
-#define SECTIONS_MAX 8
+// Our rows live in the game's first section: a section we make ourselves draws its value boxes but not its title,
+// its labels or its help box, while a row added to one of the game's sections draws whole. So the PC page adds every
+// row of ours and its help box to that section once (collapsed while the game's page is shown) and shows one view of
+// them at a time: a group's rows, or Map controls', then the one Apply row, which is last in the section so it ends
+// each view. While the page is open the game's rows there and the other sections are collapsed, the title is ours and
+// the section's row array is the view's. Leaving puts the array back before the game reads it; the title and what is
+// shown go back when the game's own Settings page opens.
+#define VIEWS_MAX 8
 #define ROWS_MAX_PAGE 160
 #define HIDDEN_MAX 128
 #define TEXT_OFF 0x138u   // the Carrot text block's FText
 typedef struct {
-    uint64_t w;            // the game's section
+    uint64_t w;            // the game's first section, which holds our rows
     int32_t w_index;
-    int tab, first, n;     // its rows: row[first .. first + n)
-    uint64_t rows;         // our row array's data (GMalloc)
     uint64_t game_rows;    // the game's +0x4e8 data, Num, Max and +0x4fc while ours are in
     int32_t game_num, game_max, game_stops;
     uint8_t title[0x18];   // the game's title FText (one reference held) while ours is shown
     int title_saved;
 } Section;
 typedef struct {
+    int tab;               // the schema's group, or TAB_MAP
+    int first, n;          // its rows: row[first .. first + n), then the Apply row
+    uint64_t rows;         // the section's row array while the view is shown (GMalloc)
+} View;
+typedef struct {
     uint64_t w, value, desc;   // the row, its value widget, the help box under it
     uint64_t desc_bg;      // the canvas slot of the help box's background image
     int tab, row;          // the schema row; tab -1: Apply
     int shown;             // the choice the value widget shows, -2 before the first sync
     int off;               // greyed: the row has no effect with the values shown (a new row is not)
+    int lit;               // it kept the focus look when its view was last shown (focus_row takes it away)
     char label[96], value_text[96];
 } PRow;
 typedef struct {
     uint64_t list;         // the USettingsMenuWidget
     int32_t list_index;
-    Section sec[SECTIONS_MAX];
-    int nsec;
+    Section sec;
+    View view[VIEWS_MAX];
+    int nview, ngroups;    // view[0 .. ngroups): the groups; view[ngroups]: Map controls
+    int v;                 // the view shown
+    int back;              // the group Map controls goes back to
+    int map;               // Map controls is shown
+    int col;               // Map controls' column: BIND_KEY or BIND_PAD
     PRow row[ROWS_MAX_PAGE];
-    int nrow;
+    int nrow, apply;       // apply: the Apply row
     struct { uint64_t w; uint8_t vis; } hidden[HIDDEN_MAX];   // the game's widgets we collapsed, and how they were
     int nhidden;
     uint8_t row_vis;       // the visibility the game's rows have
     int active;            // our rows are in the widget's arrays
     int shown;             // our rows are shown, the game's collapsed
-    int32_t game_nsec, game_nrows, game_cursor, cursor;   // the game's +0x5b0, +0x5e0 and cursor; ours at leave
+    int32_t game_nsec, game_nrows, game_cursor;   // the game's +0x5b0, +0x5e0 and cursor
     int focus;             // the row whose help box is shown, -1 none
     char help[1024];       // the text it shows
-    uint64_t heights;      // our item heights for the scroll box (GMalloc): a section's title, then its rows
-    int nheights;
+    char title[1024];      // the section's title as shown
+    int first;             // the view's first row shown under the pinned title; the rows above it are hidden
+    uint64_t heights;      // the view's item heights for the scroll box (GMalloc): the title, then its rows
+    int hcap;              // the items they have room for
+    float h_title, h_row;  // the game's first title and row, until sync measures ours
     uint64_t game_heights; // the scroll box's +0x518 data, Num, Max, +0x548 count and +0x550 total while ours are in
     int32_t game_hnum, game_hmax, game_hcount;
     float game_htotal;
-    int nmain;             // row[0 .. nmain): the main page's rows; row[nmain .. nrow): Map controls', then its Apply
-    int map;               // Map controls is shown in place of the main page, in the first section
-    int col;               // Map controls' column: BIND_KEY or BIND_PAD
-    int main_cursor, map_cursor;   // the cursor each view had when the other was shown
-    uint64_t map_rows;     // Map controls' row array (GMalloc), the first section's while it is shown
-    uint8_t sec_vis[SECTIONS_MAX];   // the other sections' visibility while Map controls collapses them
-    char title[96];        // the first section's title while Map controls is shown
-    uint64_t mheights;     // Map controls' item heights: the title, then its rows
-    int nmheights;
     uint64_t footer;       // the footer guide's text block while ours is in it
     uint8_t footer_text[0x18];   // the game's guide text (one reference held) while ours is shown
-    int footer_saved, footer_map;   // which labels it has: the main page's or Map controls'
+    int footer_saved, footer_map;   // which labels it has: a group's or Map controls'
 } Page;
 static Page g_pages[2];    // the field's Settings list and the title screen's
 static volatile int g_want;   // PC Settings was chosen: the next Settings page to open is ours
@@ -312,64 +325,47 @@ static uint64_t help_background(uint64_t d) {
     return 0;
 }
 
+// A row and its help box at the end of the first section; its index, -1 when it could not be made.
+static int add_row(Cpu *c, Page *p, uint64_t list, int tab, int k) {
+    uint64_t sec = p->sec.w, r = p->nrow < ROWS_MAX_PAGE ? make_row(c, list, sec, rd64(sec + 0x508)) : 0;
+    if (!r) return -1;
+    PRow *pr = &p->row[p->nrow];
+    pr->w = r, pr->value = rd64(r + 0x4e0), pr->tab = tab, pr->row = k, pr->shown = -2;
+    pr->desc = make_widget(c, list, sec, rd64(sec + 0x520));
+    pr->desc_bg = help_background(pr->desc);
+    return p->nrow++;
+}
+
+static void add_view(Cpu *c, Page *p, uint64_t list, int tab) {
+    View *v = &p->view[p->nview++];
+    v->tab = tab, v->first = p->nrow;
+    for (int k = 0; k < settings_tabs[tab].n; k++) add_row(c, p, list, tab, k);
+    v->n = p->nrow - v->first;
+}
+
 static int build(Cpu *c, Page *p, uint64_t list) {
     memset(p, 0, sizeof *p);
     p->list = list, p->list_index = rd32(list + 0xc), p->focus = -1;
-    int32_t game_nsec = rd32(list + 0x5b0);
-    uint64_t game_secs = rd64(list + 0x5a8);
-    int groups = 0;
-    int tabs[SECTIONS_MAX];
-    for (int tab = 0; tab < settings_tab_count() && tab < TAB_MAP && groups < SECTIONS_MAX; tab++) tabs[groups++] = tab;
-    if (game_nsec < groups || !game_secs) {
-        rt_log("settings_page: the game's Settings list has %d sections, the PC page needs %d", game_nsec, groups);
+    uint64_t secs = rd64(list + 0x5a8), sec = secs && rd32(list + 0x5b0) > 0 ? rd64(secs) : 0;
+    if (!sec || !rd64(sec + 0x508) || !rd64(sec + 0x4e0)) {
+        rt_log("settings_page: the game's Settings list has no section for the PC page");
         return 0;
     }
-    uint64_t r0 = rd32(rd64(game_secs) + 0x4f0) > 0 ? rd64(rd64(rd64(game_secs) + 0x4e8)) : 0;
+    uint64_t r0 = rd32(sec + 0x4f0) > 0 ? rd64(rd64(sec + 0x4e8)) : 0;
     p->row_vis = r0 ? rd8(r0 + WIDGET_VISIBILITY) : 4;
-    for (int g = 0; g < groups; g++) {
-        uint64_t sec = rd64(game_secs + 8 * (uint64_t)g), rcls = rd64(sec + 0x508), dcls = rd64(sec + 0x520);
-        if (!sec || !rcls || !rd64(sec + 0x4e0)) return 0;
-        Section *s = &p->sec[p->nsec++];
-        s->w = sec, s->w_index = rd32(sec + 0xc), s->tab = tabs[g], s->first = p->nrow;
-        for (int k = 0; k < settings_tabs[s->tab].n && p->nrow < ROWS_MAX_PAGE - 1; k++) {
-            uint64_t r = make_row(c, list, sec, rcls);
-            if (!r) continue;
-            PRow *pr = &p->row[p->nrow++];
-            pr->w = r, pr->value = rd64(r + 0x4e0), pr->tab = s->tab, pr->row = k, pr->shown = -2;
-            pr->desc = make_widget(c, list, sec, dcls);
-            pr->desc_bg = help_background(pr->desc);
-        }
-        if (g == groups - 1) {   // Apply ends the last group
-            uint64_t r = make_row(c, list, sec, rcls);
-            if (r) {
-                PRow *pr = &p->row[p->nrow++];
-                pr->w = r, pr->value = rd64(r + 0x4e0), pr->tab = -1, pr->shown = -2;
-                pr->desc = make_widget(c, list, sec, dcls);
-                pr->desc_bg = help_background(pr->desc);
-            }
-        }
-        s->n = p->nrow - s->first;
-        s->rows = gmalloc(c, (uint64_t)(s->n ? s->n : 1) * 8);
-        if (!s->rows) return 0;
-        for (int i = 0; i < s->n; i++) wr64(s->rows + 8 * (uint64_t)i, p->row[s->first + i].w);
-    }
-    // Map controls: its rows (a row per input.c action, Reset all bindings) and an Apply, in the first section.
-    p->nmain = p->nrow;
-    {
-        uint64_t sec = p->sec[0].w, rcls = rd64(sec + 0x508), dcls = rd64(sec + 0x520);
-        const Tab *t = &settings_tabs[TAB_MAP];
-        for (int k = 0; k <= t->n && p->nrow < ROWS_MAX_PAGE; k++) {
-            uint64_t r = make_row(c, list, sec, rcls);
-            if (!r) continue;
-            PRow *pr = &p->row[p->nrow++];
-            pr->w = r, pr->value = rd64(r + 0x4e0), pr->tab = k < t->n ? TAB_MAP : -1, pr->row = k, pr->shown = -2;
-            pr->desc = make_widget(c, list, sec, dcls);
-            pr->desc_bg = help_background(pr->desc);
-        }
-        int n = p->nrow - p->nmain;
-        p->map_rows = gmalloc(c, (uint64_t)(n ? n : 1) * 8);
-        if (!p->map_rows) return 0;
-        for (int i = 0; i < n; i++) wr64(p->map_rows + 8 * (uint64_t)i, p->row[p->nmain + i].w);
+    p->sec.w = sec, p->sec.w_index = rd32(sec + 0xc);
+    for (int tab = 0; tab < settings_tab_count() && tab < TAB_MAP && p->nview < VIEWS_MAX - 1; tab++)
+        add_view(c, p, list, tab);
+    p->ngroups = p->nview;
+    add_view(c, p, list, TAB_MAP);   // a row per input.c action, Reset all bindings
+    p->apply = add_row(c, p, list, -1, 0);   // last in the section, so it ends every view
+    if (p->apply < 0 || !p->ngroups) return 0;
+    for (int i = 0; i < p->nview; i++) {
+        View *v = &p->view[i];
+        v->rows = gmalloc(c, (uint64_t)(v->n + 1) * 8);
+        if (!v->rows) return 0;
+        for (int k = 0; k < v->n; k++) wr64(v->rows + 8 * (uint64_t)k, p->row[v->first + k].w);
+        wr64(v->rows + 8 * (uint64_t)v->n, p->row[p->apply].w);
     }
     for (int i = 0; i < p->nrow; i++) {
         PRow *r = &p->row[i];
@@ -382,16 +378,12 @@ static int build(Cpu *c, Page *p, uint64_t list) {
         set_choices(c, r->value, row && !row->act && !row->bind ? row->n : steps ? 2 : 1);
         if (steps) wr8(r->value + 0x538, 1);
     }
-    rt_log("settings_page: built %d group(s), %d row(s) in the game's sections of list %#llx", p->nsec, p->nrow,
-           (unsigned long long)list);
-    return p->nsec > 0;
+    rt_log("settings_page: built %d group(s), %d row(s) in the game's first section of list %#llx", p->ngroups,
+           p->nrow, (unsigned long long)list);
+    return 1;
 }
 
-static int page_valid(Page *p) {
-    for (int i = 0; i < p->nsec; i++)
-        if (!obj_alive(p->sec[i].w, p->sec[i].w_index)) return 0;
-    return p->nsec > 0;
-}
+static int page_valid(Page *p) { return p->nview > 0 && obj_alive(p->sec.w, p->sec.w_index); }
 
 static int is_ours(Page *p, uint64_t w) {
     for (int i = 0; i < p->nrow; i++)
@@ -399,10 +391,16 @@ static int is_ours(Page *p, uint64_t w) {
     return 0;
 }
 
-// The rows the list shows now: the main page's, or Map controls'.
-static int vfirst(const Page *p) { return p->map ? p->nmain : 0; }
-static int vcount(const Page *p) { return p->map ? p->nrow - p->nmain : p->nmain; }
-static int in_view(const Page *p, int i) { return i >= vfirst(p) && i < vfirst(p) + vcount(p); }
+// The rows the list shows now: the view's, then Apply. k is a place of the cursor.
+static int vcount(const Page *p) { return p->view[p->v].n + 1; }
+static int vrow(const Page *p, int k) {
+    const View *v = &p->view[p->v];
+    return k < v->n ? v->first + k : p->apply;
+}
+static int in_view(const Page *p, int i) {
+    const View *v = &p->view[p->v];
+    return (i >= v->first && i < v->first + v->n) || i == p->apply;
+}
 
 static void hide(Cpu *c, Page *p, uint64_t w) {
     if (!w || rd8(w + WIDGET_VISIBILITY) == VIS_COLLAPSED || p->nhidden >= HIDDEN_MAX) return;
@@ -416,42 +414,38 @@ static void ftext_ref(const uint8_t *t, int d) {
     if (ctl) __atomic_add_fetch((int32_t *)(uintptr_t)(ctl + 8), d, __ATOMIC_ACQ_REL);
 }
 
-// Our rows, help boxes and titles shown, the game's collapsed; or the other way round.
+// Our rows, help boxes and title shown, the game's collapsed; or the other way round.
 static void show(Cpu *c, Page *p, int ours) {
     if (ours == p->shown) return;
+    Section *s = &p->sec;
     if (ours) {
         int32_t n = p->active ? p->game_nsec : rd32(p->list + 0x5b0);
         uint64_t secs = rd64(p->list + 0x5a8);
         p->nhidden = 0;
-        for (int i = p->nsec; i < n; i++) hide(c, p, rd64(secs + 8 * (uint64_t)i));
-        for (int i = 0; i < p->nsec; i++) {
-            Section *s = &p->sec[i];
-            uint64_t box = rd64(s->w + 0x4e0), slots[256];
-            uint64_t cls[4] = {rd64(s->w + 0x508), rd64(s->w + 0x518), rd64(s->w + 0x520), rd64(s->w + 0x528)};
-            int ns = panel_slots(box, slots, 256);
-            for (int k = 0; k < ns; k++) {
-                uint64_t w = rd64(slots[k] + 0x30);
-                if (!w || is_ours(p, w)) continue;
-                for (int j = 0; j < 4; j++)
-                    if (cls[j] && rd64(w + 0x10) == cls[j]) hide(c, p, w);
-            }
-            uint64_t tb = rd64(s->w + 0x4d8);
-            if (tb && !s->title_saved) {
-                memcpy(s->title, (const void *)(uintptr_t)(tb + TEXT_OFF), 0x18);
-                ftext_ref(s->title, 1);
-                s->title_saved = 1;
-            }
-            set_text(c, tb, menu_label(settings_tabs[s->tab].name));
+        for (int i = 1; i < n; i++) hide(c, p, rd64(secs + 8 * (uint64_t)i));
+        static uint64_t slots[512];
+        uint64_t cls[4] = {rd64(s->w + 0x508), rd64(s->w + 0x518), rd64(s->w + 0x520), rd64(s->w + 0x528)};
+        int ns = panel_slots(rd64(s->w + 0x4e0), slots, 512);
+        for (int k = 0; k < ns; k++) {
+            uint64_t w = rd64(slots[k] + 0x30);
+            if (!w || is_ours(p, w)) continue;
+            for (int j = 0; j < 4; j++)
+                if (cls[j] && rd64(w + 0x10) == cls[j]) hide(c, p, w);
         }
+        uint64_t tb = rd64(s->w + 0x4d8);
+        if (tb && !s->title_saved) {
+            memcpy(s->title, (const void *)(uintptr_t)(tb + TEXT_OFF), 0x18);
+            ftext_ref(s->title, 1);
+            s->title_saved = 1;
+        }
+        p->title[0] = 0;   // sync puts ours in
         for (int i = 0; i < p->nrow; i++) set_visible(c, p->row[i].w, in_view(p, i) ? p->row_vis : VIS_COLLAPSED);
         p->focus = -1;
     } else {
         for (int i = 0; i < p->nrow; i++) set_visible(c, p->row[i].w, VIS_COLLAPSED), set_visible(c, p->row[i].desc, VIS_COLLAPSED);
         for (int i = 0; i < p->nhidden; i++) set_visible(c, p->hidden[i].w, p->hidden[i].vis);
         p->nhidden = 0;
-        for (int i = 0; i < p->nsec; i++) {
-            Section *s = &p->sec[i];
-            if (!s->title_saved) continue;
+        if (s->title_saved) {
             rt_call(c, g_base + TEXT_SET, 2, rd64(s->w + 0x4d8), (uint64_t)(uintptr_t)s->title);
             ftext_ref(s->title, -1);
             s->title_saved = 0;
@@ -461,6 +455,14 @@ static void show(Cpu *c, Page *p, int ours) {
 }
 
 static const char *es(const char *en, const char *es_text) { return menu_spanish() ? es_text : en; }
+
+// Markup of the game's rich text (UCarrotRichTextBlock): the L and R button icons, at the scale of the footer's
+// guides, and the highlight colour as the game's own texts take it (its colour table gives every category we tried
+// the same pale yellow-green), ended by the text's own colour.
+#define ICON_L "[PictureFont:IconData key=\"Variable_L_Button\" scale=\"0.76\"/]"
+#define ICON_R "[PictureFont:IconData key=\"Variable_R_Button\" scale=\"0.76\"/]"
+#define HIGHLIGHT "[UE:AutoColor category=\"Player\" name=\"Default\"]"
+#define HIGHLIGHT_END "[UE:DefaultColor]"
 
 // A widget's height as it would be laid out now.
 static float desired_h(Cpu *c, uint64_t w) {
@@ -541,17 +543,80 @@ static const char *row_help(const Page *p, PRow *r, char *buf, size_t cap) {
     return unused ? menu_label(unused) : menu_help(row->key, row->desc);
 }
 
+// A widget's render translation (x kept, y given), handed to its Slate widget only when it changes.
+static void set_translation_y(Cpu *c, uint64_t w, float y) {
+    float *t = (float *)(uintptr_t)(w + WIDGET_TRANSLATION);
+    if (t[1] == y) return;
+    t[1] = y;
+    rt_call(c, g_base + WIDGET_TRANSFORM, 1, w);
+}
+
+// The tab bar stays at the top while the rows scroll: the list scrolls by whole rows, from the first row shown under
+// the title, which moves down by as much as the content moves up. The scroll box's own scrolling (the game's, on each
+// focus) shows the rows with the title as one more item that scrolls away, so this puts the content back where ours
+// wants it every frame. Rows above the first are hidden, as they would show through the title: it has no background,
+// and the rows after it in the section draw over it. The first row moves up to the focused one, down until the rows
+// from it to the focused one fit under the title, and up again while the rows from the one above it to the last fit.
+static void pin(Cpu *c, Page *p) {
+    uint64_t sb = rd64(p->list + 0x5a0), con = sb ? rd64(sb + 0x500) : 0, tb = rd64(p->sec.w + 0x4d8);
+    uint64_t title = tb && rd64(tb + 0x28) ? rd64(rd64(tb + 0x28) + 0x28) : 0;   // the text's slot, its canvas
+    int n = vcount(p), cur = rd32(p->list + 0x540);
+    if (!con || !title || !p->heights || rd64(sb + 0x518) != p->heights || cur < 0 || cur >= n) return;
+    const float *h = (const float *)(uintptr_t)p->heights + 1;   // the view's rows; h[-1] is the title
+    float gap = *(float *)(uintptr_t)(sb + 0x538), room = *(float *)(uintptr_t)(sb + 0x558) - h[-1] - gap;
+    int first = p->first < 0 ? 0 : p->first >= n ? n - 1 : p->first;
+    if (cur < first) first = cur;
+    for (;;) {   // down until first .. cur fit
+        float used = -gap;
+        for (int k = first; k <= cur; k++) used += h[k] + gap;
+        if (used <= room || first == cur) break;
+        first++;
+    }
+    while (first > 0) {   // up while first - 1 .. the last fit
+        float used = -gap;
+        for (int k = first - 1; k < n; k++) used += h[k] + gap;
+        if (used > room) break;
+        first--;
+    }
+    float off = 0;
+    for (int k = 0; k < first; k++) off += h[k] + gap;
+    if (first != p->first)
+        for (int k = 0; k < n; k++) set_visible(c, p->row[vrow(p, k)].w, k < first ? VIS_HIDDEN : p->row_vis);
+    p->first = first;
+    float *t = (float *)(uintptr_t)(con + WIDGET_TRANSLATION);
+    if (t[1] != -off) {
+        set_translation_y(c, con, -off);
+        rt_call(c, g_base + SCROLL_BAR, 1, sb);
+    }
+    set_translation_y(c, title, off);
+}
+
+// The title back where the game lays it out, for the game's page.
+static void unpin(Cpu *c, Page *p) {
+    uint64_t tb = rd64(p->sec.w + 0x4d8);
+    if (tb && rd64(tb + 0x28) && rd64(rd64(tb + 0x28) + 0x28)) set_translation_y(c, rd64(rd64(tb + 0x28) + 0x28), 0);
+}
+
 // The texts each row shows, from the model: label (marked * while its change waits for Apply), value, greyed rows,
 // "(restart)" after a value read only at the start, and the focused row's help.
 static void sync(Cpu *c, Page *p) {
-    char buf[96], lab[96], val[128], vbuf[128];
-    if (p->map) {   // the first section's title: Map controls and its column
-        snprintf(buf, sizeof buf, "%s: %s", menu_label("Map controls"),
-                 p->col == BIND_PAD ? es("gamepad", "mando") : es("keyboard", "teclado"));
-        if (strcmp(buf, p->title)) snprintf(p->title, sizeof p->title, "%s", buf), set_text(c, rd64(p->sec[0].w + 0x4d8), buf);
+    char buf[1024], lab[96], val[128], vbuf[128];
+    // The section's title: the group and its place among them, or Map controls and its column.
+    if (p->map) snprintf(buf, sizeof buf, "%s: %s", menu_label("Map controls"),
+                         p->col == BIND_PAD ? es("gamepad", "mando") : es("keyboard", "teclado"));
+    else {   // the groups side by side between L and R, the one shown in the game's highlight colour
+        const char *gap = p->ngroups > 5 ? "   " : "      ";   // six (Debug on) fit the section in Spanish too
+        size_t o = (size_t)snprintf(buf, sizeof buf, "%s  ", ICON_L);
+        for (int g = 0; g < p->ngroups && o < sizeof buf; g++) {
+            const char *name = menu_label(settings_tabs[p->view[g].tab].name);
+            o += (size_t)snprintf(buf + o, sizeof buf - o, g == p->v ? "%s" HIGHLIGHT "%s" HIGHLIGHT_END : "%s%s",
+                                  g ? gap : "", name);
+        }
+        if (o < sizeof buf) snprintf(buf + o, sizeof buf - o, "  %s", ICON_R);
     }
-    for (int i = vfirst(p); i < vfirst(p) + vcount(p); i++) {
-        PRow *r = &p->row[i];
+    if (strcmp(buf, p->title)) snprintf(p->title, sizeof p->title, "%s", buf), set_text(c, rd64(p->sec.w + 0x4d8), buf);
+    for (int k = 0; k < vcount(p); k++) {
+        PRow *r = &p->row[vrow(p, k)];
         if (r->tab < 0) {
             int n = settings_pending_count();
             set_label(c, r, menu_label("Apply"));
@@ -622,7 +687,7 @@ static void sync(Cpu *c, Page *p) {
     // The focused row's help box, under it.
     int cur = rd32(p->list + 0x540);
     if (cur < 0 || cur >= vcount(p)) return;
-    int at = vfirst(p) + cur;
+    int at = vrow(p, cur);
     PRow *r = &p->row[at];
     char hb[256], wrapped[1024];
     wrap_help(row_help(p, r, hb, sizeof hb), wrapped, sizeof wrapped);
@@ -639,34 +704,27 @@ static void sync(Cpu *c, Page *p) {
         rt_call(c, g_base + CANVAS_SLOT_SIZE, 1, r->desc_bg);
     }
     if (r->desc) set_text(c, rd64(r->desc + 0x500), wrapped), set_visible(c, r->desc, p->row_vis);
-    // The scroll box: the items' heights as laid out now (the focused row's item holds its help box), then scroll to
-    // the focused row again.
-    uint64_t sb = rd64(p->list + 0x5a0), heights = p->map ? p->mheights : p->heights;
-    int nheights = p->map ? p->nmheights : p->nheights;
-    if (!sb || !heights || rd64(sb + 0x518) != heights) return;
-    // The sections shown: the main page's, or the first with Map controls' rows.
-    Section one = {.w = p->sec[0].w, .first = p->nmain, .n = p->nrow - p->nmain};
-    Section *secs = p->map ? &one : p->sec;
-    int nsecs = p->map ? 1 : p->nsec, sec = 0;
-    while (sec + 1 < nsecs && at >= secs[sec + 1].first) sec++;
-    float total = 0, gap = *(float *)(uintptr_t)(sb + 0x538), help = r->desc ? desired_h(c, r->desc) : 0;
-    for (int s = 0, k = 0; s < nsecs; s++) {
-        float rows = 0, *title = (float *)(uintptr_t)(heights + 4 * (uint64_t)k++);
-        for (int j = 0; j < secs[s].n; j++, k++) {
-            float h = desired_h(c, p->row[secs[s].first + j].w) + (secs[s].first + j == at ? help : 0);
-            *(float *)(uintptr_t)(heights + 4 * (uint64_t)k) = h;
-            rows += h;
-        }
-        float t = desired_h(c, secs[s].w) - rows;   // the section's title and line, and its own margins
-        if (t > 0) *title = t;
-        total += *title + rows;
+    // The scroll box: the items' heights as laid out now (the section's title, then the view's rows; the focused
+    // row's item holds its help box), which pin scrolls by.
+    uint64_t sb = rd64(p->list + 0x5a0);
+    if (!sb || !p->heights || rd64(sb + 0x518) != p->heights) return;
+    int n = vcount(p);
+    float *h = (float *)(uintptr_t)p->heights, gap = *(float *)(uintptr_t)(sb + 0x538);
+    float help = r->desc ? desired_h(c, r->desc) : 0, rows = 0;
+    for (int k = 0; k < n; k++) {
+        int i = vrow(p, k);
+        h[1 + k] = desired_h(c, p->row[i].w) + (i == at ? help : 0);
+        rows += h[1 + k];
     }
-    *(float *)(uintptr_t)(sb + 0x550) = total + gap * (float)(nheights - 1);
-    rt_call(c, g_base + SCROLL_TO, 2, sb, (uint64_t)(cur + sec + 1));
+    float t = desired_h(c, p->sec.w) - rows;   // the section's title and line, and its own margins
+    if (t > 0) h[0] = t;
+    *(float *)(uintptr_t)(sb + 0x550) = h[0] + rows + gap * (float)n;   // n + 1 items
+    pin(c, p);
 }
 
 // ---- the footer guide: one rich text of the game's whose guides are each an icon (markup in brackets) and a label.
 // Ours keeps the game's markup and puts our labels in their places, by position: change (the stick), Apply (Y), Back.
+// On a group's page a guide for L and R comes first, in the markup and scale of the game's guides.
 static int display_string(Cpu *c, uint64_t ftext, char *out, size_t cap) {
     uint64_t td = rd64(ftext);
     out[0] = 0;
@@ -692,6 +750,9 @@ static int footer_labels(const char *game, char *out, size_t cap, int map) {
                              menu_label("Apply"), menu_label("Back")};
     size_t o = 0;
     int n = 0;
+    if (!map)
+        o = (size_t)snprintf(out, cap, ICON_L ICON_R " %s    ", menu_label("Tab"));
+    if (o >= cap) o = cap - 1;
     for (const char *q = game; *q && o + 1 < cap;) {
         if (*q == '[') {   // markup: kept
             const char *e = strchr(q, ']');
@@ -952,83 +1013,84 @@ static void bind_codes(Cpu *c, uint64_t list) {
     }
 }
 
-// Our item heights for the scroll box until sync measures them, read from the game's: its first item (the first
-// title), its second section's title and that section's first row.
+// Room for the item heights of the longest view, and the game's heights to start each view with until sync measures
+// ours: its first item (the first title) and the first row of its second section.
 static void make_heights(Cpu *c, Page *p, uint64_t sb) {
-    uint64_t gh = rd64(sb + 0x518), secs = rd64(p->list + 0x5a8);
+    uint64_t gh = rd64(sb + 0x518);
     int32_t gn = rd32(sb + 0x520);
-    int s1 = p->game_nsec > 1 && secs ? p->sec[0].game_stops + 1 : -1;   // the game's second title (its own count)
+    int s1 = p->game_nsec > 1 ? p->sec.game_stops + 1 : -1;   // the game's second title (its own count)
     if (!gh || s1 < 1 || s1 + 1 >= gn) return;
-    float first = *(float *)(uintptr_t)gh, title = *(float *)(uintptr_t)(gh + 4 * (uint64_t)s1),
-          row = *(float *)(uintptr_t)(gh + 4 * (uint64_t)(s1 + 1));
-    int n = p->nsec + p->nmain, nm = 1 + p->nrow - p->nmain;
-    uint64_t h = gmalloc(c, (uint64_t)n * 4), m = gmalloc(c, (uint64_t)nm * 4);
-    if (!h || !m) return;
-    int k = 0;
-    for (int i = 0; i < p->nsec; i++) {
-        *(float *)(uintptr_t)(h + 4 * (uint64_t)k++) = i ? title : first;
-        for (int j = 0; j < p->sec[i].n; j++) *(float *)(uintptr_t)(h + 4 * (uint64_t)k++) = row;
-    }
-    *(float *)(uintptr_t)m = first;
-    for (int j = 1; j < nm; j++) *(float *)(uintptr_t)(m + 4 * (uint64_t)j) = row;
-    p->heights = h, p->nheights = k, p->mheights = m, p->nmheights = nm;
+    int most = 0;
+    for (int i = 0; i < p->nview; i++)
+        if (p->view[i].n + 1 > most) most = p->view[i].n + 1;
+    p->heights = gmalloc(c, (uint64_t)(1 + most) * 4);
+    if (!p->heights) return;
+    p->hcap = 1 + most;
+    p->h_title = *(float *)(uintptr_t)gh, p->h_row = *(float *)(uintptr_t)(gh + 4 * (uint64_t)(s1 + 1));
 }
 
-// Puts a view's item heights in the scroll box (sync measures them again on the next focus).
+// Puts the view's item heights in the scroll box (sync measures them again on the next focus).
 static void put_heights(Page *p, uint64_t sb) {
-    uint64_t h = p->map ? p->mheights : p->heights;
-    int n = p->map ? p->nmheights : p->nheights;
-    if (!h) return;
-    float total = 0, gap = *(float *)(uintptr_t)(sb + 0x538);
-    for (int i = 0; i < n; i++) total += *(float *)(uintptr_t)(h + 4 * (uint64_t)i);
-    total += gap * (float)(n - 1);
-    wr64(sb + 0x518, h), wr32(sb + 0x520, n), wr32(sb + 0x524, n);
-    wr32(sb + 0x548, n), *(float *)(uintptr_t)(sb + 0x550) = total;
+    int n = 1 + vcount(p);
+    if (!p->heights || n > p->hcap) return;
+    float *h = (float *)(uintptr_t)p->heights, gap = *(float *)(uintptr_t)(sb + 0x538);
+    h[0] = p->h_title;
+    for (int i = 1; i < n; i++) h[i] = p->h_row;
+    wr64(sb + 0x518, p->heights), wr32(sb + 0x520, n), wr32(sb + 0x524, p->hcap);
+    wr32(sb + 0x548, n), *(float *)(uintptr_t)(sb + 0x550) = p->h_title + (p->h_row + gap) * (float)(n - 1);
 }
 
-// Map controls in place of the main page (map 1), or back. The first section takes the other view's row array and
-// title and the other sections are collapsed (or shown again); the cursor goes to Map controls' first row, or back to
-// the main page's Map controls row. The row that had the focus in the view shown last keeps it while collapsed, and
-// LIST_FOCUS takes it away when that view comes back.
-static void set_view(Cpu *c, Page *p, int map) {
-    if (p->map == map || !p->active) return;
+// Focuses place k of the view shown. A row keeps its focus look while its view is collapsed (set_view and leave
+// mark it lit), and LIST_FOCUS takes the look from one row (+0x544) as it focuses another (+0x540), so the lit rows
+// of this view hand the focus on in turn before k gets it. The Apply row is in every view, so two can be lit.
+static void focus_row(Cpu *c, Page *p, int k) {
+    uint64_t list = p->list;
+    int prev = -1;
+    for (int j = 0; j < vcount(p); j++) {
+        PRow *r = &p->row[vrow(p, j)];
+        if (!r->lit) continue;
+        r->lit = 0;
+        if (j == k) continue;
+        if (prev >= 0) wr32(list + 0x544, prev), wr32(list + 0x540, j), rt_call(c, g_base + LIST_FOCUS, 1, list);
+        prev = j;
+    }
+    wr32(list + 0x544, prev >= 0 ? prev : k), wr32(list + 0x540, k);
+    rt_call(c, g_base + LIST_FOCUS, 1, list);
+}
+
+// Shows view v with the cursor on its place k: a group (L and R, back from Map controls) or Map controls (A on its
+// row). The section takes the view's row array, the other views' rows collapse, and sync puts the title in.
+static void set_view(Cpu *c, Page *p, int v, int k) {
+    if (!p->active || v < 0 || v >= p->nview) return;
     uint64_t list = p->list, sb = rd64(list + 0x5a0);
-    int cur = rd32(list + 0x540), back = 0;
+    int cur = rd32(list + 0x540);
+    if (cur >= 0 && cur < vcount(p)) p->row[vrow(p, cur)].lit = 1;
     if (p->focus >= 0) set_visible(c, p->row[p->focus].desc, VIS_COLLAPSED);
     p->focus = -1, p->help[0] = 0;
-    Section *s0 = &p->sec[0];
-    if (map) {
-        p->main_cursor = cur;
-        wr64(s0->w + 0x4e8, p->map_rows);
-        int n = p->nrow - p->nmain;
-        wr32(s0->w + 0x4f0, n), wr32(s0->w + 0x4f4, n), wr32(s0->w + 0x4fc, n);
-        for (int i = 1; i < p->nsec; i++) {
-            p->sec_vis[i] = rd8(p->sec[i].w + WIDGET_VISIBILITY);
-            set_visible(c, p->sec[i].w, VIS_COLLAPSED);
-        }
-        wr32(list + 0x5b0, 1), wr32(list + 0x5e0, n);
-        p->title[0] = 0;
-    } else {
-        p->map_cursor = cur;
-        wr64(s0->w + 0x4e8, s0->rows), wr32(s0->w + 0x4f0, s0->n), wr32(s0->w + 0x4f4, s0->n), wr32(s0->w + 0x4fc, s0->n);
-        for (int i = 1; i < p->nsec; i++) set_visible(c, p->sec[i].w, p->sec_vis[i]);
-        wr32(list + 0x5b0, p->nsec), wr32(list + 0x5e0, p->nmain);
-        set_text(c, rd64(s0->w + 0x4d8), menu_label(settings_tabs[s0->tab].name));
-        for (int i = 0; i < p->nmain; i++)   // back on the Map controls row
-            if (p->row[i].tab >= 0 && settings_tabs[p->row[i].tab].rows[p->row[i].row].act == &settings_map_act) back = i;
-    }
-    p->map = map;
+    p->v = v, p->map = p->view[v].tab == TAB_MAP, p->first = 0;
+    int n = vcount(p);
+    wr64(p->sec.w + 0x4e8, p->view[v].rows);
+    wr32(p->sec.w + 0x4f0, n), wr32(p->sec.w + 0x4f4, n), wr32(p->sec.w + 0x4fc, n), wr32(list + 0x5e0, n);
     for (int i = 0; i < p->nrow; i++) {
         set_visible(c, p->row[i].w, in_view(p, i) ? p->row_vis : VIS_COLLAPSED);
         set_visible(c, p->row[i].desc, VIS_COLLAPSED);
         p->row[i].shown = -2, p->row[i].label[0] = p->row[i].value_text[0] = 0;
     }
     if (sb && rd8(sb + 0x554)) put_heights(p, sb);
-    int last = map ? p->map_cursor : p->main_cursor;   // the row of this view that still has the focus
-    wr32(list + 0x544, last >= 0 && last < vcount(p) ? last : 0), wr32(list + 0x540, map ? 0 : back);
-    rt_call(c, g_base + LIST_FOCUS, 1, list);
+    focus_row(c, p, k >= 0 && k < n ? k : 0);
     sync(c, p);
 }
+
+// The place of the Map controls row in view v.
+static int map_row(const Page *p, int v) {
+    const View *w = &p->view[v];
+    for (int k = 0; k < w->n; k++) {
+        const PRow *r = &p->row[w->first + k];
+        if (settings_tabs[r->tab].rows[r->row].act == &settings_map_act) return k;
+    }
+    return 0;
+}
+
 
 static void enter(Cpu *c, uint64_t list) {
     Page *p = page_of(list);
@@ -1040,14 +1102,14 @@ static void enter(Cpu *c, uint64_t list) {
             return;
         }
     }
+    p->v = 0, p->map = 0;   // the first group
     show(c, p, 1);
     p->game_nsec = rd32(list + 0x5b0), p->game_nrows = rd32(list + 0x5e0), p->game_cursor = rd32(list + 0x540);
-    for (int i = 0; i < p->nsec; i++) {
-        Section *s = &p->sec[i];
-        s->game_rows = rd64(s->w + 0x4e8), s->game_num = rd32(s->w + 0x4f0), s->game_max = rd32(s->w + 0x4f4);
-        s->game_stops = rd32(s->w + 0x4fc);
-        wr64(s->w + 0x4e8, s->rows), wr32(s->w + 0x4f0, s->n), wr32(s->w + 0x4f4, s->n), wr32(s->w + 0x4fc, s->n);
-    }
+    Section *s = &p->sec;
+    s->game_rows = rd64(s->w + 0x4e8), s->game_num = rd32(s->w + 0x4f0), s->game_max = rd32(s->w + 0x4f4);
+    s->game_stops = rd32(s->w + 0x4fc);
+    int n = vcount(p);
+    wr64(s->w + 0x4e8, p->view[0].rows), wr32(s->w + 0x4f0, n), wr32(s->w + 0x4f4, n), wr32(s->w + 0x4fc, n);
     uint64_t sb = rd64(list + 0x5a0);
     if (sb && rd8(sb + 0x554)) {   // the scroll box: our items' heights
         if (!p->heights) make_heights(c, p, sb);
@@ -1055,17 +1117,17 @@ static void enter(Cpu *c, uint64_t list) {
         p->game_hcount = rd32(sb + 0x548), p->game_htotal = *(float *)(uintptr_t)(sb + 0x550);
         put_heights(p, sb);
     }
-    wr32(list + 0x5b0, p->nsec), wr32(list + 0x5e0, p->nmain);
+    wr32(list + 0x5b0, 1), wr32(list + 0x5e0, n);
     __atomic_store_n(&p->active, 1, __ATOMIC_RELAXED);
-    // Unfocus the row focused when the page was last left, focus row 0.
-    wr32(list + 0x544, p->cursor > 0 && p->cursor < p->nmain ? p->cursor : 0), wr32(list + 0x540, 0);
-    for (int i = 0; i < p->nrow; i++) {
+    for (int i = 0; i < p->nrow; i++) {   // the view shown when the page was last left, and its help box, go
         p->row[i].shown = -2, p->row[i].label[0] = p->row[i].value_text[0] = 0;
-        set_visible(c, p->row[i].desc, VIS_COLLAPSED);   // the help box shown when the page was last left
+        set_visible(c, p->row[i].w, in_view(p, i) ? p->row_vis : VIS_COLLAPSED);
+        set_visible(c, p->row[i].desc, VIS_COLLAPSED);
     }
-    p->focus = -1, p->help[0] = 0;
+    p->focus = -1, p->help[0] = 0, p->title[0] = 0, p->first = 0;
     bind_codes(c, list);
-    rt_call(c, g_base + LIST_FOCUS, 1, list);
+    focus_row(c, p, 0);   // the row focused when the page was last left loses its look
+    input_take_pressed(NPAD_L | NPAD_R);   // L and R pressed before the page opened
     sync(c, p);
     rt_log("settings_page: PC Settings open");
 }
@@ -1074,17 +1136,16 @@ static void enter(Cpu *c, uint64_t list) {
 static void leave(Cpu *c, Page *p) {
     if (!p->active) return;
     if (menu_page_capturing()) menu_page_capture(-1, 0);
-    set_view(c, p, 0);   // the main page's arrays, the sections shown again
     footer_restore(c, p);
-    p->cursor = rd32(p->list + 0x540);
-    for (int i = 0; i < p->nsec; i++) {
-        Section *s = &p->sec[i];
-        wr64(s->w + 0x4e8, s->game_rows), wr32(s->w + 0x4f0, s->game_num), wr32(s->w + 0x4f4, s->game_max);
-        wr32(s->w + 0x4fc, s->game_stops);
-    }
+    unpin(c, p);
+    int cur = rd32(p->list + 0x540);
+    if (cur >= 0 && cur < vcount(p)) p->row[vrow(p, cur)].lit = 1;   // its look goes at the next open
+    Section *s = &p->sec;
+    wr64(s->w + 0x4e8, s->game_rows), wr32(s->w + 0x4f0, s->game_num), wr32(s->w + 0x4f4, s->game_max);
+    wr32(s->w + 0x4fc, s->game_stops);
     wr32(p->list + 0x5b0, p->game_nsec), wr32(p->list + 0x5e0, p->game_nrows);
     uint64_t sb = rd64(p->list + 0x5a0);
-    if (sb && p->heights && (rd64(sb + 0x518) == p->heights || rd64(sb + 0x518) == p->mheights)) {
+    if (sb && p->heights && rd64(sb + 0x518) == p->heights) {
         wr64(sb + 0x518, p->game_heights), wr32(sb + 0x520, p->game_hnum), wr32(sb + 0x524, p->game_hmax);
         wr32(sb + 0x548, p->game_hcount), *(float *)(uintptr_t)(sb + 0x550) = p->game_htotal;
     }
@@ -1119,14 +1180,14 @@ static void request_action(int tab, int row, int d);
 
 static PRow *current(Page *p) {
     int cur = rd32(p->list + 0x540);
-    return cur >= 0 && cur < vcount(p) ? &p->row[vfirst(p) + cur] : NULL;
+    return cur >= 0 && cur < vcount(p) ? &p->row[vrow(p, cur)] : NULL;
 }
 
 // Map controls' capture runs on the window thread, which takes the next key or gamepad input (menu.c).
 static int capturing(int a, int dev) { return menu_page_capturing() == 1 + a * 2 + dev; }
 
 // Map controls' input: left / right the column, A a capture (or Reset all, or Apply), X clears, Y applies, B goes back
-// to the main page with the changes kept.
+// to the group's Map controls row with the changes kept.
 static void map_input(Cpu *c, Page *p, int code) {
     PRow *row = current(p);
     const Row *sr = row && row->tab >= 0 ? &settings_tabs[row->tab].rows[row->row] : NULL;
@@ -1150,7 +1211,7 @@ static void map_input(Cpu *c, Page *p, int code) {
         g_wait_apply = 1;
         request_apply();
     } else if (code == CODE_B) {
-        set_view(c, p, 0);
+        set_view(c, p, p->back, map_row(p, p->back));
     }
     sync(c, p);
 }
@@ -1168,10 +1229,18 @@ static void list_input(Cpu *c) {
         c->x[0] = 1;
         return;
     }
-    if (!p || !p->active || code == CODE_UP || code == CODE_DOWN) {
+    if (!p || !p->active) {
         __attribute__((musttail)) return list_input_original(c);
     }
     Regs r;
+    if (code == CODE_UP || code == CODE_DOWN) {   // the game moves the cursor and scrolls; ours scrolls before a frame shows
+        list_input_original(c);
+        regs_save(c, &r);
+        sync(c, p);
+        pin(c, p);
+        regs_load(c, &r);
+        return;
+    }
     regs_save(c, &r);
     if (p->map) {
         map_input(c, p, code);
@@ -1196,7 +1265,8 @@ static void list_input(Cpu *c) {
         }
         sync(c, p);
     } else if (code == CODE_A && sr && sr->act == &settings_map_act) {
-        set_view(c, p, 1);
+        p->back = p->v;
+        set_view(c, p, p->ngroups, 0);
     } else if (code == CODE_A && sr && sr->act) {
         request_action(row->tab, row->row, 0);
     } else if ((code == CODE_A && row && row->tab < 0) || code == CODE_X || code == CODE_Y) {
@@ -1229,6 +1299,17 @@ static void menu_closed(Cpu *c) {
     rt_log("settings_page: PC Settings closed");
 }
 
+// L and R switch group, going round, as on the F1 panel's page: presses taken from input.c (so they follow the
+// player's bindings), acted on while the list takes input (+0x4e8 1) on a group with nothing else out.
+static void page_switch(Cpu *c, Page *p) {
+    uint64_t press = input_take_pressed(NPAD_L | NPAD_R);
+    int d = (press & NPAD_R ? 1 : 0) - (press & NPAD_L ? 1 : 0);
+    if (!d || p->map || p->ngroups < 2 || rd8(p->list + 0x4e8) != 1 || g_ask.ask || g_wait_apply || g_leave_now ||
+        menu_page_capturing())
+        return;
+    set_view(c, p, (p->v + d + p->ngroups) % p->ngroups, 0);
+}
+
 static void menu_tick(Cpu *c) {
     uint64_t gm = c->x[0], w = rd64(gm + 0x90), list = w ? rd64(w + 0x4e0) : 0;
     menu_tick_original(c);
@@ -1236,7 +1317,9 @@ static void menu_tick(Cpu *c) {
     if (p && p->active) {
         Regs r;
         regs_save(c, &r);
+        page_switch(c, p);
         sync(c, p);
+        pin(c, p);   // after the game's own scrolling too
         footer_sync(c, p, w);
         prompts_tick(c, list);
         if (g_leave_now && !g_ask.ask) {   // what B does with nothing left to apply

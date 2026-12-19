@@ -10,7 +10,8 @@ display choices before startup, restore a safe display, reset every setting and 
 
 The settings moved from an F1 panel into the game's own Options, as a PC Settings page made of the game's own Settings
 widgets: its sections, rows, help boxes, button bar and dialog, with the runtime's rows and text in them. Five groups
-cover 35 preferences, and Map controls shows its rows in the same list; the panel language, panel size and button
+cover 35 preferences, a page each that L and R switch between as the F1 panel's page switches tabs, and Map controls
+shows its rows in the same list; the panel language, panel size and button
 style rows went, since the page follows the game's language and the game's own buttons. The F1 panel keeps the
 runtime's own page as well, reached from its PC Settings item, with the same rows in tabs. The profile still uses settings.ini and existing names,
 and old lines for the removed rows are left alone. The default experience stays at 30 FPS with the game's texture
@@ -94,8 +95,14 @@ input, stick calibration, Wwise source routing, gain persistence, scheduler paus
 SDL audio.
 
 [tests/input/pc_settings.txt](../tests/input/pc_settings.txt) drives the page in the game from the title screen with
-keys sent through SDL alone and saves a shot of each group, Map controls, the leave prompt and the Options it returns
-to. On Windows with an RTX 4060, input scripts opened the page from the title screen and from the field's pause menu,
+keys sent through SDL alone, switching group with Q and E, and saves a shot of each group, Map controls, the leave
+prompt and the Options it returns to. Its run on Windows paged through every group and round from the last to the
+first with the open group highlighted in the tab names along the top, opened each at its first row, left only the row
+with the cursor looking focused when coming back to a group left on another row or on Apply, ignored E in Map controls
+and came back to the Map controls row from it, and showed the L / R Tab guide in the bar; a Spanish run with the Debug
+group on fit its six tab names in the section. Scrolling Graphics and Map controls down to the end and back up
+kept the tab bar at the top, a row at a time, with no row under it. On Windows with an RTX 4060, input scripts opened the page from the
+title screen and from the field's pause menu,
 went through every group, applied a restart-only value, greyed out FSR sharpness with the bilinear upscaler, used the
 leave prompt's Apply, Keep editing and Discard, got a failed save's reason with a read-only settings.ini, and opened
 and closed the page 21 times in a row with the quit panel opened and closed between. In Map controls they switched

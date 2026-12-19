@@ -317,6 +317,8 @@ static volatile uint64_t pressed;
 static PlatMutex latch_lock = PLAT_MUTEX_INIT;
 static uint64_t latch;      // latch_lock
 static int latch_left;      // latch_lock: polls the latch still shows in
+// The same presses for input_take_pressed (the PC Settings page's L and R), taken apart from the game's latch.
+static volatile uint64_t page_pressed;
 static volatile int32_t pad_axis[SDL_GAMEPAD_AXIS_COUNT];
 
 static void pad_clear(void) {
@@ -650,6 +652,7 @@ void input_sdl_event(const SDL_Event *e) {
             if (e->gbutton.down) {
                 __atomic_or_fetch(&pad_held, bit, __ATOMIC_RELAXED);
                 __atomic_or_fetch(&pressed, pad_bits(bit), __ATOMIC_RELAXED);
+                __atomic_or_fetch(&page_pressed, pad_bits(bit), __ATOMIC_RELAXED);
             }
             else __atomic_and_fetch(&pad_held, ~bit, __ATOMIC_RELAXED);
         }
@@ -662,8 +665,10 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_UP:
         if (e->key.repeat || e->key.scancode <= 0 || e->key.scancode >= SDL_SCANCODE_COUNT) break;
         key_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
-        if (e->type == SDL_EVENT_KEY_DOWN)
+        if (e->type == SDL_EVENT_KEY_DOWN) {
             __atomic_or_fetch(&pressed, key_act[e->key.scancode] & BUTTON_BITS, __ATOMIC_RELAXED);
+            __atomic_or_fetch(&page_pressed, key_act[e->key.scancode] & BUTTON_BITS, __ATOMIC_RELAXED);
+        }
         keys_publish();
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:   // the key-ups (and without background input the button releases) go elsewhere
@@ -682,6 +687,7 @@ void input_release(int resync) {
     plat_mutex_lock(&latch_lock);
     latch = latch_left = 0;
     __atomic_store_n(&pressed, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&page_pressed, 0, __ATOMIC_RELAXED);
     plat_mutex_unlock(&latch_lock);
     memset(key_down, 0, sizeof key_down);
     keys_publish();
@@ -830,6 +836,10 @@ static void pad_stick(int ax, int ay, int32_t *x, int32_t *y) {
     float k = (fminf(m, 1.0f) - dead) / (1.0f - dead) / m;
     *x = (int32_t)lrintf(fx * k * NPAD_STICK_MAX);
     *y = (int32_t)lrintf(fy * k * NPAD_STICK_MAX);
+}
+
+uint64_t input_take_pressed(uint64_t mask) {
+    return __atomic_fetch_and(&page_pressed, ~mask, __ATOMIC_RELAXED) & mask;
 }
 
 void input_poll(InputState *out) {

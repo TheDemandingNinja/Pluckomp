@@ -164,15 +164,18 @@ below the grid of the Options the pause menu opens in the field. On another vers
 `game_settings: not the v2.0.0 main; no PC Settings button in the game's menus` and the settings are edited in
 `settings.ini` or with the environment variables below. Closing the page returns to the game's Options.
 
-The page is the game's own Settings screen with the runtime's rows in it (`runtime/settings_page.c`): a section per
-group, Display, Graphics, Audio, Controls and Pluckomp, each ending in its Restore defaults row, and an Apply row at the
-end. Up / Down move through all of them and the list scrolls, Left / Right change a value, A picks an action row, Y or
-X applies and B leaves. The page reads the game's buttons as bound (Map controls below), so with the default keys the
-arrows, Enter, Y and Escape or Backspace work it. It takes no mouse. The box under the row with the cursor explains
-the row, and says why it is greyed, that the environment sets it or that it waits for a restart. The bar at the bottom
-keeps the game's button icons with the page's labels. The text follows the game's language: Spanish for `es` and
-`es-419`, English otherwise. The game's own Settings page, opened from its own button, is left as it was, and nothing
-on the PC Settings page writes the game's save or changes the game's own settings.
+The page is the game's own Settings screen with the runtime's rows in it (`runtime/settings_page.c`): a tab per group,
+Display, Graphics, Audio, Controls and Pluckomp, shown one at a time. The tabs are named side by side across the top
+between the L and R icons, the open one in the game's highlight colour, and each ends in its Restore defaults row and
+Apply. L / R (Q / E with the default keys) switch tab, going round from the last to the first, and open the next one at
+its first row; changes wait on every tab. Up / Down move, and a long tab scrolls a row at a time under the tab bar,
+which stays at the top; Left / Right change a value, A picks an action row, Y or X applies and B leaves. The page reads
+the game's buttons as bound (Map controls below), so with the default keys the arrows, Enter, Y and Escape or Backspace
+work it. It takes no mouse. The box under the row with the cursor explains the row, and says why it is greyed, that the
+environment sets it or that it waits for a restart. The bar at the bottom keeps the game's button icons with the page's
+labels, and an L / R Tab guide. The text follows the game's language: Spanish for `es` and `es-419`, English otherwise.
+The game's own Settings page, opened from its own button, is left as it was, and nothing on the PC Settings page writes
+the game's save or changes the game's own settings.
 
 A changed value is marked with `*` beside its label and does nothing yet: Apply (the row shows how many changes wait)
 saves every changed value, in any group, and puts it in effect. Leaving the page with changes asks, in the game's own
@@ -184,7 +187,7 @@ game again, and the F1 panel shows Restart to apply until the value is set back 
 row that has no effect with the other values (FSR sharpness with the bilinear upscaler, Window size in borderless mode)
 is greyed out, and its help box says why.
 
-**Restore defaults**, the last row of each group, stages the platform defaults for that group. Map controls has its
+**Restore defaults**, the row before Apply on each group, stages the platform defaults for that group. Map controls has its
 own **Reset all bindings**. Apply saves all groups together in one atomic write that keeps unrelated lines and
 comments. If it fails, a dialog gives the reason with **Apply again** and **OK**, and the changes stay pending. F11
 still toggles the window temporarily if the profile is read-only or the environment sets window mode.
@@ -200,7 +203,7 @@ then removes every setting from `settings.ini` (the PC Settings page's, the laun
 comments; the saves are not touched. Close the game first. These commands
 preserve unrelated profile keys. Environment variables still take priority.
 
-The Pluckomp group (the last on the page):
+The Pluckomp group (the last page):
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
@@ -271,7 +274,7 @@ mouse. Both start at 100%. The page offers 25% to 400%. Scripted stick input
 takes precedence. The physical stick setting leaves keyboard directions at full travel.
 
 The Controls group starts with Map controls, whose A (Enter) shows its rows in place of the page's (B returns to the
-Map controls row, keeping their changes until Apply or leaving PC Settings), then Controller, Rumble
+Map controls row, keeping their changes until Apply or leaving PC Settings; L / R do nothing there), then Controller, Rumble
 (`PLUCKOMP_RUMBLE`, see Input; on Apply), the dead zones, the inversions and the sensitivities above. Map controls has
 a row per Switch button and stick direction, then Reset all bindings and Apply. Its title names the column it shows,
 the keyboard's or the gamepad's, and Left / Right switch between them. A (Enter) on a row waits for a key (keyboard
@@ -413,14 +416,14 @@ included, as `<name>.png` in `PLUCKOMP_SHOTS_DIR`.
 `tests/input/title_a.txt` leaves the title screen (see the roadmap, Milestone 5); `tests/input/level_skip.txt` also
 skips the intro movie and the opening cutscenes and has the first level in control by present 4000.
 `tests/input/load_save.txt` continues the story a `level_skip.txt` run saved (see Saves). `tests/input/pc_settings.txt`
-opens the PC Settings page from the title screen, works it with the keyboard alone, saves a shot of each group, Map
-controls and the leave prompt, and leaves without applying (its header says what the log shows). They expect what they were written for: `title_a.txt`,
+opens the PC Settings page from the title screen, works it with the keyboard alone (Q and E switch group), saves a shot
+of each group, Map controls and the leave prompt, and leaves without applying (its header says what the log shows). They expect what they were written for: `title_a.txt`,
 `level_skip.txt` and `pc_settings.txt` an empty profile, `load_save.txt` one with that save, so give each check its own
 `--profile`. `pc_settings.txt` needs a window (not `--null-gfx`) for its shots:
 
 ```
 set PLUCKOMP_SHOTS_DIR=..\runs
-pluckomp.exe --frames 2900 --profile ..\empty --input-script ..\..\tests\input\pc_settings.txt
+pluckomp.exe --frames 3000 --profile ..\empty --input-script ..\..\tests\input\pc_settings.txt
 ```
 
 ## Saves
