@@ -68,19 +68,12 @@ int32_t input_bind_default(int a, int dev);
 // 1 when the menu may capture code for a binding on dev: not F1, F11 or Escape (the menu's own, Escape cancels a
 // capture), not the gamepad's Guide (the menu's too). A default may still hold Escape.
 int input_bind_code_ok(int dev, int code);
-// The binding as the menu shows it ("RETURN / SPACE", "NONE"), fitting max_chars.
+// The binding as Map controls shows it ("RETURN / SPACE", "NONE"), cut to max_chars.
 void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_chars);
-// The menu's hint for switching tabs: the open gamepad's shoulder buttons by its type ("L1/R1", "LB/RB",
-// "L / R"), the keys Q / E without one. At most as wide as "Q / E", which fits beside the Debug tab.
-const char *input_shoulder_text(void);
 // Window thread: the Switch buttons and stick directions (NpadButton bits, the stick directions from bit 16) a key or
-// gamepad button press is bound to, 0 for other events. The PC Settings page reads the game's A, B, L, R and
-// directions with it, so it follows the player's bindings.
+// gamepad button press is bound to, 0 for other events. The quit panel reads the game's A, B and directions with it,
+// so it follows the player's bindings.
 uint64_t input_event_buttons(const union SDL_Event *e);
-// A hint's name for action a: the Switch button's ("A") with a gamepad open, as the game's hints, else the first key
-// bound to it ("Return").
-const char *input_button_hint(int a, char *buf, size_t cap);
-enum { INPUT_ACT_A, INPUT_ACT_B, INPUT_ACT_X, INPUT_ACT_Y, INPUT_ACT_L, INPUT_ACT_R };   // input_action_label order
 // Format a binding for cfg_save. An empty value restores its default.
 void input_bind_value(int a, int dev, int32_t packed, char *v, size_t cap);
 // Window thread: reads every binding from the settings and puts it in effect (input_sdl_init, the menu's Apply).

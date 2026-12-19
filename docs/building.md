@@ -122,7 +122,7 @@ triggers ZL and ZR, Start and Back are + and -.
 
 The controller's two vibration motors are the gamepad's rumble: the game's low band (160 Hz) drives the gamepad's low
 frequency motor and its high band (320 Hz) the high frequency one, the stronger of the left and right motors in each.
-`PLUCKOMP_RUMBLE` (the Controls tab's Rumble row) scales it in percent: `0` (Off), `50` (Low), `100` (Normal, the
+`PLUCKOMP_RUMBLE` (the Controls group's Rumble row) scales it in percent: `0` (Off), `50` (Low), `100` (Normal, the
 default), `150` (Strong); by hand 0 to 200. The gamepad stays still while another window has the focus, unless
 Gamepad in background is on. A gamepad SDL cannot rumble is logged once (`input: gamepad ... cannot rumble`).
 
@@ -156,31 +156,34 @@ below the grid of the Options the pause menu opens in the field. On another vers
 `game_settings: not the v2.0.0 main; no PC Settings button in the game's menus` and the settings are edited in
 `settings.ini` or with the environment variables below. Closing the page returns to the game's Options.
 
-The page has five tabs, Display, Graphics, Audio, Controls and Pluckomp; L / R (Q / E, Page Up / Page Down) switch them,
-and the hints either side of the tabs name the connected gamepad's shoulder buttons. The page reads the game's own
-buttons as bound (Map controls below): Up / Down move between the rows and the Apply row under them, Left / Right change
-a value, A steps it forward or picks an action, B leaves. Enter, Escape, the arrows and Page Up / Page Down work besides,
-whatever the bindings, so a rebinding cannot lock the keyboard out. The page takes no mouse. The bar at its bottom
-names the buttons it answers to. Its text follows the game's language: Spanish for `es` and `es-419`, English
-otherwise (the font is ASCII, so the Spanish has no accents).
+The page is the game's own Settings screen with the runtime's rows in it (`runtime/settings_page.c`): a section per
+group, Display, Graphics, Audio, Controls and Pluckomp, each ending in its Restore defaults row, and an Apply row at the
+end. Up / Down move through all of them and the list scrolls, Left / Right change a value, A picks an action row, Y or
+X applies and B leaves. The page reads the game's buttons as bound (Map controls below), so with the default keys the
+arrows, Enter, Y and Escape or Backspace work it. It takes no mouse. The box under the row with the cursor explains
+the row, and says why it is greyed, that the environment sets it or that it waits for a restart. The bar at the bottom
+keeps the game's button icons with the page's labels. The text follows the game's language: Spanish for `es` and
+`es-419`, English otherwise. The game's own Settings page, opened from its own button, is left as it was, and nothing
+on the PC Settings page writes the game's save or changes the game's own settings.
 
-A changed value shows in yellow and does nothing yet: **Apply (N changes)** saves every changed value, on any tab, and
-puts it in effect. Leaving the page with changes asks **Apply**, **Discard** or **Keep editing**. The choices go to
-`settings.ini` in the profile (`name = value` lines, the `PLUCKOMP_` prefix optional), which is read at start; an
-environment variable of the same name wins, and its row shows in orange with a note. The "Applies" column says when an
-applied value takes effect. A "next start" value applied while the game runs shows `(restart)` beside it in orange,
-its help line says to quit and start the game again, and the F1 panel shows Restart to apply until the value is set
-back to the one the game started with. A row that has no effect with the other values (FSR sharpness with the bilinear
-upscaler, Window size in borderless mode) is greyed out, and its help line says why.
+A changed value is marked with `*` beside its label and does nothing yet: Apply (the row shows how many changes wait)
+saves every changed value, in any group, and puts it in effect. Leaving the page with changes asks, in the game's own
+dialog, **Apply**, **Keep editing** or **Discard**; B there keeps editing. The choices go to `settings.ini` in the
+profile (`name = value` lines, the `PLUCKOMP_` prefix optional), which is read at start; an environment variable of the
+same name wins, and its row is greyed with a note. The "Applies" column says when an applied value takes effect. A
+"next start" value applied while the game runs shows `(restart)` beside it, its help box says to quit and start the
+game again, and the F1 panel shows Restart to apply until the value is set back to the one the game started with. A
+row that has no effect with the other values (FSR sharpness with the bilinear upscaler, Window size in borderless mode)
+is greyed out, and its help box says why.
 
-**Restore defaults**, the last row of each tab, stages the platform defaults for that tab. Map controls has its own
-**Reset all bindings**. Apply saves all tabs together in one atomic write that keeps unrelated lines and comments. If
-it fails, a prompt gives the reason and the changes stay pending for a retry. F11 still toggles the window temporarily
-if the profile is read-only or the environment sets window mode.
+**Restore defaults**, the last row of each group, stages the platform defaults for that group. Map controls has its
+own **Reset all bindings**. Apply saves all groups together in one atomic write that keeps unrelated lines and
+comments. If it fails, a dialog gives the reason with **Apply again** and **OK**, and the changes stay pending. F11
+still toggles the window temporarily if the profile is read-only or the environment sets window mode.
 
-When a window mode or resolution changes, Apply asks within 15 seconds whether to keep the new display. A (Enter) saves
-the whole batch; B (Escape), F1 or the timeout restores the previous display, and the edits stay staged for adjustment
-or discard. F11 is an immediate shortcut outside this prompt.
+When a window mode or resolution changes, Apply asks within 15 seconds, in the game's dialog with the seconds left,
+whether to keep the new display. **Keep** saves the whole batch; **Revert** (or B) and the timeout restore the previous
+display, and the edits stay staged for adjustment or discard. F11 is an immediate shortcut outside this prompt.
 
 In launcher Settings, cycle the startup mode and size, type an FPS cap or use minus and plus, then choose
 **Save display**. Clicking the FPS value clears that edit. **Safe display** writes windowed 1280x720, 30 FPS,
@@ -189,7 +192,7 @@ then removes every setting from `settings.ini` (the PC Settings page's, the laun
 comments; the saves are not touched. Close the game first. These commands
 preserve unrelated profile keys. Environment variables still take priority.
 
-The Pluckomp tab (the last on the page):
+The Pluckomp group (the last on the page):
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
@@ -199,7 +202,7 @@ The Pluckomp tab (the last on the page):
 | Gamepad in background | `PLUCKOMP_BACKGROUND_INPUT` | `0` (default), `1`: the gamepad keeps controlling the game while another window has the focus (with Run in background on); the keyboard stays the game window's | on Apply |
 | FPS overlay | `PLUCKOMP_FPS_OVERLAY` | `0` (default), `1`: the game's presents per second and mean frame time over half a second, in the window's top left corner | on Apply |
 
-The Display tab:
+The Display group:
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
@@ -210,7 +213,7 @@ The Display tab:
 | Frame limit | `PLUCKOMP_FPS_LIMIT` | 30 (default), 40, 45, 60, 75, 90, 120, 144, 165, 200, 240, `display` (the monitor's rate, up to 240), `unlimited` (no pacing). Any other whole number from 30 to 240, typed into `settings.ini` or the launcher, works too and shows as Custom (N FPS); Left / Right from it step to the nearest preset; a number is held to 240 at most. A limit the refresh rate is not a multiple of judders: each frame stays up for a whole number of refreshes, so 30 on a 40 Hz display shows frames for 1, 1 and 2 refreshes, 40 on 60 Hz for 1 and 2, 30 on 75 Hz for 2 and 3 | on Apply |
 | VSync | `PLUCKOMP_VK_PRESENT` | `mailbox` (default, shown as Fast: no tearing, no waiting, frames the monitor cannot show are dropped), `fifo` (On: each present waits for the monitor), `immediate` (Off: may tear). A mode the driver does not offer falls back to `fifo`, and the row shows the mode in use after the one chosen. On Linux, Fast on a driver without mailbox (NVIDIA under X11) uses FIFO_LATEST_READY when the driver has `VK_EXT_present_mode_fifo_latest_ready`, which also shows each frame whole at a refresh and drops the ones the display cannot show; the row reads Fast (latest ready). Gamescope (the Steam Deck's Game Mode) offers mailbox, `fifo_latest_ready` and `fifo` but not `immediate`, so Off gets On there; it composites every frame, so nothing tears under it | on Apply (a new swapchain) |
 
-The Graphics tab:
+The Graphics group:
 
 | Row | Setting | Values | Applies |
 | --- | --- | --- | --- |
@@ -226,7 +229,7 @@ Color adjustments use the 8-bit RGBA or BGRA swapchain after the game image and 
 Neutral settings skip this pass. The raw game texture captured by --shot excludes these adjustments.
 Use the menu test hook or an input script's `SHOT=` for captures of the final display.
 
-The Audio tab controls the shared SDL playback device. Disabling the device with PLUCKOMP_AUDIO=0 disables
+The Audio group controls the shared SDL playback device. Disabling the device with PLUCKOMP_AUDIO=0 disables
 these controls. All three volume levels start at 100% and step by 5% down to zero.
 
 | Row | Setting | Scope | Applies |
@@ -256,19 +259,21 @@ It does not provide native pointer input. Gyro aiming is not offered, since it c
 emulated stick.
 
 PLUCKOMP_STICK_SENSITIVITY and PLUCKOMP_MOUSE_SENSITIVITY independently scale the physical right stick and the
-mouse. Both start at 100%. The panel offers 25% to 400%. Scripted stick input
+mouse. Both start at 100%. The page offers 25% to 400%. Scripted stick input
 takes precedence. The physical stick setting leaves keyboard directions at full travel.
 
-The Controls tab starts with Map controls, whose A (Enter) opens a page of its own (B returns to the Controls tab,
-keeping its changes until Apply or leaving PC Settings), then Controller, Rumble (`PLUCKOMP_RUMBLE`, see Input; on
-Apply), the dead zones, the inversions and the sensitivities above. The Map controls page has a row per Switch button
-and stick direction with its keys and its gamepad inputs. Up / Down move (the list scrolls), Left / Right pick the
-keyboard or the gamepad column. A (Enter) on a cell waits for a key (keyboard column) or a gamepad button or trigger
-(gamepad column): the one pressed becomes that row's only input in the column, and leaves any other row that had it.
-Escape or an input of the other kind cancels; F1, F11, Escape and Guide cannot be bound. X (Delete) clears a cell. Reset
-all bindings sets every row back to the defaults above. Like the tabs, changes show in yellow until Apply. The face
-buttons show the connected gamepad's own labels where SDL knows them (an Xbox pad's bottom button shows as A). The
-sticks themselves stay the gamepad's sticks. A new binding of A, B, L or R also moves the page's own controls with it.
+The Controls group starts with Map controls, whose A (Enter) shows its rows in place of the page's (B returns to the
+Map controls row, keeping their changes until Apply or leaving PC Settings), then Controller, Rumble
+(`PLUCKOMP_RUMBLE`, see Input; on Apply), the dead zones, the inversions and the sensitivities above. Map controls has
+a row per Switch button and stick direction, then Reset all bindings and Apply. Its title names the column it shows,
+the keyboard's or the gamepad's, and Left / Right switch between them. A (Enter) on a row waits for a key (keyboard
+column) or a gamepad button or trigger (gamepad column): the one pressed becomes that row's only input in the column,
+and leaves any other row that had it. Escape or an input of the other kind cancels; F1, F11, Escape and Guide cannot
+be bound. X clears the row's inputs in the column. Reset all bindings sets every row back to the defaults above. As on
+the rest of the page, a changed row is marked with `*` until Apply. The face buttons show the connected gamepad's own
+labels where SDL knows them (an Xbox pad's bottom button shows as A). In the gamepad column the stick directions are
+greyed: the sticks themselves stay the gamepad's sticks. A new binding of A, B, X, Y or the d-pad also moves the
+page's own controls with it.
 
 The bindings go to `settings.ini` as `key_<name>` and `pad_<name>` (`PLUCKOMP_KEY_<NAME>`, `PLUCKOMP_PAD_<NAME>`;
 only those that differ from the default), names A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP DOWN LEFT RIGHT and,
@@ -369,18 +374,17 @@ their movement takes 1/30 s for a frame (its stuck checks, the move target), the
 After building, run `python tests/settings_test.py build/<title>-v<version>` to test settings with a temporary
 profile, virtual controllers and SDL dummy audio and video. This uses the compiled objects and requires no game window.
 
-`PLUCKOMP_MENU_TEST=N` opens the F1 panel at present N, then the PC Settings page at each tab, Map controls and the
-leave prompt, and saves each as `menu-test-<page>.png` (`quit`, `display`, ..., `map-controls`, `leave`, in
-`PLUCKOMP_MENU_TEST_DIR`, default the working directory); it closes them 30 presents after the last and saves no
-setting. A page is shot once the present thread has painted it, and the next page waits for the saved shot (and at
-least 10 presents), so slow presents after a load cannot shift the pages (runtime/menu.c menu_test_frame).
+`PLUCKOMP_MENU_TEST=N` opens the F1 panel at present N and saves it as `menu-test-quit.png` (in
+`PLUCKOMP_MENU_TEST_DIR`, default the working directory) once the present thread has painted it; it closes the panel
+30 presents later and saves no setting (runtime/menu.c menu_test_frame). The PC Settings page is the game's widgets,
+which `tests/input/pc_settings.txt` shoots (below).
 
-The PC Settings page has a hidden Debug tab for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
+The PC Settings page has a hidden Debug group for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
 `debug_menu = 1` typed into `settings.ini` in the profile turns it on, read at start; nothing else does, and the menu
-never writes it. The log then says `debug: menu enabled by settings.ini` and the page and the F1 panel show DEBUG in
-their corner.
+never writes it. The log then says `debug: menu enabled by settings.ini`, the page shows the Debug group last and the F1
+panel shows DEBUG in its corner.
 Unlock changes the loaded save (a game save made while it is on keeps it). `PLUCKOMP_DEBUG_TEST=<present>:<action>,...`
-runs its actions headless (`save`, `return`, `up`, `unlock`, `unlock0`, `warp=<label>`) once the tab is on.
+runs its actions headless (`save`, `return`, `up`, `unlock`, `unlock0`, `warp=<label>`) once the group is on.
 
 An input script (`--input-script FILE`) holds buttons on given presents. One entry per line, `#` starts a comment:
 
@@ -400,14 +404,14 @@ included, as `<name>.png` in `PLUCKOMP_SHOTS_DIR`.
 `tests/input/title_a.txt` leaves the title screen (see the roadmap, Milestone 5); `tests/input/level_skip.txt` also
 skips the intro movie and the opening cutscenes and has the first level in control by present 4000.
 `tests/input/load_save.txt` continues the story a `level_skip.txt` run saved (see Saves). `tests/input/pc_settings.txt`
-opens the PC Settings page from the title screen, saves a shot of each tab, Map controls and the leave prompt, and
-leaves without applying (its header says what the log shows). They expect what they were written for: `title_a.txt`,
+opens the PC Settings page from the title screen, works it with the keyboard alone, saves a shot of each group, Map
+controls and the leave prompt, and leaves without applying (its header says what the log shows). They expect what they were written for: `title_a.txt`,
 `level_skip.txt` and `pc_settings.txt` an empty profile, `load_save.txt` one with that save, so give each check its own
 `--profile`. `pc_settings.txt` needs a window (not `--null-gfx`) for its shots:
 
 ```
 set PLUCKOMP_SHOTS_DIR=..\runs
-pluckomp.exe --frames 2000 --profile ..\empty --input-script ..\..\tests\input\pc_settings.txt
+pluckomp.exe --frames 2900 --profile ..\empty --input-script ..\..\tests\input\pc_settings.txt
 ```
 
 ## Saves

@@ -43,5 +43,5 @@ void settings_reset_tab(int tab);               // stages the tab's defaults
 int settings_commit(void);   // saves every change and runs the hooks; 0 when the save failed (changes kept)
 void settings_apply(void);   // Apply: previews a window mode or size change first, else commits
 void settings_preview_finish(int keep);
-// Provided by the settings screen (menu.c): after a commit succeeded.
+// Provided by menu.c: after a commit succeeded.
 void settings_after_commit(void);

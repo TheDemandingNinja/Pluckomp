@@ -539,7 +539,7 @@ static const char *row_help(const Page *p, PRow *r, char *buf, size_t cap) {
 // The texts each row shows, from the model: label (marked * while its change waits for Apply), value, greyed rows,
 // "(restart)" after a value read only at the start, and the focused row's help.
 static void sync(Cpu *c, Page *p) {
-    char buf[96], lab[96], val[128];
+    char buf[96], lab[96], val[128], vbuf[128];
     if (p->map) {   // the first section's title: Map controls and its column
         snprintf(buf, sizeof buf, "%s: %s", menu_label("Map controls"),
                  p->col == BIND_PAD ? es("gamepad", "mando") : es("keyboard", "teclado"));
@@ -599,12 +599,12 @@ static void sync(Cpu *c, Page *p) {
         set_label(c, r, lab);
         int idx = settings_shown_index(r->tab, r->row), changed = 0;
         for (int k = 0; k < row->n; k++) {
-            const char *s = menu_label(settings_row_text(row, k, buf, sizeof buf));
+            const char *s = menu_value(settings_row_text(row, k, buf, sizeof buf), vbuf, sizeof vbuf);
             uint64_t e = rd64(r->value + 0x528) + (uint64_t)k * 0x18, t = text(c, s);
             if (t && rd64(e) != rd64(t)) put_choice(c, r->value, k, s), changed = 1;
         }
         int due = !pending && settings_restart_due(r->tab, r->row);
-        const char *v = menu_label(settings_row_text(row, idx, buf, sizeof buf));
+        const char *v = menu_value(settings_row_text(row, idx, buf, sizeof buf), vbuf, sizeof vbuf);
         if (due) snprintf(val, sizeof val, "%s %s", v, es("(restart)", "(reiniciar)"));
         else snprintf(val, sizeof val, "%s", v);
         if (idx != r->shown || changed || strcmp(val, r->value_text)) {

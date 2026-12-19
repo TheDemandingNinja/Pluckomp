@@ -1,8 +1,9 @@
-// Spanish text for the PC Settings page (settings_page.c), the host's panels (menu.c) and the PC Settings button's label
+// Spanish text for the PC Settings page (settings_page.c), the quit panel (menu.c) and the PC Settings button's label
 // (game_settings.c), which follow the game's language (ov_language): Spanish for es and es-419, English otherwise. The
-// strings are UTF-8 with their accents for the game's font; the host panels' font is ASCII, so menu.c draws them through
-// menu_ascii. Profile keys, input names and screenshot names stay as they are; a missing string falls back to English.
+// strings are UTF-8 with their accents for the game's font; the quit panel's font is ASCII, so menu.c draws them
+// through menu_ascii. Profile keys, input names and screenshot names stay as they are; a missing string falls back to English.
 #pragma once
+#include <stdio.h>
 #include <string.h>
 #include "ov.h"
 
@@ -84,7 +85,7 @@ static inline const char *menu_label(const char *name) {
     return name;
 }
 
-// s with its accented letters as plain ones and ¿ ¡ left out, for the host panels' ASCII font (a few buffers in turn,
+// s with its accented letters as plain ones and ¿ ¡ left out, for the quit panel's ASCII font (a few buffers in turn,
 // for the window thread only).
 static inline const char *menu_ascii(const char *s) {
     static char buf[4][512];
@@ -104,6 +105,41 @@ static inline const char *menu_ascii(const char *s) {
     }
     o[k] = 0;
     return o;
+}
+
+// A row's value as settings_model.c settings_row_text builds it, which may add live state to a choice's name ("On, now
+// 75%", "Custom (117 FPS)", "FSR 3.1 (using FSR 1)"): the name and the added words in Spanish, in buf.
+static inline const char *menu_value(const char *v, char *buf, size_t cap) {
+    if (!menu_spanish()) return v;
+    static const struct { const char *en, *es; } heads[] = {
+        {"On, now ", "Sí, ahora "}, {"Custom (", "Personalizado ("}, {"Display (", "Pantalla ("},
+    }, tails[] = {
+        {" (using FSR 1)", " (usa FSR 1)"}, {" (latest ready)", " (la última lista)"},
+    };
+    size_t n = strlen(v);
+    for (unsigned i = 0; i < sizeof heads / sizeof *heads; i++)
+        if (!strncmp(v, heads[i].en, strlen(heads[i].en))) {
+            snprintf(buf, cap, "%s%s", heads[i].es, v + strlen(heads[i].en));
+            return buf;
+        }
+    for (unsigned i = 0; i < sizeof tails / sizeof *tails; i++) {
+        size_t t = strlen(tails[i].en);
+        if (n > t && !strcmp(v + n - t, tails[i].en)) {
+            char name[64];
+            snprintf(name, sizeof name, "%.*s", (int)(n - t), v);
+            snprintf(buf, cap, "%s%s", menu_label(name), tails[i].es);
+            return buf;
+        }
+    }
+    const char *got = strstr(v, " (got ");
+    if (got && n && v[n - 1] == ')') {   // "<asked> (got <given>)"
+        char asked[64], given[64];
+        snprintf(asked, sizeof asked, "%.*s", (int)(got - v), v);
+        snprintf(given, sizeof given, "%.*s", (int)(v + n - 1 - (got + 6)), got + 6);
+        snprintf(buf, cap, "%s (se obtuvo %s)", menu_label(asked), menu_label(given));
+        return buf;
+    }
+    return menu_label(v);
 }
 
 static inline const char *menu_help(const char *key, const char *fallback) {

@@ -1,5 +1,5 @@
-// Run with tests/settings_test.py. Exercise the menu, the settings model and the device hooks without opening a game
-// window.
+// Run with tests/settings_test.py. Exercise the settings model as the PC Settings page drives it, the quit panel, Map
+// controls' capture and the device hooks without opening a game window.
 #include <assert.h>
 #include "ov.h"
 #define main game_main
@@ -12,6 +12,12 @@
 #include "audio_sdl.c"
 #include "gfx_window_sdl.c"
 #include "settings_ini.h"
+
+// Left / right (wrap 0) or A (wrap 1) on a row, as the page sends them (settings_page.c list_input): a row with no
+// effect takes none.
+static void page_step(int tab, int row, int d, int wrap) {
+    if (!settings_row_unused(&settings_tabs[tab].rows[row])) settings_step(tab, row, d, wrap);
+}
 
 // The launcher's Reset game settings (installer/src/main.c reset_game_settings) and Save display use these.
 static void test_ini_reset(void) {
@@ -125,15 +131,18 @@ int main(int argc, char **argv) {
     assert(!cfg_set("debug_menu", "1"));
     test_ini_reset();
     if (cfg_file_get("PLUCKOMP_LANG") && !strcmp(cfg_value("PLUCKOMP_LANG"), "es")) {
-        // The page follows the game's language: every row has Spanish help, and its label fits beside its value.
+        // The page follows the game's language: every row with values has Spanish help, and every label its Spanish.
         assert(menu_spanish());
-        for (int t = 0; t < settings_tab_count(); t++)
+        for (int t = 0; t < TAB_MAX; t++)
             for (int i = 0; i < settings_tabs[t].n; i++) {
                 const Row *r = &settings_tabs[t].rows[i];
-                assert(ui_text_w(menu_label(r->label ? r->label : "")) < VALUE_X - MARGIN - 8);
                 if (r->choices) assert(menu_help(r->key, NULL));
-                if (r->choices) assert(wrap_lines(menu_help(r->key, NULL), PAGE_W - 2 * MARGIN - 8) <= DESC_LINES);
+                if (r->label) assert(menu_label(r->label) != r->label || !strcmp(r->label, "VSync"));
             }
+        char vb[64];
+        assert(!strcmp(menu_value("On, now 75%", vb, sizeof vb), "Sí, ahora 75%"));
+        assert(!strcmp(menu_value("Custom (117 FPS)", vb, sizeof vb), "Personalizado (117 FPS)"));
+        assert(!strcmp(menu_value("Fullscreen (got Borderless)", vb, sizeof vb), "Pantalla completa (se obtuvo Sin bordes)"));
         return 0;
     }
     if (cfg_file_get("PLUCKOMP_LANG")) {
@@ -180,38 +189,25 @@ int main(int argc, char **argv) {
     audio_apply_volume();
     assert(SDL_GetAudioStreamGain(dev->stream) == 0.5f && SDL_GetAudioStreamGain(movie->stream) == 0.75f);
     audio_dev_close(movie);
-    // The PC Settings page, as the game's button opens it. Audio: master 95, music 95, voices 90, effects 85.
-    set_open(1, SCREEN_SETTINGS);
-    assert(ld(&g_tab) == TAB_DISPLAY && ld(&g_row) == 0);
-    switch_tab(1);
-    switch_tab(1);
-    assert(ld(&g_tab) == TAB_AUDIO && !strcmp(settings_tabs[TAB_AUDIO].rows[0].key, "PLUCKOMP_VOLUME"));
-    change(-1, 0);
-    for (int i = 2; i <= 4; ++i) {
-        set_row(i);
-        for (int step = 1; step < i; ++step) change(-1, 0);
-    }
-    // The keys the page reads: the game's A, B and L as bound, and Enter besides
-    SDL_Event press = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_Q}};
-    assert(input_of(&press) == IN_PREV);
-    press.key.scancode = SDL_SCANCODE_BACKSPACE;
+    // The PC Settings page's changes. Audio: master 95, music 95, voices 90, effects 85.
+    page_step(TAB_AUDIO, 0, -1, 0);
+    for (int i = 2; i <= 4; ++i)
+        for (int step = 1; step < i; ++step) page_step(TAB_AUDIO, i, -1, 0);
+    // The keys the quit panel reads: the game's A and B as bound, and Enter besides
+    SDL_Event press = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_BACKSPACE}};
     assert(input_of(&press) == IN_BACK);
     press.key.scancode = SDL_SCANCODE_KP_ENTER;
     assert(input_of(&press) == IN_OK);
     // Display: a frame limit typed into settings.ini shows as Custom and steps to the presets either side
-    switch_tab(-1);
-    switch_tab(-1);
-    assert(ld(&g_tab) == TAB_DISPLAY);
     const Row *limit = &settings_tabs[TAB_DISPLAY].rows[4];
     assert(!strcmp(limit->key, "PLUCKOMP_FPS_LIMIT"));
     assert(cfg_set("fps_limit", "117"));
     char buf[64];
     assert(!strcmp(settings_row_text(limit, settings_shown_index(TAB_DISPLAY, 4), buf, sizeof buf), "Custom (117 FPS)"));
-    set_row(4);
-    change(1, 0);
+    page_step(TAB_DISPLAY, 4, 1, 0);
     assert(!strcmp(settings_shown_value("PLUCKOMP_FPS_LIMIT"), "120"));
     settings_discard();
-    change(-1, 0);
+    page_step(TAB_DISPLAY, 4, -1, 0);
     assert(!strcmp(settings_shown_value("PLUCKOMP_FPS_LIMIT"), "90"));
     settings_discard();
     gfx_window_set_refresh(165);
@@ -220,115 +216,89 @@ int main(int argc, char **argv) {
     gfx_window_set_refresh(360);
     assert(frame_display_limit() == 240);
     // Window mode borderless leaves the size without effect; a mode that cannot be set fails and keeps the changes
-    set_row(0);
-    change(1, 0);
+    page_step(TAB_DISPLAY, 0, 1, 0);
     assert(settings_row_unused(&settings_tabs[TAB_DISPLAY].rows[1]));
-    set_row(1);
-    change(-1, 0);
-    pick();   // on the Window size row: steps it
-    set_row(settings_tabs[TAB_DISPLAY].n);
-    pick();   // Apply
+    page_step(TAB_DISPLAY, 1, -1, 0);
+    page_step(TAB_DISPLAY, 1, 1, 1);
+    settings_apply();
     assert(ld(&settings_save_failed) == 2 && settings_any_pending() && !cfg_file_get("PLUCKOMP_WINDOW_SIZE"));
-    assert(ld(&g_prompt) == PROMPT_FAILED);
-    act(IN_OK);
-    assert(ld(&g_prompt) == PROMPT_NONE && settings_any_pending());
     assert(SDL_InitSubSystem(SDL_INIT_VIDEO));
     g_window_tid = plat_thread_id();
     g_win = SDL_CreateWindow("Settings test", 640, 360, SDL_WINDOW_HIDDEN);
     assert(g_win);
-    // The display prompt: it reverts when it times out, and Enter keeps the new size
-    apply();
+    // The display prompt: it reverts when it times out (menu_check_display), and its Keep keeps the new size
+    settings_apply();
     assert(menu_previewing() && gfx_cfg_window_mode() == WINDOW_MODE_WINDOWED);
     __atomic_store_n(&settings_preview_until, 1, __ATOMIC_RELEASE);
     menu_check_display();
     assert(!menu_previewing() && gfx_cfg_window_mode() == WINDOW_MODE_WINDOWED && settings_any_pending());
-    reset_tab();
+    settings_reset_tab(TAB_DISPLAY);
     assert(!settings_row_unused(&settings_tabs[TAB_DISPLAY].rows[1]));
-    set_row(1);
-    change(-1, 0);
-    apply();
+    page_step(TAB_DISPLAY, 1, -1, 0);
+    settings_apply();
     assert(menu_previewing() && !cfg_file_get("PLUCKOMP_WINDOW_SIZE"));
-    SDL_Event confirm = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_RETURN}};
-    assert(menu_sdl_event(&confirm));
+    settings_preview_finish(1);
     assert(!menu_previewing() && !settings_any_pending() && !strcmp(cfg_value("PLUCKOMP_WINDOW_SIZE"), "1600x900"));
     int sw, sh;
     assert(SDL_GetWindowSizeInPixels(g_win, &sw, &sh));
-    assert(panel_scale(SCREEN_SETTINGS, sw, sh) > 0 && panel_scale(SCREEN_QUIT, sw, sh) > 0);
-    // The page takes no mouse: the wheel neither scrolls nor changes a value
-    switch_tab(1);
-    switch_tab(1);
-    switch_tab(1);
-    assert(ld(&g_tab) == TAB_CONTROLS);
+    assert(panel_scale(sw, sh) > 0);
+    // With the quit panel closed the mouse goes to the game
     SDL_Event wheel = {.wheel = {.type = SDL_EVENT_MOUSE_WHEEL, .windowID = SDL_GetWindowID(g_win),
                                   .mouse_x = sw / 2.f, .mouse_y = sh / 2.f, .y = -1}};
-    assert(menu_sdl_event(&wheel) && ld(&g_scroll) == 0 && !settings_any_pending());
+    assert(!menu_sdl_event(&wheel));
     SDL_DestroyWindow(g_win);
     g_win = NULL;
-    // Leaving with changes asks; Discard drops them and closes the page
-    set_row(4);
-    change(1, 0);
-    back();
-    assert(ld(&g_open) && ld(&g_prompt) == PROMPT_LEAVE);
-    act(IN_BACK);
-    assert(ld(&g_open) && ld(&g_prompt) == PROMPT_NONE && settings_any_pending());
-    back();
-    act(IN_RIGHT);
-    act(IN_OK);
-    assert(!ld(&g_open) && !settings_any_pending());
-    // F1 opens the quit panel, which the page's button request waits behind
+    // Discard drops the changes
+    page_step(TAB_DISPLAY, 4, 1, 0);
+    assert(settings_any_pending());
+    settings_discard();
+    assert(!settings_any_pending());
+    // F1 opens the quit panel and closes it
     SDL_Event f1 = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_F1}};
-    assert(menu_sdl_event(&f1) && ld(&g_open) && ld(&g_screen) == SCREEN_QUIT);
+    assert(menu_sdl_event(&f1) && ld(&g_open));
     assert(menu_sdl_event(&f1) && !ld(&g_open));
     // The changes the second run checks: game aspect 21:9, anisotropic 2x, the audio levels, right dead zone 15, A on
     // the V key; and Mute in background and Invert right stick Y, which the focus and stick checks below need
-    set_open(1, SCREEN_SETTINGS);
-    set_row(2);
-    change(1, 0);
-    switch_tab(1);
-    set_row(4);
-    change(1, 0);
-    switch_tab(1);
-    change(-1, 0);
-    for (int i = 2; i <= 4; ++i) {
-        set_row(i);
-        for (int step = 1; step < i; ++step) change(-1, 0);
-    }
-    set_row(6);
+    page_step(TAB_DISPLAY, 2, 1, 0);
+    page_step(TAB_GRAPHICS, 4, 1, 0);
+    page_step(TAB_AUDIO, 0, -1, 0);
+    for (int i = 2; i <= 4; ++i)
+        for (int step = 1; step < i; ++step) page_step(TAB_AUDIO, i, -1, 0);
     assert(!strcmp(settings_tabs[TAB_AUDIO].rows[6].key, "PLUCKOMP_BACKGROUND_MUTE"));
-    change(1, 0);
-    switch_tab(1);
-    set_row(4);
-    change(1, 0);
-    set_row(6);
+    page_step(TAB_AUDIO, 6, 1, 0);
+    page_step(TAB_CONTROLS, 4, 1, 0);
     assert(!strcmp(settings_tabs[TAB_CONTROLS].rows[6].key, "PLUCKOMP_INVERT_RIGHT_Y"));
-    pick();
-    set_row(MAP_ROW);
-    pick();
-    assert(ld(&g_tab) == TAB_MAP);
+    page_step(TAB_CONTROLS, 6, 1, 1);
+    assert(settings_tabs[TAB_CONTROLS].rows[0].act == &settings_map_act);
+    // Map controls: an input an environment variable gives another action is refused; the capture (menu_page_capture)
+    // takes the next key, which the game does not see, and Escape or a gamepad button cancels it
     assert(plat_setenv("PLUCKOMP_KEY_B", "V"));
-    bind_capture(0, BIND_KEY, SDL_SCANCODE_V);
+    settings_bind_capture(0, BIND_KEY, SDL_SCANCODE_V);
     assert(ld(&settings_locked_binding) && settings_shown_bind(0, BIND_KEY) == input_bind_default(0, BIND_KEY));
     assert(plat_setenv("PLUCKOMP_KEY_B", NULL));
-    bind_capture(0, BIND_KEY, SDL_SCANCODE_V);
-    back();
-    assert(ld(&g_tab) == TAB_CONTROLS && ld(&g_row) == MAP_ROW && ld(&g_prompt) == PROMPT_NONE);
+    SDL_Event key = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_ESCAPE}};
+    menu_page_capture(0, BIND_KEY);
+    assert(menu_page_capturing() == 1 && menu_sdl_event(&key) && !menu_page_capturing());
+    SDL_Event button = {.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN, .button = SDL_GAMEPAD_BUTTON_SOUTH}};
+    menu_page_capture(0, BIND_KEY);
+    assert(menu_sdl_event(&button) && !menu_page_capturing());
+    assert(settings_shown_bind(0, BIND_KEY) == input_bind_default(0, BIND_KEY));
+    menu_page_capture(0, BIND_KEY);
+    key.key.scancode = SDL_SCANCODE_V;
+    assert(menu_sdl_event(&key) && !menu_page_capturing() && settings_shown_bind(0, BIND_KEY) == bind_pack1(SDL_SCANCODE_V));
+    key.type = SDL_EVENT_KEY_UP;
+    assert(!menu_sdl_event(&key));
     // Nine values and two bindings: V leaves R STICK CLICK, whose default it was
     assert(settings_pending_count() == 11);
-    // A save that fails keeps every change staged, bindings included, and the page open; the next Apply from the
-    // leave prompt saves them and closes it
+    // A save that fails keeps every change staged, bindings included; the next Apply saves them
     assert(plat_file_set_readonly(path, 1));
-    back();
-    act(IN_OK);
-    assert(ld(&g_open) && ld(&g_prompt) == PROMPT_FAILED);
+    settings_apply();
     assert(settings_any_pending() && ld(&settings_save_failed) && !settings_any_restart_due());
     assert(cfg_int("PLUCKOMP_VOLUME") == 100 && SDL_GetAudioDeviceGain(g_device) == 1);
     assert(input_bind_get(0, BIND_KEY) == input_bind_default(0, BIND_KEY));
     assert(plat_file_set_readonly(path, 0));
-    act(IN_OK);
-    back();
-    assert(ld(&g_prompt) == PROMPT_LEAVE && ld(&g_prompt_sel) == LEAVE_APPLY);
-    act(IN_OK);
-    assert(!ld(&g_open) && !settings_any_pending() && !ld(&settings_save_failed) && settings_any_restart_due());
+    settings_apply();
+    assert(!settings_any_pending() && !ld(&settings_save_failed) && settings_any_restart_due());
     assert(gfx_game_aspect() < 1.8 && !strcmp(cfg_value("PLUCKOMP_GAME_ASPECT"), "21:9"));
     assert(cfg_int("PLUCKOMP_FPS_LIMIT") == 30 && cfg_int("PLUCKOMP_ANISO") == 2);
     assert(source_levels == (95 | (90 << 8) | (85 << 16)));
@@ -358,23 +328,10 @@ int main(int argc, char **argv) {
     pad_axis[SDL_GAMEPAD_AXIS_RIGHTY] = 32767;
     input_poll(&state);
     assert(state.ry == NPAD_STICK_MAX);
-    set_open(1, SCREEN_SETTINGS);
-    set_tab(TAB_CONTROLS);
-    reset_tab();
+    settings_reset_tab(TAB_CONTROLS);
     assert(settings_any_pending());
-    back();
-    act(IN_RIGHT);
-    act(IN_OK);
-    assert(!ld(&g_open) && !settings_any_pending() && cfg_int("PLUCKOMP_RIGHT_DEADZONE") == 15);
-    for (int t = 0; t < settings_tab_count(); t++)
-        for (int i = 0; i < settings_tabs[t].n; i++) {
-            const Row *r = &settings_tabs[t].rows[i];
-            if (r->choices) assert(ui_text_w(r->label) < VALUE_X - MARGIN - 8);
-            if (r->desc && wrap_lines(r->desc, PAGE_W - 2 * MARGIN - 8) > DESC_LINES)
-                fprintf(stderr, "help of %s takes %d lines\n", r->label ? r->label : r->key, wrap_lines(r->desc, PAGE_W - 2 * MARGIN - 8));
-            assert(!r->desc || wrap_lines(r->desc, PAGE_W - 2 * MARGIN - 8) <= DESC_LINES);
-            for (int k = 0; k < r->n; k++) assert(ui_text_w(r->choices[k].name) < VALUE_W - 20);
-        }
+    settings_discard();
+    assert(!settings_any_pending() && cfg_int("PLUCKOMP_RIGHT_DEADZONE") == 15);
     // The model without the screen: stage a value that turns another row off, commit it, stage the tab's defaults,
     // and drop them.
     const Row *sharpness = &settings_tabs[TAB_GRAPHICS].rows[1];

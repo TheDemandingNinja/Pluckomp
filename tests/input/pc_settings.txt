@@ -1,35 +1,70 @@
 # Drives the PC Settings page from the title screen of Pikmin 4 v2.0.0, with an empty profile:
-#   PLUCKOMP_SHOTS_DIR=<dir> pluckomp.exe --frames 2000 --profile <empty> --input-script tests/input/pc_settings.txt
+#   PLUCKOMP_SHOTS_DIR=<dir> pluckomp.exe --frames 2900 --profile <empty> --input-script tests/input/pc_settings.txt
 # Past the logo (A at 310), + opens the title's Options, Down moves to PC Settings (runtime/game_settings.c) and A
-# opens the page (runtime/menu.c). The page is then worked with keys sent through SDL (KEY=, as a keyboard), and each
-# page is saved as <dir>/pc-settings-<n>-<page>.png with its panels (SHOT=). Nothing is applied: the one staged change
-# is discarded at the leave prompt, so the profile gets no settings.ini. The log shows "PC Settings chosen on the title
-# screen", "menu: PC Settings opened", "1 changed setting not applied, dropped" and "menu: PC Settings closed".
+# opens the page, which is the game's own Settings widgets with our rows (runtime/settings_page.c). The page is then
+# worked with keys sent through SDL (KEY=, as a keyboard): Down walks the rows and a shot of each group is saved as
+# <dir>/pc-settings-<n>-<group>.png when its first row has the cursor (SHOT=); Enter opens Map controls and Escape goes
+# back. Nothing is applied: one change on the Pluckomp group (Gamepad in background) is discarded at the leave prompt,
+# so the profile gets no settings.ini. The log shows "PC Settings chosen on the title screen", "settings_page: PC
+# Settings open", "1 changed setting not applied, dropped" and "settings_page: PC Settings closed".
 # The title takes input at different presents from run to run; + at 1500 has opened Options in every run so far.
 310-315 A
 1500-1504 PLUS
 1600-1604 DOWN
 1660-1664 A
-1700 SHOT=pc-settings-1-display
-1710 KEY=E
-1730 SHOT=pc-settings-2-graphics
-1740 KEY=E
-1760 SHOT=pc-settings-3-audio
-1770 KEY=E
-1790 SHOT=pc-settings-4-controls
-1800 KEY=Return
-1820 SHOT=pc-settings-5-map-controls
-1830 KEY=Escape
-1840 KEY=E
-1860 SHOT=pc-settings-6-pluckomp
-# one change on the Pluckomp tab (Gamepad in background), then leave: the prompt, Discard
-1870 KEY=Down
-1876 KEY=Down
-1882 KEY=Down
-1888 KEY=Right
-1900 KEY=Escape
-1920 SHOT=pc-settings-7-leave
-1930 KEY=Right
-1936 KEY=Return
-1960 SHOT=pc-settings-8-options
-1970 KEY=Escape
+1790 SHOT=pc-settings-1-display
+1800-1803 KEY=Down
+1816-1819 KEY=Down
+1832-1835 KEY=Down
+1848-1851 KEY=Down
+1864-1867 KEY=Down
+1880-1883 KEY=Down
+1896-1899 KEY=Down
+1942 SHOT=pc-settings-2-graphics
+1952-1955 KEY=Down
+1968-1971 KEY=Down
+1984-1987 KEY=Down
+2000-2003 KEY=Down
+2016-2019 KEY=Down
+2032-2035 KEY=Down
+2048-2051 KEY=Down
+2064-2067 KEY=Down
+2110 SHOT=pc-settings-3-audio
+2120-2123 KEY=Down
+2136-2139 KEY=Down
+2152-2155 KEY=Down
+2168-2171 KEY=Down
+2184-2187 KEY=Down
+2200-2203 KEY=Down
+2216-2219 KEY=Down
+2232-2235 KEY=Down
+2248-2251 KEY=Down
+2294 SHOT=pc-settings-4-controls
+# Map controls, and back to its row
+2304-2307 KEY=Return
+2350 SHOT=pc-settings-5-map-controls
+2360-2363 KEY=Escape
+2376-2379 KEY=Down
+2392-2395 KEY=Down
+2408-2411 KEY=Down
+2424-2427 KEY=Down
+2440-2443 KEY=Down
+2456-2459 KEY=Down
+2472-2475 KEY=Down
+2488-2491 KEY=Down
+2504-2507 KEY=Down
+2520-2523 KEY=Down
+2536-2539 KEY=Down
+2582 SHOT=pc-settings-6-pluckomp
+# one change (Gamepad in background), then leave: the prompt, Discard
+2592-2595 KEY=Down
+2608-2611 KEY=Down
+2624-2627 KEY=Down
+2640-2643 KEY=Right
+2656-2659 KEY=Escape
+2702 SHOT=pc-settings-7-leave
+2712-2715 KEY=Down
+2728-2731 KEY=Down
+2744-2747 KEY=Return
+2790 SHOT=pc-settings-8-options
+2800-2803 KEY=Escape

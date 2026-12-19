@@ -1,5 +1,6 @@
 // The settings' values (settings_model.h): what each row shows, the changes waiting for Apply, Apply itself and the
-// display preview. The rows are settings_schema.c's; the screen that drives this is menu.c.
+// display preview. The rows are settings_schema.c's; the page that drives this is settings_page.c, through menu.c on
+// the window thread.
 #include "settings_model.h"
 
 #include <stdio.h>

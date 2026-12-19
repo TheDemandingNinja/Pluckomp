@@ -1,6 +1,6 @@
 // Every setting the settings screens show (runtime/settings_schema.c): its cfg key, label, choices, help text, whether
 // it is read only at the start, and the hook that puts it in effect. The tabs group them. No drawing and no state:
-// the values shown and changed live in settings_model.c, the screens in menu.c.
+// the values shown and changed live in settings_model.c, the page in settings_page.c.
 #pragma once
 #include <stddef.h>
 
@@ -21,31 +21,29 @@ typedef struct {
     const char *label;
     const Choice *choices;
     int n;
-    const char *desc;         // wrapped to the panel
+    const char *desc;         // the help box under the row
     int restart;              // read once: applies at the next start
     void (*apply)(void);      // window thread, after Apply saved the value: puts it in effect; NULL when read where used
     const Action *act;        // an action row: key, choices and n are unused
     int bind;                 // a Controls row: input.c's action bind - 1, its keys and gamepad inputs; else 0
 } Row;
 
-// The tabs. The tab bar shows the first settings_tab_count(): Debug only when turned on; Map controls, the last,
-// never: it is opened from the Controls tab's row and has the page to itself.
-typedef struct { const char *name; const Row *rows; int n; int controls; } Tab;
+// The groups ("tabs"), a section each on the PC Settings page: the first settings_tab_count(), Debug only when turned
+// on. Map controls, the last, is opened from the Controls row and has the list to itself.
+typedef struct { const char *name; const Row *rows; int n; } Tab;
 extern const Tab settings_tabs[];
 #define TAB_MAX 7
 enum { TAB_DISPLAY, TAB_GRAPHICS, TAB_AUDIO, TAB_CONTROLS, TAB_PLUCKOMP, TAB_DEBUG, TAB_MAP };
-#define MAP_ROW 0                       // the Controls tab's Map controls row, which Back on that page returns to
-#define ROWS_MAX 10                     // the rows the panel shows; a tab with more scrolls
 #define ROWS_ALLOC 32                   // the most rows a tab has
-int settings_tab_count(void);           // the tab bar's tabs: Debug, the last of the bar, when turned on
+int settings_tab_count(void);           // the groups the page shows: Debug, the last of them, when turned on
 
-// The choice lists the model and the screens tell apart (row values shown with live state, typed frame limits, ...)
+// The choice lists the model and the page tell apart (row values shown with live state, typed frame limits, ...)
 extern const Choice fps_choices[], window_mode_choices[], device_choices[], upscaler_choices[], vsync_choices[],
     overlay_choices[], volume_choices[], dead_choices[], sharpness_choices[], scene_choices[], gain_choices[],
     saturation_choices[], color_choices[];
 extern const int fps_choice_count;
 extern const Action settings_map_act;   // the Controls tab's Map controls row
 
-// Provided by the settings screen: the action rows Restore defaults and Map controls.
+// The action rows Restore defaults and Map controls, which the page tells apart by these (menu.c).
 void settings_ui_reset_tab(void);
 void settings_ui_map_open(void);

@@ -203,7 +203,7 @@ static void pause_add(Cpu *c, uint64_t w) {
         rt_call(c, rd64(rd64(in) + 0x2e0), 2, in, i4 + 0x118);
     *(uint64_t *)(uintptr_t)(buttons + 8 * 8) = nb;
     *(int32_t *)(uintptr_t)(w + 0x500) = 9;
-    rt_log("game_settings: field PC Settings button at %g %g", layout[0], layout[1]);
+    rt_log("game_settings: PC Settings button added to the Options grid at %g %g", layout[0], layout[1]);
 }
 
 static void pause_label(Cpu *c, uint64_t w) {
