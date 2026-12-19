@@ -501,11 +501,11 @@ static const Rgb P_BG = {27, 43, 55}, P_HEAD = {20, 33, 43}, P_LINE = {64, 150, 
 #define TAB_H 13
 #define HINT_W 24                       // the shoulder hints either side of the tabs
 #define ROWS_Y (TABS_Y + TAB_H + 6)
-#define ROW_H 15
+#define ROW_H 14
 #define APPLY_Y (ROWS_Y + ROWS_MAX * ROW_H + 3)
 #define APPLY_W 150
 #define DESC_Y (APPLY_Y + ITEM_H + 5)
-#define DESC_LINES 3
+#define DESC_LINES 4
 #define DESC_LH 10
 #define BAR_Y (DESC_Y + DESC_LINES * DESC_LH + 3)
 #define BAR_H 13
@@ -522,6 +522,7 @@ static const Rgb P_BG = {27, 43, 55}, P_HEAD = {20, 33, 43}, P_LINE = {64, 150, 
 #define BOX_X ((PAGE_W - BOX_W) / 2)
 #define BOX_Y ((PAGE_H - BOX_H) / 2)
 #define BOX_BTN_W 76
+_Static_assert(PAGE_H <= REF_H, "the page fits the height one unit per pixel is chosen for");
 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? PAGE_W : QUIT_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? PAGE_H : QUIT_H + (settings_any_restart_due() ? 10 : 0); }
@@ -531,16 +532,32 @@ static void text_c(const Canvas *cv, int x, int w, int y, const char *s, Rgb c) 
     ui_text_at(cv, x + (w - ui_text_w(s)) / 2, y, s, c);
 }
 
+// The length of s's first line when lines are broken at spaces to fit per characters
+static int wrap_next(const char *s, int per) {
+    int n = (int)strlen(s);
+    if (n > per) {
+        n = per;
+        while (n > 0 && s[n] != ' ') n--;
+        if (!n) n = per;
+    }
+    return n;
+}
+
+// The lines s takes in w units, broken as text_wrap breaks them
+static int wrap_lines(const char *s, int w) {
+    int l = 0;
+    for (; *s; l++) {
+        s += wrap_next(s, (w + 1) / ADV);
+        while (*s == ' ') s++;
+    }
+    return l;
+}
+
 // Up to `lines` lines of s, broken at spaces to fit w units, from (x, y).
 static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const char *s, Rgb c) {
     int per = (w + 1) / ADV;
     for (int l = 0; l < lines && *s; l++, y += DESC_LH) {
-        int n = (int)strlen(s);
-        if (n > per) {
-            n = per;
-            while (n > 0 && s[n] != ' ') n--;
-            if (!n) n = per;
-        }
+        int n = wrap_next(s, per);
         char line[128];
         snprintf(line, sizeof line, "%.*s", n < (int)sizeof line ? n : (int)sizeof line - 1, s);
         ui_text_at(cv, x, y, line, c);

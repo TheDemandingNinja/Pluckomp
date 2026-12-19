@@ -352,7 +352,7 @@ static void settings_panel(const Status *st) {
     text_shadow(px + 24, py + 22, 3, gold, "Launcher settings");
     if (button(px + pw - 24 - 120, py + 18, 120, 36, "Close", 1, 0)) { g_settings_open = 0; reset_launch_form(); }
 
-    text(px + 24, py + 60, 1.5f, dim, "In game: F1 or Start + Back for all settings.");
+    text(px + 24, py + 60, 1.5f, dim, "In game: Options, PC Settings, on the title screen or in the field.");
     launch_controls(px + 24, py + 90, st->running == TASK_NONE, dim);
     float y = py + 253;
     text(px + 24, y, 2, white, "NVIDIA DLSS (experimental)");
@@ -362,7 +362,7 @@ static void settings_panel(const Status *st) {
                              "Upscales the game's 3D on NVIDIA RTX graphics cards. The game needs NVIDIA's "
                              "nvngx_dlss.dll for it, which Pluckomp does not ship: Download fetches it (56 MB) from "
                              "NVIDIA's GitHub repository and puts it in game/. Without it the game upscales with AMD "
-                             "FSR, which is built in. Pick the upscaler in the game's menu: F1, Settings, Graphics.",
+                             "FSR, which is built in. Pick the upscaler in the game: Options, PC Settings, Graphics.",
                              cols, 8, 1);
     y += 14;
     // Any nvngx_dlss.dll in game/ counts, the launcher's or one the player put there.

@@ -111,6 +111,7 @@ int main(int argc, char **argv) {
                 const Row *r = &settings_tabs[t].rows[i];
                 assert(ui_text_w(menu_label(r->label ? r->label : "")) < VALUE_X - MARGIN - 8);
                 if (r->choices) assert(menu_help(r->key, NULL));
+                if (r->choices) assert(wrap_lines(menu_help(r->key, NULL), PAGE_W - 2 * MARGIN - 8) <= DESC_LINES);
             }
         return 0;
     }
@@ -348,6 +349,9 @@ int main(int argc, char **argv) {
         for (int i = 0; i < settings_tabs[t].n; i++) {
             const Row *r = &settings_tabs[t].rows[i];
             if (r->choices) assert(ui_text_w(r->label) < VALUE_X - MARGIN - 8);
+            if (r->desc && wrap_lines(r->desc, PAGE_W - 2 * MARGIN - 8) > DESC_LINES)
+                fprintf(stderr, "help of %s takes %d lines\n", r->label ? r->label : r->key, wrap_lines(r->desc, PAGE_W - 2 * MARGIN - 8));
+            assert(!r->desc || wrap_lines(r->desc, PAGE_W - 2 * MARGIN - 8) <= DESC_LINES);
             for (int k = 0; k < r->n; k++) assert(ui_text_w(r->choices[k].name) < VALUE_W - 20);
         }
     // The model without the screen: stage a value that turns another row off, commit it, stage the tab's defaults,

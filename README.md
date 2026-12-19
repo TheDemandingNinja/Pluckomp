@@ -39,12 +39,13 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Saves kept across runs and updates
 - Launcher that builds the game from your files, starts it and updates it from GitHub Releases
 - The game, its menus and HUD rendered at the window's resolution
-- Press **F1** or **Start + Back** to open [Settings](docs/building.md#input). Choose window mode and size,
-  ultrawide rendering, picture fit, VSync, dynamic resolution, upscaling, texture filtering and an FPS overlay.
-  Frame limits above the original 30 FPS are experimental.
+- [PC Settings](docs/building.md#input) in the game's own Options, on the title screen and in the field's pause menu:
+  window mode and size, ultrawide rendering, picture fit, VSync, dynamic resolution, upscaling, texture filtering and
+  an FPS overlay. Frame limits above the original 30 FPS are experimental. **F1** or **Start + Back** opens a small
+  panel to resume or quit.
 - Music, dialogue and effects levels, game and movie mixes, master volume, background mute and playback device selection
 - Mouse camera control through the right stick, controller selection, remapping, sensitivity and dead zones
-- Adjustable 3D render scale, brightness, saturation and numeric frame limits. The launcher can restore a safe
+- Adjustable 3D render scale, brightness, saturation and frame limit presets. The launcher can restore a safe
   display mode before startup. [Settings guide and tested configurations](docs/settings-review.md)
 
 ## Planned features

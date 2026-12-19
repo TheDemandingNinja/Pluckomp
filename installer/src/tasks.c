@@ -455,7 +455,7 @@ static int do_dlss(void) {
     str_copy(dll, sizeof dll, P("game/nvngx_dlss.dll"));
     if (!file_exists(dll) && fetch_dlss(dll)) return -1;
     SDL_LockMutex(g_status.mu);
-    snprintf(g_status.notice, sizeof g_status.notice, "DLSS is in place. Pick it in the game's menu: F1, Display.");
+    snprintf(g_status.notice, sizeof g_status.notice, "DLSS is in place. Pick it in the game: Options, PC Settings, Graphics.");
     SDL_UnlockMutex(g_status.mu);
     return 0;
 }

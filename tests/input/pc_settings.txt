@@ -1,0 +1,35 @@
+# Drives the PC Settings page from the title screen of Pikmin 4 v2.0.0, with an empty profile:
+#   PLUCKOMP_SHOTS_DIR=<dir> pluckomp.exe --frames 2000 --profile <empty> --input-script tests/input/pc_settings.txt
+# Past the logo (A at 310), + opens the title's Options, Down moves to PC Settings (runtime/game_settings.c) and A
+# opens the page (runtime/menu.c). The page is then worked with keys sent through SDL (KEY=, as a keyboard), and each
+# page is saved as <dir>/pc-settings-<n>-<page>.png with its panels (SHOT=). Nothing is applied: the one staged change
+# is discarded at the leave prompt, so the profile gets no settings.ini. The log shows "PC Settings chosen on the title
+# screen", "menu: PC Settings opened", "1 changed setting not applied, dropped" and "menu: PC Settings closed".
+# The title takes input at different presents from run to run; + at 1500 has opened Options in every run so far.
+310-315 A
+1500-1504 PLUS
+1600-1604 DOWN
+1660-1664 A
+1700 SHOT=pc-settings-1-display
+1710 KEY=E
+1730 SHOT=pc-settings-2-graphics
+1740 KEY=E
+1760 SHOT=pc-settings-3-audio
+1770 KEY=E
+1790 SHOT=pc-settings-4-controls
+1800 KEY=Return
+1820 SHOT=pc-settings-5-map-controls
+1830 KEY=Escape
+1840 KEY=E
+1860 SHOT=pc-settings-6-pluckomp
+# one change on the Pluckomp tab (Gamepad in background), then leave: the prompt, Discard
+1870 KEY=Down
+1876 KEY=Down
+1882 KEY=Down
+1888 KEY=Right
+1900 KEY=Escape
+1920 SHOT=pc-settings-7-leave
+1930 KEY=Right
+1936 KEY=Return
+1960 SHOT=pc-settings-8-options
+1970 KEY=Escape
