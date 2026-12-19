@@ -1,4 +1,4 @@
-// The game's rendering resolution (the F1 menu's Display tab): the scales vk_texture.c makes the game's render targets
+// The game's rendering resolution (the PC Settings page's Display tab): the scales vk_texture.c makes the game's render targets
 // at (vk_texture_set_render_scale).
 //
 // The game resolution is the window's: the game renders its frame, the menus and the HUD at the window's drawable area

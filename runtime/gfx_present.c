@@ -12,7 +12,7 @@
 // dirty (gfx_window_mark_dirty), the next present (or gfx_window_resize) rebuilds it.
 //
 // The window's size and mode are the settings PLUCKOMP_WINDOW_SIZE and PLUCKOMP_WINDOW_MODE, read when the window opens;
-// the F1 menu's Display tab changes both while the game runs (wsys_apply_display).
+// the PC Settings page's Display tab changes both while the game runs (wsys_apply_display).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -160,7 +160,7 @@ static VmaAllocation g_cap_alloc;
 static uint8_t *g_cap_ptr;
 static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
-// The F1 menu's panel and the FPS overlay (menu.c) and the software keyboard (osk.c), painted on the CPU: a staging buffer for each per frame slot, free
+// The host's panel (menu.c), the FPS overlay (fps_overlay.c) and the software keyboard (osk.c), painted on the CPU: a staging buffer for each per frame slot, free
 // once its fence is waited.
 enum { PANEL_MENU, PANEL_FPS, PANEL_OSK, PANELS };
 static VkBuffer g_menu_buf[PANELS][FRAMES];
@@ -706,7 +706,7 @@ static void copy_panel(VkCommandBuffer cb, VkImage dst, int k, unsigned slot, in
     vkCmdCopyBufferToImage(cb, g_menu_buf[k][slot], dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
 }
 
-// The FPS overlay in the top left corner, then the F1 menu's panel and the software keyboard's over the middle of
+// The FPS overlay in the top left corner, then the host's panel (menu.c) and the software keyboard's over the middle of
 // swapchain image dst, after the game picture (TRANSFER_DST layout).
 static void draw_menu(VkCommandBuffer cb, VkImage dst, unsigned slot) {
     int x, y, mw, mh, sw = (int)g_sc_ext.width, sh = (int)g_sc_ext.height;

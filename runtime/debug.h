@@ -1,4 +1,4 @@
-// The F1 menu's DEBUG tab (runtime/debug_warp.c): Unlock, Warp and Teleport for Pikmin 4 v2.0.0. Off, with no hook
+// The PC Settings page's Debug tab (runtime/debug_warp.c): Unlock, Warp and Teleport for Pikmin 4 v2.0.0. Off, with no hook
 // installed, unless the player writes `debug_menu = 1` into <profile>/settings.ini by hand.
 #pragma once
 #include <stddef.h>
@@ -8,8 +8,11 @@ int debug_menu_on(void);
 // game_state.c game_state_install, after hostfn_seal: logs the switch and, when it is on, reads the map list and
 // installs the hooks (v2.0.0 only).
 void debug_install(void);
+// game_settings.c: the PC Settings button in the game's Options screens (v2.0.0), and its request for the page.
+void game_settings_install(void);
+int game_settings_take_request(void);
 
-// The window thread (menu.c). Requests run on the game thread at its next frame.
+// The window thread (menu.c, the PC Settings page's Debug tab). Requests run on the game thread at its next frame.
 int debug_unlock(void);                 // Unlock's state: 0 off, 1 on
 void debug_set_unlock(int on);
 int debug_warp_count(void);             // the warp destinations, read from the game's file list at start

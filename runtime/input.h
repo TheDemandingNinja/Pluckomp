@@ -31,7 +31,7 @@ void input_frame(uint64_t n);
 void input_sdl_init(void);
 void input_sdl_event(const union SDL_Event *e);
 // Window thread: reads PLUCKOMP_BACKGROUND_INPUT and has SDL deliver gamepad events in the background or not (at
-// input_sdl_init, and the F1 menu's Apply).
+// input_sdl_init, and the PC Settings page's Apply).
 void input_apply_background(void);
 void input_apply_sticks(void);
 void input_apply_camera(void);
@@ -47,7 +47,7 @@ void input_apply_rumble(void);
 // the gamepad's state again (as regaining it).
 void input_release(int resync);
 
-// ---- bindings: the keys and gamepad buttons of each Switch input (the F1 menu's Controls tab)
+// ---- bindings: the keys and gamepad buttons of each Switch input (the PC Settings page's Controls tab)
 // An action is one Switch button or one direction of a stick, numbered in the menu's order. Each has up to BIND_MAX
 // keys (settings.ini PLUCKOMP_KEY_<NAME>) and, for a button, up to BIND_MAX gamepad inputs (PLUCKOMP_PAD_<NAME>).
 // A binding is packed in an int32: code k + 1 in bits 10k..10k+9, 0 for no code. A key's code is its SDL scancode,
@@ -73,6 +73,14 @@ void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_cha
 // The menu's hint for switching tabs: the open gamepad's shoulder buttons by its type ("L1/R1", "LB/RB",
 // "L / R"), the keys Q / E without one. At most as wide as "Q / E", which fits beside the Debug tab.
 const char *input_shoulder_text(void);
+// Window thread: the Switch buttons and stick directions (NpadButton bits, the stick directions from bit 16) a key or
+// gamepad button press is bound to, 0 for other events. The PC Settings page reads the game's A, B, L, R and
+// directions with it, so it follows the player's bindings.
+uint64_t input_event_buttons(const union SDL_Event *e);
+// A hint's name for action a: the Switch button's ("A") with a gamepad open, as the game's hints, else the first key
+// bound to it ("Return").
+const char *input_button_hint(int a, char *buf, size_t cap);
+enum { INPUT_ACT_A, INPUT_ACT_B, INPUT_ACT_X, INPUT_ACT_Y, INPUT_ACT_L, INPUT_ACT_R };   // input_action_label order
 // Format a binding for cfg_save. An empty value restores its default.
 void input_bind_value(int a, int dev, int32_t packed, char *v, size_t cap);
 // Window thread: reads every binding from the settings and puts it in effect (input_sdl_init, the menu's Apply).

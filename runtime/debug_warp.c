@@ -1,4 +1,4 @@
-// The F1 menu's DEBUG tab for Pikmin 4 v2.0.0 (debug.h): Unlock, Warp and Teleport. Research and how sure each
+// The PC Settings page's Debug tab for Pikmin 4 v2.0.0 (debug.h): Unlock, Warp and Teleport. Research and how sure each
 // offset is: notes/debug-warp.md (not in the repository); the same facts are summed up at each definition here.
 //
 // The switch: `debug_menu = 1` in <profile>/settings.ini, read once (cfg.c cfg_file_get, the file only: no

@@ -1,4 +1,4 @@
-// Settings: PLUCKOMP_* environment variables, then <profile>/settings.ini, which the F1 menu writes. The interface of
+// Settings: PLUCKOMP_* environment variables, then <profile>/settings.ini, which the PC Settings page writes. The interface of
 // TotK Recomp runtime/cfg.h (MIT): what the copied runtime files call.
 #pragma once
 

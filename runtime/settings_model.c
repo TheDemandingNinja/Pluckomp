@@ -33,7 +33,7 @@ void settings_discard(void) {
         for (int r = 0; r < settings_tabs[t].n; r++) n += __atomic_exchange_n(&settings_pending[t][r], 0, __ATOMIC_RELAXED) != 0;
     for (int a = 0; a < INPUT_ACTIONS; a++)
         for (int d = 0; d < 2; d++) n += __atomic_exchange_n(&settings_bind[a][d], 0, __ATOMIC_RELAXED) != 0;
-    if (n) rt_log("menu: %d changed setting%s not applied, dropped", n, n == 1 ? "" : "s");
+    if (n) rt_log("settings: %d changed setting%s not applied, dropped", n, n == 1 ? "" : "s");
 }
 
 // A restart is due for the row: it is read at the start and the value applied since differs from the one in use.
@@ -56,6 +56,14 @@ int settings_any_pending(void) {
     for (int a = 0; a < INPUT_ACTIONS; a++)
         if (ld(&settings_bind[a][0]) || ld(&settings_bind[a][1])) return 1;
     return 0;
+}
+
+int settings_pending_count(void) {
+    int n = 0;
+    for (int t = 0; t < settings_tab_count(); t++)
+        for (int r = 0; r < settings_tabs[t].n; r++) n += ld(&settings_pending[t][r]) != 0;
+    for (int a = 0; a < INPUT_ACTIONS; a++) n += (ld(&settings_bind[a][0]) != 0) + (ld(&settings_bind[a][1]) != 0);
+    return n;
 }
 
 // ---- the bindings the Map controls page shows: changed and not applied, else the ones in use
@@ -96,7 +104,7 @@ void settings_bind_capture(int a, int dev, int code) {
         if (moved) settings_set_bind(b, dev, keep);
     }
     settings_set_bind(a, dev, bind_pack1(code));
-    rt_log("menu: %s %s bound to code %d, to apply", input_action_label(a), dev == BIND_KEY ? "key" : "gamepad", code);
+    rt_log("settings: %s %s bound to code %d, to apply", input_action_label(a), dev == BIND_KEY ? "key" : "gamepad", code);
 }
 
 void settings_bind_reset(void) {
@@ -111,8 +119,6 @@ void settings_bind_reset(void) {
 // the older PLUCKOMP_FULLSCREEN then).
 const char *settings_row_value(const Row *r) {
     if (r->choices == window_mode_choices) return gfx_window_mode_name(gfx_cfg_window_mode());
-    // The Button style once had a separate "xbox" value; it confirms as "playstation" does (menu_confirm_south)
-    if (r->choices == button_style_choices && !strcmp(cfg_value(r->key), "xbox")) return "playstation";
     return cfg_value(r->key);
 }
 
@@ -141,12 +147,13 @@ const char *settings_shown_value(const char *key) {
     return cfg_value(key);
 }
 
-// The text a row shows for choice i (-1: the value in use, which the row does not list).
+// The text a row shows for choice i (-1: the value in use, which the row does not list: a frame limit typed into
+// settings.ini shows as Custom).
 const char *settings_row_text(const Row *r, int i, char *buf, size_t cap) {
     if (i < 0) {
-        snprintf(buf, cap, "%.31s", settings_row_value(r));
-        for (char *p = buf; *p; p++)
-            if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+        if (r->choices == fps_choices && atoi(settings_row_value(r)) > 0)
+            snprintf(buf, cap, "Custom (%d FPS)", atoi(settings_row_value(r)));
+        else snprintf(buf, cap, "%.31s", settings_row_value(r));
         return buf;
     }
     if (r->choices == device_choices && i > 0) {
@@ -161,11 +168,11 @@ const char *settings_row_text(const Row *r, int i, char *buf, size_t cap) {
             if (ids && i <= n) name = SDL_GetAudioDeviceName(ids[i - 1]);
             SDL_free(ids);
         }
-        snprintf(buf, cap, "%d %.20s", i, name ? name : "(UNAVAILABLE)");
+        snprintf(buf, cap, "%d %.20s", i, name ? name : "(unavailable)");
         return buf;
     }
     if (r->choices == upscaler_choices && !strcmp(r->choices[i].value, cfg_value(r->key)) && gfx_upscaler_failed()) {
-        snprintf(buf, cap, "%s (USING FSR 1)", r->choices[i].name);
+        snprintf(buf, cap, "%s (using FSR 1)", r->choices[i].name);
         return buf;
     }
     // VSync applied but the driver offers another mode: the one the swapchain got (pick_present_mode falls back to fifo)
@@ -174,14 +181,14 @@ const char *settings_row_text(const Row *r, int i, char *buf, size_t cap) {
 #ifdef __linux__
         // Fast on a surface without mailbox (NVIDIA under X11): FIFO_LATEST_READY, the Linux fallback, does the same
         if (!strcmp(got, "fifo_latest_ready")) {
-            snprintf(buf, cap, "%s (LATEST READY)", r->choices[i].name);
+            snprintf(buf, cap, "%s (latest ready)", r->choices[i].name);
             return buf;
         }
 #endif
         if (*got && strcmp(got, r->choices[i].value)) {
             for (int k = 0; k < r->n; k++)
                 if (!strcmp(r->choices[k].value, got)) {
-                    snprintf(buf, cap, "%s (GOT %s)", r->choices[i].name, r->choices[k].name);
+                    snprintf(buf, cap, "%s (got %s)", r->choices[i].name, r->choices[k].name);
                     return buf;
                 }
         }
@@ -189,11 +196,11 @@ const char *settings_row_text(const Row *r, int i, char *buf, size_t cap) {
     // Dynamic resolution on and applied: the 3D render scale it uses now
     if (r->choices == overlay_choices && !strcmp(r->key, "PLUCKOMP_DYNAMIC_RES") && !strcmp(r->choices[i].value, "1") &&
         cfg_bool("PLUCKOMP_DYNAMIC_RES")) {
-        snprintf(buf, cap, "ON, NOW %.0f%%", gfx_res_scene_scale() * 100);   // of the game's own 3D size
+        snprintf(buf, cap, "On, now %.0f%%", gfx_res_scene_scale() * 100);   // of the game's own 3D size
         return buf;
     }
     if (r->choices == fps_choices && !strcmp(r->choices[i].value, "display")) {
-        snprintf(buf, cap, "DISPLAY (%d FPS)", frame_display_limit());
+        snprintf(buf, cap, "Display (%d FPS)", frame_display_limit());
         return buf;
     }
     return r->choices[i].name;
@@ -225,20 +232,14 @@ const char *settings_row_unused(const Row *r) {
 void settings_step(int tab, int row, int d, int wrap) {
     const Row *r = &settings_tabs[tab].rows[row];
     int i = settings_shown_index(tab, row), j = i < 0 ? 0 : i + d;
-    // A hand-edited percentage between two ticks steps to the nearest tick in the requested direction.
+    // A hand-edited percentage or frame limit between two ticks steps to the nearest tick in the requested direction.
     if (i < 0 && (r->choices == volume_choices || r->choices == dead_choices || r->choices == sharpness_choices ||
-                  r->choices == scene_choices || r->choices == gain_choices || r->choices == size_choices ||
+                  r->choices == scene_choices || r->choices == gain_choices || r->choices == fps_choices ||
                   r->choices == saturation_choices || r->choices == color_choices)) {
         int value = cfg_int(r->key);
         while (j < r->n && atoi(r->choices[j].value) < value) j++;
         if (d < 0 && j > 0) j--;
         if (j == r->n) j--;
-    }
-    if (r->choices == fps_choices && wrap && i >= 0 && i < 210) {
-        // Confirm cycles the presets. Left and right still reach every integer cap.
-        const int presets[] = {40, 45, 60, 75, 90, 120, 144, 165, 200, 240};
-        for (int k = 0; k < N(presets); k++)
-            if (presets[k] > i + 30) { j = presets[k] - 30; break; }
     }
     if (wrap) j = (j + r->n) % r->n;
     else if (j < 0 || j >= r->n) return;
@@ -291,7 +292,7 @@ int settings_commit(void) {
         for (int k = 0; k < settings_tabs[t].n; k++) st(&settings_pending[t][k], 0);
     for (int a = 0; a < INPUT_ACTIONS; a++)
         for (int d = BIND_KEY; d <= BIND_PAD; d++) st(&settings_bind[a][d], 0);
-    if (n) rt_log("menu: applied %d setting%s", n, n == 1 ? "" : "s");
+    if (n) rt_log("settings: applied %d setting%s", n, n == 1 ? "" : "s");
     for (int h = 0; h < nh; h++)
         if (hooks[h] != wsys_apply_display) hooks[h]();   // display edits were already previewed
     if (nb) input_apply_bindings();

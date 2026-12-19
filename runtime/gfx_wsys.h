@@ -10,7 +10,7 @@ void wsys_client_size(int *w, int *h);     // the drawable area in pixels
 int wsys_minimized(void);                  // nothing to present into
 void wsys_resize(int w, int h);            // gfx_window_resize: the drawable area becomes w x h
 int wsys_preview_display(const char *name, const char *size);
-void wsys_apply_display(void);             // the F1 menu: applies PLUCKOMP_WINDOW_MODE and PLUCKOMP_WINDOW_SIZE
+void wsys_apply_display(void);             // the PC Settings page: applies PLUCKOMP_WINDOW_MODE and PLUCKOMP_WINDOW_SIZE
 
 // ---- what gfx_present.c provides the back end
 void gfx_window_mark_dirty(void);          // the window changed size: the next present rebuilds the swapchain

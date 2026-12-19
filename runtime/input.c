@@ -11,7 +11,7 @@
 // +y is up.
 //
 // Which keys and gamepad inputs press which Switch button or push which stick is the bindings' (acts, below): the
-// defaults are in docs/building.md (Input), the F1 menu's Controls tab changes them in settings.ini
+// defaults are in docs/building.md (Input), the PC Settings page's Controls tab changes them in settings.ini
 // (PLUCKOMP_KEY_<NAME>, PLUCKOMP_PAD_<NAME>) and input_apply_bindings puts them in effect. The sticks themselves stay
 // the gamepad's sticks.
 //
@@ -28,7 +28,10 @@
 //   FIRST[-LAST] NAME...    hold NAMEs from present FIRST through LAST (FIRST alone: that one present)
 // NAMEs: A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK (the stick clicks) UP DOWN LEFT RIGHT (the d-pad), and
 // LS=x,y / RS=x,y for a stick position, x and y in -1..1 (+y up). Overlapping entries add up; a stick position from the
-// script wins over the gamepad's and the keyboard's.
+// script wins over the gamepad's and the keyboard's. KEY=<SDL key name> ("Return", "Escape", "Down", "Q") presses
+// that key through SDL's event queue at FIRST and lets it go after LAST, as a player's keyboard does: it reaches the
+// host's panels (menu.c) as well as the game. SHOT=<name> saves the window as it is shown, panels included, as
+// <name>.png in PLUCKOMP_SHOTS_DIR (gfx_present_shot); it is how tests look at the PC Settings page.
 #include <ctype.h>
 #include <math.h>
 #include <stddef.h>
@@ -267,6 +270,14 @@ const char *input_shoulder_text(void) {
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return "L / R";
     default: return "LB/RB";   // Xbox pads, and SDL's standard layout, which is the Xbox one
     }
+}
+
+// The open gamepad's Switch button names, as the game's own hints show them, else the first key bound to action a.
+const char *input_button_hint(int a, char *buf, size_t cap) {
+    if (__atomic_load_n(&pad_type, __ATOMIC_RELAXED) != SDL_GAMEPAD_TYPE_UNKNOWN) return acts[a].name;
+    int c = bind_code(input_bind_get(a, BIND_KEY), 0);
+    snprintf(buf, cap, "%s", c > 0 ? SDL_GetScancodeName((SDL_Scancode)c) : acts[a].name);
+    return buf;
 }
 
 void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_chars) {
@@ -548,6 +559,14 @@ static void keys_publish(void) {
     for (int i = 0; i < 4; i++) __atomic_store_n(&key_stick[i], v[i], __ATOMIC_RELAXED);
 }
 
+uint64_t input_event_buttons(const SDL_Event *e) {
+    if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode > 0 && e->key.scancode < SDL_SCANCODE_COUNT)
+        return key_act[e->key.scancode];
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button < SDL_GAMEPAD_BUTTON_COUNT)
+        return __atomic_load_n(&pad_act[e->gbutton.button], __ATOMIC_RELAXED);
+    return 0;
+}
+
 void input_apply_bindings(void) {
     uint64_t pa[BIND_PAD_CODES] = {0};
     memset(key_act, 0, sizeof key_act);
@@ -671,7 +690,12 @@ void input_release(int resync) {
 }
 
 // ---- the input script
-typedef struct { uint64_t first, last, buttons; int has_stick[2]; int32_t stick[2][2]; char *text; } ScriptLine;
+typedef struct {
+    uint64_t first, last, buttons;
+    int has_stick[2], key;   // key: KEY='s scancode, 0 for none
+    int32_t stick[2][2];
+    char *text, *shot;       // shot: SHOT='s name
+} ScriptLine;
 static ScriptLine *script;
 static int script_n;
 static volatile uint64_t frame;   // the game's latest present
@@ -702,6 +726,15 @@ static void script_token(ScriptLine *l, const char *tok, const char *path, int l
         l->has_stick[s] = 1;
         l->stick[s][0] = script_axis(x);
         l->stick[s][1] = script_axis(y);
+        return;
+    }
+    if (!strncmp(tok, "KEY=", 4)) {
+        l->key = SDL_GetScancodeFromName(tok + 4);
+        if (l->key <= 0) rt_fatal("input: %s line %d: \"%s\" is not an SDL key name", path, ln, tok + 4);
+        return;
+    }
+    if (!strncmp(tok, "SHOT=", 5) && tok[5]) {
+        l->shot = strdup(tok + 5);
         return;
     }
     rt_fatal("input: %s line %d: unknown input \"%s\"", path, ln, tok);
@@ -750,11 +783,30 @@ void input_script_load(const char *path) {
     rt_log("input: script %s, %d entries", path, script_n);
 }
 
+// A script key's press or release, queued for the window thread as SDL's own keyboard events are
+static void script_key(int scancode, int down) {
+    SDL_Event e = {.key = {.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP, .timestamp = SDL_GetTicksNS(),
+                           .scancode = (SDL_Scancode)scancode, .down = down != 0}};
+    e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, false);
+    if (!SDL_PushEvent(&e)) rt_log("input: script key %s not queued: %s", SDL_GetScancodeName(e.key.scancode), SDL_GetError());
+}
+
 void input_frame(uint64_t n) {
     if (__atomic_load_n(&motion_enabled, __ATOMIC_RELAXED)) camera_frame(plat_now_ns());
     __atomic_store_n(&frame, n, __ATOMIC_RELAXED);
-    for (int i = 0; i < script_n; i++)
-        if (script[i].first == n) rt_log("input: script present %llu: %s", (unsigned long long)n, script[i].text);
+    for (int i = 0; i < script_n; i++) {
+        const ScriptLine *l = &script[i];
+        if (l->first == n) rt_log("input: script present %llu: %s", (unsigned long long)n, l->text);
+        if (l->key && l->first == n) script_key(l->key, 1);
+        if (l->key && l->last + 1 == n) script_key(l->key, 0);
+        if (l->shot && l->first == n) {
+            const char *dir = cfg_get("PLUCKOMP_SHOTS_DIR");
+            char path[1024];
+            snprintf(path, sizeof path, "%s%s%s.png", dir ? dir : "", dir ? "/" : "", l->shot);
+            if (gfx_present_shot_pending()) rt_log("input: script shot %s skipped: the last one is not saved yet", path);
+            else gfx_present_shot(path);
+        }
+    }
 }
 
 // ---- the merged state

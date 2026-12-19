@@ -379,7 +379,7 @@ static int shadow_scale(void) {
 // (size, format, flags) is never scaled again. So does an image whose texels the CPU reads or writes (image_texels),
 // and the log line names which. Pikmin 4 stores into R16G16 float targets of its 3D post-processing (640x360 and
 // 533x300 docked); its window images stay scaled, and the screenshots read them at their host size
-// (vk_texture_read_host). The scales change at run time (the F1 menu, dynamic resolution): each entry compares its
+// (vk_texture_read_host). The scales change at run time (the PC Settings page, dynamic resolution): each entry compares its
 // scale on its next use (rescale_check) and gets a new image with its content blitted over.
 static float rs_out = 1, rs_scene = 1;   // tex_lock
 static uint32_t rs_gen = 1;              // bumped when a scale or the demoted kinds change

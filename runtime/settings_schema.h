@@ -28,26 +28,24 @@ typedef struct {
     int bind;                 // a Controls row: input.c's action bind - 1, its keys and gamepad inputs; else 0
 } Row;
 
-// The pages of the settings screen. The tab bar shows the first settings_tab_count(); Debug only when turned on, and
-// Map controls, the last, never: it is opened from the Controls tab's row and has the screen to itself.
+// The tabs. The tab bar shows the first settings_tab_count(): Debug only when turned on; Map controls, the last,
+// never: it is opened from the Controls tab's row and has the page to itself.
 typedef struct { const char *name; const Row *rows; int n; int controls; } Tab;
 extern const Tab settings_tabs[];
 #define TAB_MAX 7
-#define TAB_DISPLAY 1
-#define TAB_CONTROLS 4
-#define TAB_MAP (TAB_MAX - 1)
-#define MAP_ROW 2                       // the Controls tab's Map controls row, which Back on the page returns to
+enum { TAB_DISPLAY, TAB_GRAPHICS, TAB_AUDIO, TAB_CONTROLS, TAB_PLUCKOMP, TAB_DEBUG, TAB_MAP };
+#define MAP_ROW 0                       // the Controls tab's Map controls row, which Back on that page returns to
 #define ROWS_MAX 10                     // the rows the panel shows; a tab with more scrolls
 #define ROWS_ALLOC 32                   // the most rows a tab has
 int settings_tab_count(void);           // the tab bar's tabs: Debug, the last of the bar, when turned on
 
 // The choice lists the model and the screens tell apart (row values shown with live state, typed frame limits, ...)
-extern const Choice fps_choices[], window_mode_choices[], button_style_choices[], device_choices[], upscaler_choices[],
-    vsync_choices[], overlay_choices[], volume_choices[], dead_choices[], sharpness_choices[], scene_choices[],
-    gain_choices[], size_choices[], saturation_choices[], color_choices[];
+extern const Choice fps_choices[], window_mode_choices[], device_choices[], upscaler_choices[], vsync_choices[],
+    overlay_choices[], volume_choices[], dead_choices[], sharpness_choices[], scene_choices[], gain_choices[],
+    saturation_choices[], color_choices[];
 extern const int fps_choice_count;
 extern const Action settings_map_act;   // the Controls tab's Map controls row
 
-// Provided by the settings screen (menu.c): the action rows Reset this tab and Map controls.
+// Provided by the settings screen: the action rows Restore defaults and Map controls.
 void settings_ui_reset_tab(void);
 void settings_ui_map_open(void);

@@ -17,7 +17,7 @@
 //   gamepad    the d-pad or the left stick moves, A presses the key, B deletes, Y types a space, X is SHIFT, L or R
 //              switches the page, + is OK, - is CANCEL (buttons by position, as input.c maps them: A is the east one)
 // The key or button that closes the panel is eaten until it is let go, so the game does not see it; then input.c
-// reads the gamepad again (input_release), as after the F1 menu.
+// reads the gamepad again (input_release), as after the host's panels.
 //
 // Threads: the guest thread fills the state and waits on g_cv; the window thread (osk_sdl_event, and open_on_window
 // through wsys_run) changes it and wakes the guest; the present paints it (osk_paint). g_lock guards all of it.

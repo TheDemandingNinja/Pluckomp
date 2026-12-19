@@ -110,7 +110,7 @@ static const char *switch_language(const char *tag) {
     return "en-US";
 }
 
-// The game's language as a Switch language code the game ships: PLUCKOMP_LANG unless "auto" (the F1 menu's Language
+// The game's language as a Switch language code the game ships: PLUCKOMP_LANG unless "auto" (the PC Settings page's Text language
 // row), else PLUCKOMP_LOCALE, else the user locale. "zh-CN" and "zh-TW", which TotK's menus wrote, stand for zh-Hans
 // and zh-Hant. Read once; the first call logs the choice.
 const char *ov_language(void) {

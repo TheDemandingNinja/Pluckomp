@@ -1,4 +1,4 @@
-// The FPS overlay (runtime/fps_overlay.c), drawn on the CPU like the F1 menu and copied by gfx_present.c.
+// The FPS overlay (runtime/fps_overlay.c), drawn on the CPU like the host's panels and copied by gfx_present.c.
 #pragma once
 #include <stdint.h>
 

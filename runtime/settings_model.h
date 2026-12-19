@@ -23,6 +23,7 @@ void settings_discard(void);          // drops every change not applied
 int settings_restart_due(int tab, int row);   // read at the start, and the value applied since differs
 int settings_any_restart_due(void);
 int settings_any_pending(void);
+int settings_pending_count(void);   // the values and bindings changed and not applied
 
 // The bindings shown: changed and not applied, else the ones in use.
 int32_t settings_shown_bind(int a, int dev);

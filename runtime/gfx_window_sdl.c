@@ -1,8 +1,8 @@
 // Adapted from TotK Recomp runtime/gfx_window_sdl.c @ afae80c (MIT, Copyright (c) 2026 Valiantsin Dzerakh).
 // The SDL3 back end of the window (gfx_wsys.h), for hosts without Win32: the window on a thread of its own that also
-// runs SDL's event loop, a window of fixed size, the window modes (windowed, borderless, exclusive fullscreen; F11 and the F1 menu's Display
+// runs SDL's event loop, a window of fixed size, the window modes (windowed, borderless, exclusive fullscreen; F11 and the PC Settings page's Display
 // tab), the settings PLUCKOMP_WINDOW_SIZE and PLUCKOMP_WINDOW_MODE, the display's refresh rate, focus, the Vulkan surface. The swapchain and the present are
-// gfx_present.c's. Every event goes to the F1 menu (menu.c) and then input.c (gamepad and keyboard) first.
+// gfx_present.c's. Every event goes to the host's panels (menu.c) and then input.c (gamepad and keyboard) first.
 //
 // SDL wants its video calls on the thread that initialised video, so this thread does them all: the others hand it
 // work through run_on_window (a user event and a wait) or post a user event. Video is initialised before the window
@@ -183,7 +183,7 @@ static void handle(const SDL_Event *e) {
         return;
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
-    // The software keyboard first, then the F1 menu: while open each takes the keys and buttons
+    // The software keyboard first, then the host's panels: while open each takes the keys and buttons
     if (!input_selected_event(e)) return;
     if (!osk_sdl_event(e) && !menu_sdl_event(e)) input_sdl_event(e);
     // A newly opened controller and a focus regain both resync held inputs. Keep that state out of

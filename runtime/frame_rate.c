@@ -1,4 +1,4 @@
-// The frame limit (PLUCKOMP_FPS_LIMIT, the F1 menu's Display tab): 30, the game's own rate, or a higher one.
+// The frame limit (PLUCKOMP_FPS_LIMIT, the PC Settings page's Display tab): 30, the game's own rate, or a higher one.
 //
 // Pikmin 4 runs Unreal Engine 4 with a fixed frame rate: UEngine's bUseFixedFrameRate is set and FixedFrameRate is 30,
 // so UEngine::UpdateTimeAndHandleMaxTickRate (main+0x5b66ac0 in v2.0.0) advances the game clock by exactly 1/30 s per

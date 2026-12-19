@@ -2,7 +2,7 @@
 // runtime/cfg.c's metas table @ afae80c (MIT).
 //
 // settings.ini holds one `name = value` per line (the PLUCKOMP_ prefix optional, any case; # starts a comment). The
-// F1 menu's Settings screen writes it through cfg_save, which preserves comments and unrelated lines
+// PC Settings page writes it through cfg_save, which preserves comments and unrelated lines
 // (debug_menu too, which cfg_save itself refuses to set). An environment variable wins
 // over the file. Values read before main.c calls cfg_load (memory.c, the timer) see the environment only.
 //
@@ -32,7 +32,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_GAME_VOLUME", "100"}, {"PLUCKOMP_MOVIE_VOLUME", "100"}, {"PLUCKOMP_OUTPUT_DEVICE", "0"},
     {"PLUCKOMP_MOUSE_CAMERA", "0"}, {"PLUCKOMP_CONTROLLER", "0"},
     {"PLUCKOMP_MOUSE_SENSITIVITY", "100"},
-    {"PLUCKOMP_STICK_SENSITIVITY", "100"}, {"PLUCKOMP_MENU_SCALE", "100"}, {"PLUCKOMP_MENU_LANG", "en"},
+    {"PLUCKOMP_STICK_SENSITIVITY", "100"},
     {"PLUCKOMP_SCENE_SCALE", "100"}, {"PLUCKOMP_BRIGHTNESS", "100"}, {"PLUCKOMP_SATURATION", "100"},
     {"PLUCKOMP_VOLUME", "100"}, {"PLUCKOMP_BACKGROUND_MUTE", "0"},
     {"PLUCKOMP_LEFT_DEADZONE", "10"}, {"PLUCKOMP_RIGHT_DEADZONE", "10"},
@@ -43,8 +43,7 @@ static const struct { const char *name, *def; } defaults[] = {
     {"PLUCKOMP_FULLSCREEN", "0"}, {"PLUCKOMP_WINDOW_SIZE", "1920x1080"}, {"PLUCKOMP_VK_PRESENT", "mailbox"},
     {"PLUCKOMP_ASPECT", "fit"},
     {"PLUCKOMP_FPS_LIMIT", "30"},        // frame_rate.c: 30 is the game's own fixed 30 fps
-    {"PLUCKOMP_FPS_OVERLAY", "0"},       // menu.c: the frame rate in the window's top left corner
-    {"PLUCKOMP_MENU_BUTTONS", "nintendo"},   // menu.c menu_confirm: the F1 menu's confirm and back buttons
+    {"PLUCKOMP_FPS_OVERLAY", "0"},       // fps_overlay.c: the frame rate in the window's top left corner
     // Rendering resolution (gfx_res.c, vk_texture.c render_scale_of)
     {"PLUCKOMP_RENDER_SCALE", "100"}, {"PLUCKOMP_DYNAMIC_RES", "0"},
     {"PLUCKOMP_GAME_ASPECT", "16:9"},   // gfx_res.c rt_game_width: the game's own aspect ratio

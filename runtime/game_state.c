@@ -37,7 +37,8 @@ static void seq_update(Cpu *c) {
 }
 
 void game_state_install(void) {
-    debug_install();   // the F1 menu's DEBUG tab: nothing unless settings.ini turns it on
+    debug_install();   // the PC Settings page's Debug tab: nothing unless settings.ini turns it on
+    game_settings_install();   // game_settings.c: the PC Settings button in the game's Options screens
     const RtLoaded *m = ldr_module(0);
     if (strcmp(m->name, "main") || SEQ_NAMES + 512 > m->size) return;
     const char *p = (const char *)(uintptr_t)(m->base + SEQ_NAMES);

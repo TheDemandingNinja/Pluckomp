@@ -1,4 +1,4 @@
-// Panels painted on the CPU over the game picture (ui_paint.c): the F1 menu and the FPS overlay (menu.c) and the
+// Panels painted on the CPU over the game picture (ui_paint.c): the host's panels (menu.c), the FPS overlay (fps_overlay.c) and the
 // software keyboard (osk.c). A panel is laid out in units; a unit is `scale` pixels square, a whole number chosen from
 // the window's height (one pixel at UI_REF_H). Text is a 5x7 font of our own, one character every UI_ADV units.
 #pragma once

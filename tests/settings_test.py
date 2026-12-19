@@ -35,6 +35,8 @@ def main():
         assert ini.count("# preserve long profiles") == 1500
         (profile / "settings.ini").write_text("lang = invalid\noperation_mode = invalid\n", encoding="utf-8-sig")
         subprocess.run([root / target, profile], env=env, cwd=root, check=True, timeout=30)
+        (profile / "settings.ini").write_text("lang = es\n", encoding="utf-8")
+        subprocess.run([root / target, profile], env=env, cwd=root, check=True, timeout=30)
     print("Settings tests passed")
 
 
