@@ -151,7 +151,11 @@ it, a left click picks it. Quit game ends the game as closing the window does. P
 on a page the runtime draws itself (`runtime/menu.c`), with a tab per group instead of sections: L / R (Q / E, Page
 Up / Page Down) switch tabs, Up / Down move, Left / Right change a value, A steps it or picks an action, X (Delete)
 clears a Map controls cell, and B (Escape, or F1) goes back to the panel, asking first about changes not applied. It
-works like the game's page below, with the same Apply, prompts and Map controls, and takes no mouse. While the game's
+works like the game's page below, with the same Apply, prompts and Map controls. The mouse works it too: hovering
+selects a row, a left click steps its value forward (on `<` or `>`, that way) or picks an action, a right click steps
+it back, a click on a tab opens it, the wheel scrolls Map controls, and Apply, the prompts' buttons and the bar's
+Back and Confirm take clicks; in Map controls a click on a cell waits for its new input (another click cancels) and a
+right click clears it. A right click anywhere else goes back. While the game's
 PC Settings page is open, the panel's PC Settings is greyed out, as both would edit the same changes.
 
 The settings are on the **PC Settings** page, behind a PC Settings button the runtime adds to the game's own Options

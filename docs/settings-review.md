@@ -87,7 +87,9 @@ values, Apply across groups, Restore defaults and discard, restart behavior, the
 and Keep with dummy SDL video, Map controls' capture (a key, Escape and a gamepad button cancelling, a locked input
 refused), F1 opening and closing the panel, the panel's own
 PC Settings page from the keyboard (tabs, a change, the leave prompt's Keep editing and Discard, F1 acting as Back),
-changes the game's page holds kept while the panel opens and closes, Spanish help and labels for every row, two virtual pads, mouse camera
+changes the game's page holds kept while the panel opens and closes, the mouse on the panel and its page (PC
+Settings, tabs, a row's arrow, a Map controls cell's capture, cancel and clear, the bar's Back and the prompt's
+Discard), Spanish help and labels for every row, two virtual pads, mouse camera
 input, stick calibration, Wwise source routing, gain persistence, scheduler pause and resume, and focus mute with dummy
 SDL audio.
 

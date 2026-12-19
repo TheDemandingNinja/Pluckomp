@@ -19,6 +19,22 @@ static void page_step(int tab, int row, int d, int wrap) {
     if (!settings_row_unused(&settings_tabs[tab].rows[row])) settings_step(tab, row, d, wrap);
 }
 
+// A mouse event at panel units (u, v) of the open screen, where the window shows it (menu.c to_panel)
+static int click_at(int type, float u, float v, int button) {
+    int pw, ph;
+    assert(SDL_GetWindowSizeInPixels(g_win, &pw, &ph));
+    int screen = ld(&g_screen), s = panel_scale(screen, pw, ph);
+    float d = SDL_GetWindowPixelDensity(g_win);
+    if (!(d > 0)) d = 1;
+    float x = ((pw - panel_w(screen) * s) / 2 + u * s) / d, y = ((ph - panel_h(screen) * s) / 2 + v * s) / d;
+    SDL_Event e = {.type = (Uint32)type};
+    if (type == SDL_EVENT_MOUSE_MOTION) e.motion.windowID = SDL_GetWindowID(g_win), e.motion.x = x, e.motion.y = y;
+    else e.button.windowID = SDL_GetWindowID(g_win), e.button.button = (Uint8)button, e.button.x = x, e.button.y = y;
+    return menu_sdl_event(&e);
+}
+#define CLICK(u, v) assert(click_at(SDL_EVENT_MOUSE_BUTTON_DOWN, u, v, SDL_BUTTON_LEFT))
+#define RCLICK(u, v) assert(click_at(SDL_EVENT_MOUSE_BUTTON_DOWN, u, v, SDL_BUTTON_RIGHT))
+
 // The launcher's Reset game settings (installer/src/main.c reset_game_settings) and Save display use these.
 static void test_ini_reset(void) {
     char text[] = "\xef\xbb\xbf# my notes\nvolume = 80\n\nPLUCKOMP_KEY_A = V # jump\nnot a setting\nmusic_volume=10";
@@ -246,6 +262,43 @@ int main(int argc, char **argv) {
     SDL_Event wheel = {.wheel = {.type = SDL_EVENT_MOUSE_WHEEL, .windowID = SDL_GetWindowID(g_win),
                                   .mouse_x = sw / 2.f, .mouse_y = sh / 2.f, .y = -1}};
     assert(!menu_sdl_event(&wheel));
+    // The mouse on the F1 panel and its page: PC Settings, a tab, a row's ">", the shoulder hint, Map controls (a click
+    // waits for a cell's input and the next click cancels, a right click clears), its way back, the bar's Back and the
+    // leave prompt's Discard, then Resume
+    SDL_Event f1k = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_F1}};
+    assert(menu_sdl_event(&f1k) && ld(&g_open));
+    CLICK(QUIT_W / 2, ITEMS_Y + ITEM_SETTINGS * ITEM_H + 4);
+    assert(ld(&g_screen) == SCREEN_SETTINGS && ld(&g_tab) == TAB_DISPLAY);
+    int tw = (PAGE_W - 2 * MARGIN - 2 * HINT_W) / settings_tab_count();
+    CLICK(MARGIN + HINT_W + tw * TAB_GRAPHICS + tw / 2, TABS_Y + 4);
+    assert(ld(&g_tab) == TAB_GRAPHICS);
+    CLICK(MARGIN + 2, TABS_Y + 4);
+    assert(ld(&g_tab) == TAB_DISPLAY);
+    assert(click_at(SDL_EVENT_MOUSE_MOTION, MARGIN + 20, ROWS_Y + 2 * ROW_H + 5, 0) && ld(&g_row) == 2);
+    CLICK(VALUE_X + VALUE_W - 6, ROWS_Y + 4 * ROW_H + 5);
+    assert(ld(&g_row) == 4 && settings_pending_count() == 1);
+    CLICK(MARGIN + HINT_W + tw * TAB_CONTROLS + tw / 2, TABS_Y + 4);
+    CLICK(MARGIN + 20, ROWS_Y + MAP_ROW * ROW_H + 5);
+    assert(ld(&g_tab) == TAB_MAP);
+    int cell = ROWS_Y + rows_top(TAB_MAP) * ROW_H + 5;
+    CLICK(KEY_X + 5, cell);
+    assert(ld(&g_capture) && ld(&g_col) == BIND_KEY);
+    CLICK(KEY_X + 5, cell);
+    assert(!ld(&g_capture) && settings_pending_count() == 1);
+    RCLICK(KEY_X + 5, cell);
+    assert(settings_pending_count() == 2 && !settings_shown_bind(0, BIND_KEY));
+    CLICK(MARGIN + 4, TABS_Y + 4);
+    assert(ld(&g_tab) == TAB_CONTROLS);
+    char bar[160];
+    int back_w, ok_end;
+    bar_line(bar, sizeof bar, &back_w, &ok_end);
+    CLICK(PAGE_W - MARGIN - ui_text_w(bar) + 2, BAR_Y + 5);
+    assert(ld(&g_prompt) == PROMPT_LEAVE);
+    int gap = (BOX_W - LEAVE_COUNT * BOX_BTN_W) / (LEAVE_COUNT + 1);
+    CLICK(BOX_X + gap + LEAVE_DISCARD * (BOX_BTN_W + gap) + BOX_BTN_W / 2, BOX_Y + BOX_H - 15);
+    assert(ld(&g_screen) == SCREEN_QUIT && !settings_any_pending());
+    CLICK(QUIT_W / 2, ITEMS_Y + 4);
+    assert(!ld(&g_open));
     SDL_DestroyWindow(g_win);
     g_win = NULL;
     // Discard drops the changes

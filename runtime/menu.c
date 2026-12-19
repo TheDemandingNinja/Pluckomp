@@ -18,7 +18,11 @@
 // for the next start show "(restart)" once their applied value differs from the one the game started with.
 // The page reads the game's own A, B, X, L, R and directions through input.c's bindings (input_event_buttons), and
 // Enter, Escape, the arrows, Page Up / Page Down and Delete besides, so a rebinding cannot lock the keyboard out of
-// it. The gamepad's left stick moves too. The page takes no mouse. F1 on the page acts as B.
+// it. The gamepad's left stick moves too. F1 on the page acts as B. The mouse works it as well (page_mouse): hovering
+// selects a row, a click steps its value forward as A does, on "<" or ">" that way, and a right click steps it back;
+// on Map controls a click on a cell waits for its new input (a click cancels) and a right click clears it. A click on
+// a tab opens it, on a shoulder hint switches tab, the wheel scrolls a long tab, and Apply, the prompts' buttons and
+// the button bar's hints take clicks; a right click anywhere else goes back.
 //
 // While the panel is open the game gets no keyboard or gamepad input: opening lets go of every key and button the
 // game saw held (input_release), and closing reads the gamepad again, after the gamepad button that closed it is let
@@ -455,7 +459,8 @@ static void mouse(const SDL_Event *e);
 
 // While a Map controls cell waits for its input (g_capture, or g_page_capture for the page made of the game's widgets):
 // the next key, for a keyboard cell, or gamepad button or trigger pressed past half way, for a gamepad cell, becomes
-// its binding. Escape or an input of the other kind cancels; F11 still switches fullscreen. Inputs the panels keep
+// its binding. Escape or an input of the other kind cancels, and on the host page a click; F11 still switches
+// fullscreen. Inputs the panels keep
 // (input_bind_code_ok) are ignored. The page's capture ends by letting go of every input the game saw held, as the
 // A that started it was held then and its release was kept from the game.
 static volatile int32_t g_page_capture;   // 1 + action * 2 + device while the page's capture waits
@@ -487,9 +492,11 @@ static int capture_into(const SDL_Event *e, volatile int32_t *flag, int a, int d
             if (e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) capture_end(flag, a, BIND_PAD, BIND_PAD_RTRIGGER);
         }
         return 1;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:   // a click cancels the host page's capture
+        if (flag == &g_capture) st(flag, 0);
+        return 1;
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
     case SDL_EVENT_MOUSE_MOTION:
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
     case SDL_EVENT_MOUSE_WHEEL:
         return 1;
@@ -525,6 +532,7 @@ int menu_sdl_event(const SDL_Event *e) {
         if (in == IN_OK) preview_finish(1);
         else if (in == IN_BACK || (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1))
             preview_finish(0);
+        else if (e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) mouse(e);
         return is_input(e) && !(e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F11);
     }
     int pc = ld(&g_page_capture);
@@ -558,7 +566,7 @@ int menu_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
     case SDL_EVENT_MOUSE_WHEEL:
-        if (ld(&g_screen) == SCREEN_QUIT) mouse(e);
+        mouse(e);
         return 1;
     }
     return 0;
@@ -674,35 +682,139 @@ static int panel_scale(int screen, int sw, int sh) {
     return pw * s <= sw && ph * s <= sh ? s : 0;
 }
 
-// ---- the mouse, on the quit panel only
-// The item under the mouse at window position (x, y) in window units, -1 for none. The panel sits in the middle of
-// the window's pixels as gfx_present.c draw_menu places it (the swapchain follows the window's size in pixels).
-static int item_at(SDL_Window *win, float x, float y) {
-    int pw = 0, ph = 0;
-    if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return -1;
-    int s = panel_scale(SCREEN_QUIT, pw, ph);
-    if (!s) return -1;
+// ---- the mouse
+// Window position (x, y) in window units as panel units (*u, *v); 0 when no panel fits the window. The panel sits in
+// the middle of the window's pixels as gfx_present.c draw_menu places it (the swapchain follows the window's size in
+// pixels).
+static int to_panel(SDL_Window *win, float x, float y, float *u, float *v) {
+    int pw = 0, ph = 0, screen = ld(&g_screen);
+    if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return 0;
+    int s = panel_scale(screen, pw, ph);
+    if (!s) return 0;
     float d = SDL_GetWindowPixelDensity(win);
     if (!(d > 0)) d = 1;
-    int W = panel_w(SCREEN_QUIT), H = panel_h(SCREEN_QUIT);
-    float u = (x * d - (pw - W * s) / 2) / s, v = (y * d - (ph - H * s) / 2) / s;   // in panel units
-    if (u < MARGIN || u >= W - MARGIN) return -1;
-    for (int i = 0; i < ITEM_COUNT; i++) {
-        float top = ITEMS_Y + i * ITEM_H;
-        if (v >= top && v < top + ITEM_H - 2) return i;
-    }
+    *u = (x * d - (pw - panel_w(screen) * s) / 2) / s;
+    *v = (y * d - (ph - panel_h(screen) * s) / 2) / s;
+    return 1;
+}
+
+static int inside(float u, float v, int x, int y, int w, int h) { return u >= x && u < x + w && v >= y && v < y + h; }
+
+// The prompt button of count under (u, v) as box_button places them, -1 for none
+static int box_button_at(float u, float v, int count) {
+    int gap = (BOX_W - count * BOX_BTN_W) / (count + 1);
+    for (int i = 0; i < count; i++)
+        if (inside(u, v, BOX_X + gap + i * (BOX_BTN_W + gap), BOX_Y + BOX_H - 19, BOX_BTN_W, ITEM_H - 3)) return i;
     return -1;
 }
 
+static int bar_hint_at(float u);   // the button bar's hint under u: IN_BACK, IN_OK or IN_NONE (painting, below)
+
+// B or A from the button bar: on the display prompt Revert or Keep
+static void bar_act(int in) {
+    if (in == IN_NONE) return;
+    if (menu_previewing()) preview_finish(in == IN_OK);
+    else act(in);
+}
+
+// Moves the first row shown of a tab longer than the page by d, leaving the cursor where it is
+static void scroll_rows(int d) {
+    int tab = ld(&g_tab), max = settings_tabs[tab].n - rows_vis(tab), sc = ld(&g_scroll) + d;
+    st(&g_scroll, sc < 0 ? 0 : sc > max ? max : sc);
+}
+
+static void page_mouse(const SDL_Event *e, float u, float v, int click, int right, int wheel) {
+    if (v >= BAR_Y && v < BAR_Y + BAR_H) {
+        if (click && !right) bar_act(bar_hint_at(u));
+        return;
+    }
+    if (menu_previewing()) {   // Keep / Revert
+        int i = box_button_at(u, v, 2);
+        if (click && !right && i >= 0) preview_finish(i == 0);
+        return;
+    }
+    if (ld(&g_prompt) == PROMPT_LEAVE) {   // hovering picks the button; a right click keeps editing
+        int i = box_button_at(u, v, LEAVE_COUNT);
+        if (i >= 0) st(&g_prompt_sel, i);
+        if (click && right) st(&g_prompt, PROMPT_NONE);
+        else if (click && i >= 0) prompt_pick();
+        return;
+    }
+    if (ld(&g_prompt) == PROMPT_FAILED) {
+        if (click && (right || box_button_at(u, v, 1) == 0)) st(&g_prompt, PROMPT_NONE);
+        return;
+    }
+    int tab = ld(&g_tab);
+    const Tab *t = &settings_tabs[tab];
+    if (wheel) {
+        if (t->n > rows_vis(tab) && e->wheel.y != 0) scroll_rows(e->wheel.y > 0 ? -1 : 1);
+        return;
+    }
+    if (v >= TABS_Y && v < TABS_Y + TAB_H && !right) {   // the tabs, the shoulder hints, or Map controls' way back
+        if (!click) return;
+        if (tab == TAB_MAP) {
+            if (u >= MARGIN && u < MARGIN + 2 + ui_text_w(T("Controls"))) back();
+            return;
+        }
+        int count = settings_tab_count(), tw = (PAGE_W - 2 * MARGIN - 2 * HINT_W) / count, x0 = MARGIN + HINT_W;
+        if (u >= MARGIN && u < x0) switch_tab(-1);
+        else if (u >= x0 + count * tw && u < PAGE_W - MARGIN) switch_tab(1);
+        else if (u >= x0 && u < x0 + count * tw && (int)((u - x0) / tw) != tab) set_tab((int)((u - x0) / tw));
+        return;
+    }
+    int sc = ld(&g_scroll), vis = rows_vis(tab);
+    for (int i = sc; i < t->n && i < sc + vis; i++) {
+        if (!inside(u, v, MARGIN, ROWS_Y + (i - sc + rows_top(tab)) * ROW_H, PAGE_W - 2 * MARGIN, ROW_H - 2)) continue;
+        const Row *r = &t->rows[i];
+        st(&g_row, i);
+        if (r->bind) {   // a Map controls cell: hovering picks its column, a click waits for its input, a right click clears
+            int a = r->bind - 1;
+            int col = u >= PAD_X && u < PAD_X + PAD_W ? BIND_PAD : u >= KEY_X && u < KEY_X + KEY_W ? BIND_KEY : -1;
+            if (col == BIND_PAD && !input_action_has_pad(a)) col = -1;
+            if (col >= 0) st(&g_col, col);
+            if (click && col >= 0) {
+                if (right) bind_clear();
+                else if (!cfg_from_env(input_bind_cfg(a, col))) st(&g_capture, 1);
+            }
+            return;
+        }
+        if (!click) return;
+        // "<" and ">" step without going round; elsewhere a click is A, which goes round (or picks an action)
+        int minus = u >= VALUE_X && u < VALUE_X + 12, plus = u >= VALUE_X + VALUE_W - 12 && u < VALUE_X + VALUE_W;
+        if (right || minus) change(-1, 0);
+        else change(1, !plus);
+        return;
+    }
+    if (inside(u, v, (PAGE_W - APPLY_W) / 2, APPLY_Y, APPLY_W, ITEM_H - 3)) {
+        st(&g_row, t->n);
+        if (click && !right) apply();
+        return;
+    }
+    if (click && right) back();
+}
+
 static void mouse(const SDL_Event *e) {
-    int click = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-    if (e->type != SDL_EVENT_MOUSE_MOTION && !click) return;
-    if (click && e->button.button != SDL_BUTTON_LEFT) return;
-    int i = item_at(SDL_GetWindowFromID(click ? e->button.windowID : e->motion.windowID),
-                    click ? e->button.x : e->motion.x, click ? e->button.y : e->motion.y);
-    if (i < 0) return;
-    st(&g_sel, i);
-    if (click) pick();
+    int click = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN, wheel = e->type == SDL_EVENT_MOUSE_WHEEL;
+    if (e->type != SDL_EVENT_MOUSE_MOTION && !click && !wheel) return;
+    int right = click && e->button.button == SDL_BUTTON_RIGHT;
+    if (click && e->button.button != SDL_BUTTON_LEFT && !right) return;
+    float x = wheel ? e->wheel.mouse_x : click ? e->button.x : e->motion.x;
+    float y = wheel ? e->wheel.mouse_y : click ? e->button.y : e->motion.y;
+    SDL_WindowID id = wheel ? e->wheel.windowID : click ? e->button.windowID : e->motion.windowID;
+    float u, v;
+    if (!to_panel(SDL_GetWindowFromID(id), x, y, &u, &v)) return;
+    if (ld(&g_screen) == SCREEN_SETTINGS) {
+        page_mouse(e, u, v, click, right, wheel);
+        return;
+    }
+    if (wheel || right || u < MARGIN || u >= QUIT_W - MARGIN) return;
+    for (int i = 0; i < ITEM_COUNT; i++) {   // the quit panel: hovering selects an item, a click picks it
+        if (v < ITEMS_Y + i * ITEM_H || v >= ITEMS_Y + i * ITEM_H + ITEM_H - 2) continue;
+        if (i == ITEM_SETTINGS && settings_page_is_open()) return;   // greyed out
+        st(&g_sel, i);
+        if (click) pick();
+        return;
+    }
 }
 
 // ---- test hook
@@ -883,14 +995,45 @@ static void row_help(const Canvas *cv, int tab, int sel, const Row *r) {
 }
 
 // The hint bar: the buttons the page answers to now, as the game's own bar shows them
-static void hint_bar(const Canvas *cv, const char *ok_text, const char *back_text, int tabs) {
-    char a[32], b[32], line[160];
+// The button bar's hints for what is on the page: B's, A's, and whether the tab switch shows
+static void bar_texts(const char **ok_text, const char **back_text, int *tabs) {
+    *tabs = 0;
+    if (menu_previewing()) *ok_text = "Keep", *back_text = "Revert";
+    else if (ld(&g_prompt) == PROMPT_LEAVE) *ok_text = "Confirm", *back_text = "Keep editing";
+    else if (ld(&g_prompt) == PROMPT_FAILED) *ok_text = "OK", *back_text = "Back";
+    else {
+        *ok_text = "Confirm", *back_text = "Back";
+        *tabs = ld(&g_tab) != TAB_MAP && settings_tab_count() > 1;
+    }
+}
+
+// The bar's text into line, and the units its B part (*back_w) and its B and A parts (*ok_end) take from its start
+static void bar_line(char *line, size_t cap, int *back_w, int *ok_end) {
+    const char *ok_text, *back_text;
+    int tabs;
+    char a[32], b[32], part[96];
+    bar_texts(&ok_text, &back_text, &tabs);
+    snprintf(part, sizeof part, "%s %s", input_button_hint(INPUT_ACT_B, b, sizeof b), T(back_text));
+    *back_w = ui_text_w(part);
+    int n = snprintf(line, cap, "%s   %s %s", part, input_button_hint(INPUT_ACT_A, a, sizeof a), T(ok_text));
+    *ok_end = ui_text_w(line);
+    if (tabs && n > 0 && n < (int)cap) snprintf(line + n, cap - n, "   %s %s", input_shoulder_text(), T("Tab"));
+}
+
+static void hint_bar(const Canvas *cv) {
+    char line[160];
+    int back_w, ok_end;
+    bar_line(line, sizeof line, &back_w, &ok_end);
     ui_fill(cv, 1, BAR_Y, PAGE_W - 2, BAR_H - 1, P_BAR);
-    int n = snprintf(line, sizeof line, "%s %s   %s %s", input_button_hint(INPUT_ACT_B, b, sizeof b), T(back_text),
-                     input_button_hint(INPUT_ACT_A, a, sizeof a), T(ok_text));
-    if (tabs && n > 0 && n < (int)sizeof line)
-        snprintf(line + n, sizeof line - n, "   %s %s", input_shoulder_text(), T("Tab"));
     ui_text_at(cv, PAGE_W - MARGIN - ui_text_w(line), BAR_Y + 3, line, P_BAR_TEXT);
+}
+
+static int bar_hint_at(float u) {
+    char line[160];
+    int back_w, ok_end;
+    bar_line(line, sizeof line, &back_w, &ok_end);
+    float x = u - (PAGE_W - MARGIN - ui_text_w(line));
+    return x >= 0 && x < back_w ? IN_BACK : x >= back_w + 2 * ADV && x < ok_end ? IN_OK : IN_NONE;
 }
 
 static void box(const Canvas *cv, const char *title) {
@@ -920,7 +1063,6 @@ static void paint_prompt(const Canvas *cv) {
         text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, P_GOLD);
         box_button(cv, 0, 2, "Keep", 1);
         box_button(cv, 1, 2, "Revert", 0);
-        hint_bar(cv, "Keep", "Revert", 0);
     } else if (ld(&g_prompt) == PROMPT_LEAVE) {
         int n = settings_pending_count();
         box(cv, "Apply your changes?");
@@ -929,7 +1071,6 @@ static void paint_prompt(const Canvas *cv) {
         text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, P_TEXT);
         static const char *const leave_text[LEAVE_COUNT] = {"Apply", "Discard", "Keep editing"};
         for (int i = 0; i < LEAVE_COUNT; i++) box_button(cv, i, LEAVE_COUNT, leave_text[i], i == ld(&g_prompt_sel));
-        hint_bar(cv, "Confirm", "Keep editing", 0);
     } else {
         box(cv, "Could not apply");
         text_wrap(cv, BOX_X + 8, BOX_Y + 25, BOX_W - 16, 3, ld(&settings_save_failed) == 2 ?
@@ -937,7 +1078,6 @@ static void paint_prompt(const Canvas *cv) {
                   "Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
                   "Your changes are still waiting.", P_WARN);
         box_button(cv, 0, 1, "OK", 1);
-        hint_bar(cv, "OK", "Back", 0);
     }
 }
 
@@ -1048,7 +1188,7 @@ static void paint_settings(const Canvas *cv) {
                   "them in effect. Rows marked for the next start need a restart.", P_DIM);
     }
     if (prompt) paint_prompt(cv);
-    else hint_bar(cv, "Confirm", "Back", tab != TAB_MAP && settings_tab_count() > 1);
+    hint_bar(cv);
 }
 
 void menu_paint(uint8_t *dst, int w, int h, int bgra) {
