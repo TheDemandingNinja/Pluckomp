@@ -10,6 +10,11 @@ union SDL_Event;
 // and axes and the mouse), which then does not reach input.c.
 int menu_is_open(void);
 int menu_previewing(void);
+// The PC Settings page's Map controls (settings_page.c, game thread) asks for a capture: the next key, or gamepad button
+// or trigger, becomes action a's input on dev (input.h BIND_KEY / BIND_PAD); a < 0 ends a capture with no input.
+// menu_page_capturing: 1 + a * 2 + dev while it waits, else 0.
+void menu_page_capture(int a, int dev);
+int menu_page_capturing(void);
 void menu_check_display(void);
 int menu_sdl_event(const union SDL_Event *e);
 

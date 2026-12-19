@@ -409,31 +409,38 @@ static int pad_toggle(const SDL_Event *e) {
 
 static void mouse(const SDL_Event *e);
 
-// While a Map controls cell waits for its input (g_capture): the next key, for a keyboard cell, or gamepad button or
-// trigger pressed past half way, for a gamepad cell, becomes its binding. Escape or an input of the other kind
-// cancels; F11 still switches fullscreen. Inputs the panels keep (input_bind_code_ok) are ignored.
-static int capture_event(const SDL_Event *e) {
-    int a = cur_action(), dev = a >= 0 ? bind_col(a) : BIND_KEY;
-    if (a < 0) {
-        st(&g_capture, 0);
-        return 0;
-    }
+// While a Map controls cell waits for its input (g_capture, or g_page_capture for the page made of the game's widgets):
+// the next key, for a keyboard cell, or gamepad button or trigger pressed past half way, for a gamepad cell, becomes
+// its binding. Escape or an input of the other kind cancels; F11 still switches fullscreen. Inputs the panels keep
+// (input_bind_code_ok) are ignored. The page's capture ends by letting go of every input the game saw held, as the
+// A that started it was held then and its release was kept from the game.
+static volatile int32_t g_page_capture;   // 1 + action * 2 + device while the page's capture waits
+void menu_page_capture(int a, int dev) { st(&g_page_capture, a < 0 ? 0 : 1 + a * 2 + dev); }
+int menu_page_capturing(void) { return ld(&g_page_capture); }
+
+static void capture_end(volatile int32_t *flag, int a, int dev, int code) {
+    st(flag, 0);
+    if (code >= 0) settings_bind_capture(a, dev, code);
+    if (flag == &g_page_capture) input_release(0);
+}
+
+static int capture_into(const SDL_Event *e, volatile int32_t *flag, int a, int dev) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F11) return 0;
         if (e->key.repeat) return 1;
-        if (dev != BIND_KEY || e->key.scancode == SDL_SCANCODE_ESCAPE) st(&g_capture, 0);
-        else if (input_bind_code_ok(BIND_KEY, e->key.scancode)) bind_capture(a, BIND_KEY, e->key.scancode);
+        if (dev != BIND_KEY || e->key.scancode == SDL_SCANCODE_ESCAPE) capture_end(flag, a, dev, -1);
+        else if (input_bind_code_ok(BIND_KEY, e->key.scancode)) capture_end(flag, a, BIND_KEY, e->key.scancode);
         return 1;
     case SDL_EVENT_KEY_UP: return e->key.scancode != SDL_SCANCODE_F11;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        if (dev != BIND_PAD) st(&g_capture, 0);
-        else if (input_bind_code_ok(BIND_PAD, e->gbutton.button)) bind_capture(a, BIND_PAD, e->gbutton.button);
+        if (dev != BIND_PAD) capture_end(flag, a, dev, -1);
+        else if (input_bind_code_ok(BIND_PAD, e->gbutton.button)) capture_end(flag, a, BIND_PAD, e->gbutton.button);
         return 1;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (dev == BIND_PAD && e->gaxis.value > 16384) {
-            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) bind_capture(a, BIND_PAD, BIND_PAD_LTRIGGER);
-            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) bind_capture(a, BIND_PAD, BIND_PAD_RTRIGGER);
+            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) capture_end(flag, a, BIND_PAD, BIND_PAD_LTRIGGER);
+            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) capture_end(flag, a, BIND_PAD, BIND_PAD_RTRIGGER);
         }
         return 1;
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -444,6 +451,15 @@ static int capture_event(const SDL_Event *e) {
         return 1;
     }
     return 0;
+}
+
+static int capture_event(const SDL_Event *e) {
+    int a = cur_action();
+    if (a < 0) {
+        st(&g_capture, 0);
+        return 0;
+    }
+    return capture_into(e, &g_capture, a, bind_col(a));
 }
 
 // A keyboard, gamepad or mouse event, which an open panel keeps from the game
@@ -465,6 +481,8 @@ int menu_sdl_event(const SDL_Event *e) {
             preview_finish(0);
         return is_input(e) && !(e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F11);
     }
+    int pc = ld(&g_page_capture);
+    if (pc && !ld(&g_open)) return capture_into(e, &g_page_capture, (pc - 1) / 2, (pc - 1) % 2);
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1) {
         if (!e->key.repeat) quit_toggle();
         return 1;

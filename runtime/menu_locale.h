@@ -69,11 +69,15 @@ static inline const char *menu_label(const char *name) {
         {"Not used: the upscaler is bilinear.", "Sin efecto: el reescalado es bilineal."},
         {"Not used: DLSS does not sharpen.", "Sin efecto: DLSS no aplica nitidez."},
         // settings_schema.c: the help of the action rows
-        {"Stages this tab's default values. Map controls has its own reset. Takes effect on Apply.",
+        {"Stages this group's default values. Map controls has its own reset. Takes effect on Apply.",
          "Prepara los valores por defecto de este grupo. Asignar botones tiene su propio restablecimiento. Se aplica con "
          "Aplicar."},
         {"Choose a Switch button or stick direction, then assign your own keys or gamepad buttons.",
          "Elige un botón o una dirección de palanca de Switch y asígnale tus teclas o botones del mando."},
+        {"Stages the default keyboard and gamepad bindings. Stick settings and rumble stay as they are. Takes effect "
+         "on Apply.",
+         "Prepara las asignaciones por defecto de teclado y mando. Los ajustes de las palancas y la vibración no "
+         "cambian. Se aplica con Aplicar."},
     };
     for (unsigned i = 0; i < sizeof labels / sizeof *labels; i++)
         if (!strcmp(labels[i].en, name)) return labels[i].es;

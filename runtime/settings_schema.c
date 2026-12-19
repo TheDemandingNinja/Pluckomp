@@ -80,7 +80,7 @@ static const Choice filter_choices[] = {{"game", "Game"}, {"2", "2x"}, {"4", "4x
 static const char *reset_text(char *buf, size_t cap) { (void)buf; (void)cap; return ""; }
 static const Action defaults_act = {reset_text, NULL, settings_ui_reset_tab};
 #define RESTORE_DEFAULTS {"", "Restore defaults", NULL, 0, \
-    "Stages this tab's default values. Map controls has its own reset. Takes effect on Apply.", 0, NULL, &defaults_act}
+    "Stages this group's default values. Map controls has its own reset. Takes effect on Apply.", 0, NULL, &defaults_act}
 
 #define ON_APPLY " Takes effect on Apply."
 #define NEXT_START " Applies the next time you start Pluckomp."
