@@ -1,5 +1,6 @@
 // Shared by runtime/cfg.c cfg_save and the launcher's prelaunch settings. Callers supply validated,
 // canonical PLUCKOMP_ names and single-line values. Empty values remove all occurrences of the key.
+// ini_reset (the launcher's Reset game settings) removes every setting and keeps the rest.
 #pragma once
 #include <ctype.h>
 #include <stdio.h>
@@ -52,6 +53,32 @@ static char *ini_edit(char *old, size_t size, const CfgEdit *edits, int count, s
         for (const char *p = edits[i].name + 9; *p; p++) out[len++] = (char)tolower((unsigned char)*p);
         len += (size_t)snprintf(out + len, cap - len, " = %s\n", edits[i].value);
     }
+    out[len] = 0;
+    *length = len;
+    return out;
+}
+
+// old without its settings: every `name = value` line goes, a comment after the value stays as its own line, and other
+// lines (comments, blank lines, lines that are no setting) stay as they are. *removed is the number of settings removed.
+static inline char *ini_reset(const char *old, size_t size, int *removed, size_t *length) {
+    char *out = malloc(size + 2);
+    if (!out) return NULL;
+    size_t len = 0;
+    *removed = 0;
+    for (const char *line = old, *next; line && line < old + size && *line; line = next) {
+        next = line + strcspn(line, "\n");
+        if (*next) next++;
+        const char *eq = memchr(line, '=', next - line);
+        char name[64];
+        if (eq && full_name(line, eq - line, name, sizeof name)) {
+            const char *comment = memchr(eq, '#', next - eq);
+            line = comment ? comment : next;
+            ++*removed;
+        }
+        memcpy(out + len, line, next - line);
+        len += next - line;
+    }
+    if (len && out[len - 1] != '\n') out[len++] = '\n';
     out[len] = 0;
     *length = len;
     return out;

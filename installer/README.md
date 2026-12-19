@@ -54,11 +54,13 @@ NVIDIA DLSS instead (experimental), which needs NVIDIA's `nvngx_dlss.dll`. Pluck
 **Settings** (top right), then **Download DLSS**. The launcher says what it will fetch (56 MB, version 310.9.16, from
 NVIDIA's own GitHub repository) and downloads it only when you confirm; **Read the license** opens NVIDIA's license for
 it. It checks the file's SHA-256 and puts it in `game/`. Once the file is there the button is blacked out. Pick the
-upscaler in the game's menu (F1, Settings, Graphics).
+upscaler in the game: Options, PC Settings, Graphics.
 
 With the game closed, Settings also lets you cycle window modes and resolutions and type a frame limit
 from 30 to 240. Save display writes only your chosen fields to profile/settings.ini. Safe display restores a
-1280x720 window, 30 FPS and conservative graphics without touching saves, audio preferences or bindings.
+1280x720 window, 30 FPS and conservative graphics without touching saves, audio preferences or bindings. Reset
+settings asks first, then removes every setting from profile/settings.ini, bindings included, and keeps its comments
+and the saves.
 
 ## Update
 

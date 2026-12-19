@@ -11,6 +11,26 @@
 #include "input.c"
 #include "audio_sdl.c"
 #include "gfx_window_sdl.c"
+#include "settings_ini.h"
+
+// The launcher's Reset game settings (installer/src/main.c reset_game_settings) and Save display use these.
+static void test_ini_reset(void) {
+    char text[] = "\xef\xbb\xbf# my notes\nvolume = 80\n\nPLUCKOMP_KEY_A = V # jump\nnot a setting\nmusic_volume=10";
+    int removed = 0;
+    size_t len = 0;
+    char *out = ini_reset(text, strlen(text), &removed, &len);
+    assert(out && removed == 3 && len == strlen(out));
+    assert(!strcmp(out, "\xef\xbb\xbf# my notes\n\n# jump\nnot a setting\n"));
+    char *again = ini_reset(out, len, &removed, &len);
+    assert(again && !removed && !strcmp(again, out));
+    free(again);
+    free(out);
+    CfgEdit safe = {"PLUCKOMP_WINDOW_MODE", "windowed"};
+    char text2[] = "window_mode = fullscreen\n# kept\n";
+    out = ini_edit(text2, strlen(text2), &safe, 1, &len);
+    assert(out && !strcmp(out, "# kept\nwindow_mode = windowed\n"));
+    free(out);
+}
 
 // Sound -> actor -> output bus -> category. Use the same byte offsets as the lifted Wwise call.
 static void test_wwise(void) {
@@ -103,6 +123,7 @@ int main(int argc, char **argv) {
     input_apply_bindings();
     input_apply_sticks();
     assert(!cfg_set("debug_menu", "1"));
+    test_ini_reset();
     if (cfg_file_get("PLUCKOMP_LANG") && !strcmp(cfg_value("PLUCKOMP_LANG"), "es")) {
         // The page follows the game's language: every row has Spanish help, and its label fits beside its value.
         assert(menu_spanish());

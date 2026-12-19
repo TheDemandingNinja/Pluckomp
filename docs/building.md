@@ -184,7 +184,9 @@ or discard. F11 is an immediate shortcut outside this prompt.
 
 In launcher Settings, cycle the startup mode and size, type an FPS cap or use minus and plus, then choose
 **Save display**. Clicking the FPS value clears that edit. **Safe display** writes windowed 1280x720, 30 FPS,
-VSync on, 16:9, Fit, bilinear upscaling, static 100% scene scale and neutral colors. Close the game first. These commands
+VSync on, 16:9, Fit, bilinear upscaling, static 100% scene scale and neutral colors. **Reset settings** asks first,
+then removes every setting from `settings.ini` (the PC Settings page's, the launcher's and the bindings) and keeps
+comments; the saves are not touched. Close the game first. These commands
 preserve unrelated profile keys. Environment variables still take priority.
 
 The Pluckomp tab (the last on the page):

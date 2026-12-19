@@ -1,5 +1,6 @@
 // The launcher's window: a drawn background, the three file choices, Play / Install / Update, the progress of the
-// running task and the end of its log, and a Settings panel (NVIDIA DLSS). Also a headless mode for scripts and tests:
+// running task and the end of its log, and a Settings panel (startup display, Reset settings, NVIDIA DLSS). Also a
+// headless mode for scripts and tests:
 //
 //   Pluckomp.exe (Pluckomp on Linux)               the window
 //   Pluckomp.exe --do TASK                         start that task in the window: install, update, check, play, dlss
@@ -315,6 +316,31 @@ static int save_launch_settings(int safe) {
     return ok;
 }
 
+// Reset game settings: asks first, then removes every setting from profile/settings.ini (the PC Settings page's, the
+// launcher's and bindings) and keeps comments and other lines (runtime/settings_ini.h ini_reset). 1 when it reset,
+// 0 when the player cancelled, -1 when the file could not be read or written; *count is the number removed.
+static int reset_game_settings(int *count) {
+    const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+                                                {0, 1, "Reset"}};
+    SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, g_win, "Reset game settings",
+                              "Set every PC setting back to its default, including window, graphics, audio and control "
+                              "bindings? Your saves are not touched. This cannot be undone.", 2, buttons, NULL};
+    int hit = 0;
+    *count = 0;
+    if (!SDL_ShowMessageBox(&box, &hit) || hit != 1) return 0;
+    char path[PATH_CAP];
+    path_join(path, sizeof path, g_dir, "profile/settings.ini");
+    if (!file_exists(path)) return 1;
+    size_t len = 0;
+    char *old = read_file(path, &len);
+    if (!old || memchr(old, 0, len)) { free(old); return -1; }
+    char *out = ini_reset(old, len, count, &len);
+    int ok = out && (!*count || !write_file_atomic(path, out, len));
+    free(out);
+    free(old);
+    return ok ? 1 : -1;
+}
+
 static void launch_controls(float x, float y, int enabled, SDL_Color dim) {
     text(x, y, 1.5f, dim, "Window mode       Resolution       FPS (type 30-240)");
     y += 23;
@@ -332,13 +358,19 @@ static void launch_controls(float x, float y, int enabled, SDL_Color dim) {
     y += 50;
     int valid = (!launch_fps || (launch_fps >= 30 && launch_fps <= 240)) &&
                 (launch_mode >= 0 || launch_size >= 0 || launch_fps);
-    int save = button(x, y, 300, 42, "Save display", enabled && valid, 1);
-    int safe = button(x + 316, y, 300, 42, "Safe display", enabled, 0);
+    int save = button(x, y, 220, 42, "Save display", enabled && valid, 1);
+    int safe = button(x + 236, y, 220, 42, "Safe display", enabled, 0);
     if (save || safe) {
         if (save_launch_settings(safe)) {
             reset_launch_form();
             launch_note = safe ? "Saved 720p windowed, 30 FPS and safe graphics." : "Display choices saved for the next start.";
         } else launch_note = "Save failed. Check profile/settings.ini permissions.";
+    }
+    if (button(x + 472, y, 240, 42, "Reset settings", enabled, 0)) {
+        int count, r = reset_game_settings(&count);
+        if (r > 0) reset_launch_form();
+        if (r > 0) launch_note = count ? "Every game setting is back to its default." : "No settings were saved: all are at their defaults.";
+        else if (r < 0) launch_note = "Reset failed. Check profile/settings.ini permissions.";
     }
     text(x, y + 55, 1.5f, dim, enabled ? launch_note : "Close the game and wait for tasks to finish to edit.");
 }
