@@ -42,7 +42,8 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - [PC Settings](docs/building.md#input) in the game's own Options and Settings screen, on the title screen and in the
   field's pause menu: window mode and size, ultrawide rendering, picture fit, VSync, dynamic resolution, upscaling,
   texture filtering, key and button mapping and an FPS overlay. Frame limits above the original 30 FPS are
-  experimental. **F1** or **Start + Back** opens a small panel to resume or quit.
+  experimental. **F1** or **Start + Back** opens a small panel to resume, quit or open the same settings on a page
+  of the runtime's own.
 - Music, dialogue and effects levels, game and movie mixes, master volume, background mute and playback device selection
 - Mouse camera control through the right stick, controller selection, remapping, sensitivity and dead zones
 - Adjustable 3D render scale, brightness, saturation and frame limit presets. The launcher can restore a safe

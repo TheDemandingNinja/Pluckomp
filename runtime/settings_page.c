@@ -233,6 +233,11 @@ static Page g_pages[2];    // the field's Settings list and the title screen's
 static volatile int g_want;   // PC Settings was chosen: the next Settings page to open is ours
 
 void settings_page_request(void) { __atomic_store_n(&g_want, 1, __ATOMIC_RELEASE); }
+// Any thread: 1 while one of the game's Settings pages shows our rows. menu.c greys out the F1 panel's PC Settings
+// then, as the host page would edit the same changes.
+int settings_page_is_open(void) {
+    return __atomic_load_n(&g_pages[0].active, __ATOMIC_RELAXED) || __atomic_load_n(&g_pages[1].active, __ATOMIC_RELAXED);
+}
 
 static Page *page_of(uint64_t list) {
     for (int i = 0; i < 2; i++)
@@ -1051,7 +1056,7 @@ static void enter(Cpu *c, uint64_t list) {
         put_heights(p, sb);
     }
     wr32(list + 0x5b0, p->nsec), wr32(list + 0x5e0, p->nmain);
-    p->active = 1;
+    __atomic_store_n(&p->active, 1, __ATOMIC_RELAXED);
     // Unfocus the row focused when the page was last left, focus row 0.
     wr32(list + 0x544, p->cursor > 0 && p->cursor < p->nmain ? p->cursor : 0), wr32(list + 0x540, 0);
     for (int i = 0; i < p->nrow; i++) {
@@ -1084,7 +1089,7 @@ static void leave(Cpu *c, Page *p) {
         wr32(sb + 0x548, p->game_hcount), *(float *)(uintptr_t)(sb + 0x550) = p->game_htotal;
     }
     wr32(p->list + 0x540, p->game_cursor), wr32(p->list + 0x544, p->game_cursor);
-    p->active = 0;
+    __atomic_store_n(&p->active, 0, __ATOMIC_RELAXED);
 }
 
 // vtable +0x4f0 (widget, callback): stores the callback run when the page closes. The game's Settings page calls it

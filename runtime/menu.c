@@ -1,27 +1,45 @@
-// The host's quit panel, drawn over the game picture in the middle of the window, and the window thread's side of the
-// PC Settings page.
+// The host's F1 panel, drawn over the game picture in the middle of the window, and the window thread's side of the
+// PC Settings page made of the game's widgets.
 //
-// The quit panel opens with F1, and on a gamepad with Guide or Start and Back pressed together (pad_toggle). It has
-// Resume and Quit game, and says where the settings are: in the game's Options, behind the PC Settings button
-// game_settings.c adds there. Up / Down, Enter and Escape or the confirm and back buttons work it, and the mouse:
-// hovering an item selects it, a click picks it. While it is open the game gets no keyboard or gamepad input: opening
-// lets go of every key and button the game saw held (input_release), and closing reads the gamepad again, after the
-// gamepad button that closed it is let go (drain_event). The game keeps running behind it.
+// The quit panel (SCREEN_QUIT) opens with F1, and on a gamepad with Guide or Start and Back pressed together
+// (pad_toggle). It has Resume, PC Settings and Quit game. Up / Down, Enter and Escape or the confirm and back buttons
+// work it, and the mouse: hovering an item selects it, a click picks it. PC Settings is greyed out while the game's
+// Settings page shows our rows (settings_page_is_open), as both would edit the same changes.
 //
-// The PC Settings page is made of the game's own Settings widgets (settings_page.c) and runs on the game thread. What
-// it asks for that has to run on the window thread comes here: Apply, its action rows and the answer to the display
-// prompt (menu_check_display, once a present), and Map controls' capture of the next key or gamepad input
-// (menu_page_capture, menu_sdl_event), which the game must not see.
+// Its PC Settings opens the host's own settings page (SCREEN_SETTINGS), the same settings as the page the game's
+// Options open (settings_page.c), drawn by the host. L / R switch its tabs (settings_schema.c: Display, Graphics,
+// Audio, Controls, Pluckomp, and Debug when settings.ini turns it on); Up / Down move between the rows and the Apply
+// row under them, Left / Right change a value, A steps it forward or picks an action, B goes back to the quit panel.
+// A changed value is only shown, in yellow, until Apply saves every changed value, shared by all tabs, to
+// <profile>/settings.ini and puts them in effect (settings_model.c). Going back with changes asks whether to apply
+// them, discard them or keep editing. A window mode or size change asks within 15 seconds whether to keep it
+// (settings_apply). The Controls tab's Map controls row opens a page of its own binding keys and gamepad buttons to
+// the Switch's buttons and stick directions (TAB_MAP); B there returns to the tab with its changes kept. Rows marked
+// for the next start show "(restart)" once their applied value differs from the one the game started with.
+// The page reads the game's own A, B, X, L, R and directions through input.c's bindings (input_event_buttons), and
+// Enter, Escape, the arrows, Page Up / Page Down and Delete besides, so a rebinding cannot lock the keyboard out of
+// it. The gamepad's left stick moves too. The page takes no mouse. F1 on the page acts as B.
+//
+// While the panel is open the game gets no keyboard or gamepad input: opening lets go of every key and button the
+// game saw held (input_release), and closing reads the gamepad again, after the gamepad button that closed it is let
+// go (drain_event). The game keeps running behind it. Opening and closing keep changes not applied, which the game's
+// page may hold.
+//
+// The page made of the game's widgets runs on the game thread. What it asks for that has to run on the window thread
+// comes here: Apply, its action rows and the answer to its display prompt (menu_check_display, once a present), and
+// Map controls' capture of the next key or gamepad input (menu_page_capture, menu_sdl_event), which the game must not
+// see.
 //
 // Threads: the window thread owns the state (menu_sdl_event); the present reads it from atomics and paints the panel
 // on the CPU (menu_paint) with ui_paint.c's 5x7 font, scaled by whole pixels with the window's height. gfx_present.c
-// copies it into the swapchain image after the game picture.
+// copies it into the swapchain image after the game picture. Values are read from cfg on each paint.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <SDL3/SDL.h>
 
+#include "audio.h"
 #include "cfg.h"
 #include "debug.h"
 #include "gfx.h"
@@ -35,15 +53,68 @@
 #include "ui_paint.h"
 
 // ---- the quit panel
-enum { ITEM_RESUME, ITEM_QUIT, ITEM_COUNT };
-static const char *const item_text[ITEM_COUNT] = {"Resume", "Quit game"};
+enum { ITEM_RESUME, ITEM_SETTINGS, ITEM_QUIT, ITEM_COUNT };
+static const char *const item_text[ITEM_COUNT] = {"Resume", "PC Settings", "Quit game"};
 
 // ---- state, written on the window thread
-static volatile int32_t g_open, g_sel;
-static int stick_dir;   // window thread: the left stick's last vertical step (-1, 0, 1), one per push
+enum { SCREEN_QUIT, SCREEN_SETTINGS };
+// The page's prompts: Apply / Discard / Keep editing on going back with changes, and a failed Apply's reason
+enum { PROMPT_NONE, PROMPT_LEAVE, PROMPT_FAILED };
+enum { LEAVE_APPLY, LEAVE_DISCARD, LEAVE_KEEP, LEAVE_COUNT };
+// g_row: a row of the tab, or the tab's row count for the Apply row. g_scroll: the tab's first row shown; g_tab
+// TAB_MAP is the Map controls page. g_col: that page's column, BIND_KEY or BIND_PAD. g_capture: 1 while a cell of it
+// waits for its new key or button. g_prompt_sel: the leave prompt's button. g_leave_after: the leave prompt's Apply
+// asked for a display preview; the page goes back to the quit panel once it is answered.
+static volatile int32_t g_open, g_screen, g_sel, g_tab, g_row, g_scroll, g_col, g_capture, g_prompt, g_prompt_sel,
+    g_leave_after;
+static int stick_dir, stick_x;   // window thread: the left stick's last step on each axis (-1, 0, 1), one per push
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
 static void st(volatile int32_t *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
+
+// The column a Map controls row has its cursor in: the keyboard's on a stick direction, which has no gamepad column.
+static int bind_col(int a) { return input_action_has_pad(a) ? ld(&g_col) : BIND_KEY; }
+// code becomes action a's only input on dev and leaves every other action's binding on dev.
+static void bind_capture(int a, int dev, int code) {
+    st(&g_capture, 0);
+    settings_bind_capture(a, dev, code);
+}
+
+// The Map controls row under the cursor: its action, -1 elsewhere.
+static int cur_action(void) {
+    if (ld(&g_screen) != SCREEN_SETTINGS) return -1;
+    const Tab *t = &settings_tabs[ld(&g_tab)];
+    int r = ld(&g_row);
+    return r < t->n && t->rows[r].bind ? t->rows[r].bind - 1 : -1;
+}
+
+static void bind_clear(void) {
+    int a = cur_action();
+    st(&settings_locked_binding, 0);
+    if (a >= 0) settings_set_bind(a, bind_col(a), 0);
+}
+
+// ---- scrolling: the rows a tab shows and where
+static int rows_vis(int tab) { return settings_tabs[tab].controls ? ROWS_MAX - 1 : ROWS_MAX; }   // Map controls: a header row
+static int rows_top(int tab) { return settings_tabs[tab].controls ? 1 : 0; }   // in rows, under the header
+
+// Selects row r of the current tab and scrolls it into view.
+static void set_row(int r) {
+    int tab = ld(&g_tab), vis = rows_vis(tab), sc = ld(&g_scroll), n = settings_tabs[tab].n;
+    st(&g_row, r);
+    if (r >= n) r = n - 1;   // the Apply row: the last rows stay in view
+    if (r < sc) sc = r;
+    if (r >= sc + vis) sc = r - vis + 1;
+    if (sc > n - vis) sc = n - vis;
+    st(&g_scroll, sc < 0 ? 0 : sc);
+}
+
+static void set_tab(int tab) {
+    st(&g_tab, tab);
+    st(&g_scroll, 0);
+    st(&g_col, BIND_KEY);
+    set_row(0);
+}
 
 // The gamepad button being handled, -1 outside it; and the one that closed the panel, eaten until it is let go
 // (drain_event). Closing reads the gamepad again (input_release), and B pressed to back out or A on Resume would reach
@@ -51,17 +122,44 @@ static void st(volatile int32_t *p, int v) { __atomic_store_n(p, v, __ATOMIC_REL
 // Window thread.
 static int via_button = -1, drain_button = -1;
 
+// Opens the panel at the quit panel, or closes it. Changes not applied stay: the host page asks about its own before
+// it goes back, and the game's page may hold some while the panel is open over it.
 static void set_open(int on) {
     if (on == ld(&g_open)) return;
+    st(&g_capture, 0);
+    st(&g_prompt, PROMPT_NONE);
+    st(&g_leave_after, 0);
     st(&g_sel, ITEM_RESUME);
+    st(&g_screen, SCREEN_QUIT);
     st(&g_open, on);
-    stick_dir = 0;
+    stick_dir = stick_x = 0;
     drain_button = on ? -1 : via_button;
     if (drain_button < 0) input_release(!on);
     rt_log("menu: quit panel %s", on ? "opened" : "closed");
 }
 
 static void close_panel(void) { set_open(0); }
+
+// The quit panel's PC Settings: the host page at its first tab; and back from it to the quit panel.
+static void page_open(void) {
+    st(&g_prompt, PROMPT_NONE);
+    st(&g_leave_after, 0);
+    set_tab(0);
+    st(&g_screen, SCREEN_SETTINGS);
+    rt_log("menu: PC Settings opened");
+}
+
+static void page_close(void) {
+    st(&g_capture, 0);
+    st(&g_prompt, PROMPT_NONE);
+    st(&g_leave_after, 0);
+    st(&g_screen, SCREEN_QUIT);
+    st(&g_sel, ITEM_SETTINGS);
+    rt_log("menu: PC Settings closed");
+}
+
+// 1 while the host page is on screen
+static int on_page(void) { return ld(&g_open) && ld(&g_screen) == SCREEN_SETTINGS; }
 
 // 1 when the event was the closing button's and goes no further. Its release, or the gamepad going, ends the drain.
 static int drain_event(const SDL_Event *e) {
@@ -80,24 +178,46 @@ void settings_after_commit(void) {
     if (ld(&g_open)) input_release(0);
 }
 
+static void reset_tab(void) { settings_reset_tab(ld(&g_tab)); }
+void settings_ui_reset_tab(void) { reset_tab(); }
+
 int menu_is_open(void) { return ld(&g_open); }
 int menu_previewing(void) { return __atomic_load_n(&settings_preview_until, __ATOMIC_ACQUIRE) != 0; }
 
-// The action rows Restore defaults and Map controls (settings_schema.c). The page sends Restore defaults with its
-// group, which menu_check_display resets, and opens Map controls itself (settings_page.c list_input); neither is
-// called.
-void settings_ui_reset_tab(void) {}
-void settings_ui_map_open(void) {}
+// After Apply, or the display prompt's answer: a failed save shows its reason; the leave prompt's Apply closes the
+// page once nothing is left to answer.
+static void after_apply(void) {
+    if (menu_previewing()) return;
+    if (ld(&settings_save_failed)) {
+        st(&g_leave_after, 0);
+        st(&g_prompt, PROMPT_FAILED);
+    } else if (ld(&g_leave_after)) {
+        st(&g_leave_after, 0);
+        page_close();
+    }
+}
 
-// Once a present: the display prompt timing out, and what the PC Settings page asked for on the game thread: Apply,
-// the display prompt's answer (1 keep, 2 go back) and an action row (Restore defaults, a stepping row, Reset all
-// bindings). The page is told when Apply or the answer is done.
+static void apply(void) {
+    settings_apply();
+    after_apply();
+}
+
+static void preview_finish(int keep) {
+    settings_preview_finish(keep);
+    after_apply();
+}
+
 void menu_check_display(void) {
     uint64_t until = __atomic_load_n(&settings_preview_until, __ATOMIC_ACQUIRE);
-    if (until && plat_now_ns() >= until) {
-        settings_preview_finish(0);
-        settings_page_applied();
+    if (until && plat_now_ns() >= until) {   // the host page's prompt, or else the game's page's, which is told
+        if (on_page()) preview_finish(0);
+        else {
+            settings_preview_finish(0);
+            settings_page_applied();
+        }
     }
+    // Apply on the PC Settings page made of the game's widgets (settings_page.c), which runs on the game thread, and its
+    // display prompt's answer (1 keep, 2 go back); each tells the page when it is done.
     if (settings_page_take_apply()) {
         settings_apply();
         if (ld(&settings_save_failed)) rt_log("menu: PC Settings could not apply (%d)", (int)ld(&settings_save_failed));
@@ -111,17 +231,77 @@ void menu_check_display(void) {
     int tab, row, d;
     if (settings_page_take_action(&tab, &row, &d) && tab < TAB_MAX && row < settings_tabs[tab].n) {
         const Action *a = settings_tabs[tab].rows[row].act;
-        if (!a || a == &settings_map_act) return;
+        if (!a || a == &settings_map_act) return;   // Map controls: the page opens it itself
         if (a->pick == settings_ui_reset_tab) settings_reset_tab(tab);
         else if (d && a->step) a->step(d);
         else if (!d) a->pick();
     }
 }
 
-// ---- the quit panel's input
+// ---- moving
+static void move(int d) {
+    if (ld(&g_screen) == SCREEN_QUIT) {   // PC Settings is skipped while greyed out
+        int i = (ld(&g_sel) + d + ITEM_COUNT) % ITEM_COUNT;
+        if (i == ITEM_SETTINGS && settings_page_is_open()) i = (i + d + ITEM_COUNT) % ITEM_COUNT;
+        st(&g_sel, i);
+    } else {
+        int n = settings_tabs[ld(&g_tab)].n + 1;   // the rows and Apply
+        set_row((ld(&g_row) + d + n) % n);
+    }
+}
+
+static void switch_tab(int d) {
+    if (ld(&g_screen) != SCREEN_SETTINGS || ld(&g_tab) == TAB_MAP) return;
+    set_tab((ld(&g_tab) + d + settings_tab_count()) % settings_tab_count());
+}
+
+// The Controls tab's Map controls row: the page of bindings, at its first row. Changes on either wait for Apply.
+static void map_open(void) { set_tab(TAB_MAP); }
+void settings_ui_map_open(void) { map_open(); }
+
+static void back(void) {
+    if (ld(&g_screen) == SCREEN_SETTINGS && ld(&g_tab) == TAB_MAP) {   // back to the Controls tab, changes kept
+        st(&g_tab, TAB_CONTROLS);
+        st(&g_scroll, 0);
+        set_row(MAP_ROW);
+    } else if (ld(&g_screen) == SCREEN_SETTINGS && settings_any_pending()) {
+        st(&g_prompt_sel, LEAVE_APPLY);
+        st(&g_prompt, PROMPT_LEAVE);
+    } else if (ld(&g_screen) == SCREEN_SETTINGS) {
+        page_close();
+    } else {
+        close_panel();
+    }
+}
+
+// Left / right on the page: d -1 or 1; wrap: A, which steps forward and goes round to the first value after the last.
+static void change(int d, int wrap) {
+    if (ld(&g_screen) != SCREEN_SETTINGS) return;
+    int tab = ld(&g_tab), r = ld(&g_row), n = settings_tabs[tab].n, b = cur_action();
+    if (r >= n) return;
+    const Row *row = &settings_tabs[tab].rows[r];
+    if (b >= 0) {
+        if (wrap && !cfg_from_env(input_bind_cfg(b, bind_col(b)))) st(&g_capture, 1);
+        else if (!wrap && input_action_has_pad(b)) st(&g_col, d < 0 ? BIND_KEY : BIND_PAD);
+    } else if (row->act) {
+        if (wrap) row->act->pick();
+        else if (row->act->step) row->act->step(d);
+    } else if (!settings_row_unused(row)) {
+        settings_step(tab, r, d, wrap);
+    }
+}
+
 static void pick(void) {
+    if (ld(&g_screen) == SCREEN_SETTINGS) {
+        if (ld(&g_row) == settings_tabs[ld(&g_tab)].n) apply();
+        else change(1, 1);
+        return;
+    }
     switch (ld(&g_sel)) {
     case ITEM_RESUME: close_panel(); break;
+    case ITEM_SETTINGS:
+        if (!settings_page_is_open()) page_open();
+        break;
     case ITEM_QUIT:
         rt_log("menu: quit game");
         gfx_window_closed();   // as closing the window: saves still being written finish first
@@ -129,30 +309,76 @@ static void pick(void) {
     }
 }
 
-enum { IN_NONE, IN_UP, IN_DOWN, IN_OK, IN_BACK };
-
-static void act(int in) {
-    switch (in) {
-    case IN_UP: case IN_DOWN: st(&g_sel, (ld(&g_sel) + (in == IN_UP ? -1 : 1) + ITEM_COUNT) % ITEM_COUNT); break;
-    case IN_OK: pick(); break;
-    case IN_BACK: close_panel(); break;
+// ---- the page's prompts
+static void prompt_pick(void) {
+    int prompt = ld(&g_prompt);
+    st(&g_prompt, PROMPT_NONE);
+    if (prompt != PROMPT_LEAVE) return;
+    switch (ld(&g_prompt_sel)) {
+    case LEAVE_APPLY:
+        st(&g_leave_after, 1);
+        apply();
+        break;
+    case LEAVE_DISCARD:
+        st(&g_capture, 0);
+        settings_discard();
+        page_close();
+        break;
+    default: break;
     }
 }
 
-// A key or gamepad button press as the panel reads it: the Switch buttons it is bound to (input_event_buttons), B
-// before A and the directions; Enter, Escape and the arrows besides, so a rebinding cannot lock the keyboard out.
+// The input the panels act on
+enum { IN_NONE, IN_UP, IN_DOWN, IN_LEFT, IN_RIGHT, IN_OK, IN_BACK, IN_PREV, IN_NEXT, IN_CLEAR };
+
+static void act(int in) {
+    if (in == IN_NONE) return;
+    if (ld(&g_prompt) != PROMPT_NONE) {
+        if (in == IN_OK) prompt_pick();
+        else if (in == IN_BACK) st(&g_prompt, PROMPT_NONE);
+        else if (ld(&g_prompt) == PROMPT_LEAVE && (in == IN_LEFT || in == IN_RIGHT || in == IN_UP || in == IN_DOWN)) {
+            int d = in == IN_LEFT || in == IN_UP ? -1 : 1;
+            st(&g_prompt_sel, (ld(&g_prompt_sel) + d + LEAVE_COUNT) % LEAVE_COUNT);
+        }
+        return;
+    }
+    switch (in) {
+    case IN_UP: move(-1); break;
+    case IN_DOWN: move(1); break;
+    case IN_LEFT: change(-1, 0); break;
+    case IN_RIGHT: change(1, 0); break;
+    case IN_OK: pick(); break;
+    case IN_BACK: back(); break;
+    case IN_PREV: switch_tab(-1); break;
+    case IN_NEXT: switch_tab(1); break;
+    case IN_CLEAR: bind_clear(); break;
+    }
+}
+
+// A key or gamepad button press as the panels read it: the Switch buttons it is bound to, B before A and the
+// directions; the fixed keys after them.
 static int input_of(const SDL_Event *e) {
     uint64_t b = input_event_buttons(e);
     if (b & NPAD_B) return IN_BACK;
     if (b & NPAD_A) return IN_OK;
     if (b & (NPAD_UP | (uint64_t)NPAD_STICK_L_DIRS << 1)) return IN_UP;
     if (b & (NPAD_DOWN | (uint64_t)NPAD_STICK_L_DIRS << 3)) return IN_DOWN;
+    if (b & (NPAD_LEFT | (uint64_t)NPAD_STICK_L_DIRS)) return IN_LEFT;
+    if (b & (NPAD_RIGHT | (uint64_t)NPAD_STICK_L_DIRS << 2)) return IN_RIGHT;
+    if (b & NPAD_L) return IN_PREV;
+    if (b & NPAD_R) return IN_NEXT;
+    if (b & NPAD_X) return IN_CLEAR;
     if (e->type != SDL_EVENT_KEY_DOWN) return IN_NONE;
     switch (e->key.scancode) {
     case SDL_SCANCODE_UP: return IN_UP;
     case SDL_SCANCODE_DOWN: return IN_DOWN;
+    case SDL_SCANCODE_LEFT: return IN_LEFT;
+    case SDL_SCANCODE_RIGHT: return IN_RIGHT;
     case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return IN_OK;
     case SDL_SCANCODE_ESCAPE: return IN_BACK;
+    case SDL_SCANCODE_PAGEUP: return IN_PREV;
+    case SDL_SCANCODE_PAGEDOWN: return IN_NEXT;
+    case SDL_SCANCODE_DELETE: return IN_CLEAR;
     default: return IN_NONE;
     }
 }
@@ -168,7 +394,7 @@ static void stick(int *last, int value, int minus, int plus) {
 // first is held. Steam Deck and other hosts keep Guide for themselves, hence the pair. Once the pair has acted, Start
 // and Back do nothing more until both are up; a close waits for that too, since closing reads the gamepad again
 // (set_open, input_release) and the game would see + or - newly pressed. Opening cannot hide the first of the two from
-// the game: it went to the game before the second came.
+// the game: it went to the game before the second came. On the PC Settings page the pair acts as B.
 enum { COMBO_IDLE, COMBO_OPENED, COMBO_CLOSE };
 static int combo;   // window thread
 
@@ -182,8 +408,13 @@ static void combo_done(void) {
     combo = COMBO_IDLE;
 }
 
-// F1: opens the quit panel, or closes it
-static void quit_toggle(void) { set_open(!ld(&g_open)); }
+// F1: opens the quit panel, or closes it; on the PC Settings page it acts as B
+static void quit_toggle(void) {
+    if (ld(&g_capture)) st(&g_capture, 0);   // a Map controls cell waiting: F1 cancels it
+    else if (!ld(&g_open)) set_open(1);
+    else if (ld(&g_screen) == SCREEN_QUIT) close_panel();
+    else act(IN_BACK);
+}
 
 // 1 when the event was the gamepad's F1 or part of it and goes no further
 static int pad_toggle(const SDL_Event *e) {
@@ -211,43 +442,49 @@ static int pad_toggle(const SDL_Event *e) {
     if (!ld(&g_open)) {
         combo = COMBO_OPENED;
         set_open(1);
-    } else combo = COMBO_CLOSE;
+    } else if (ld(&g_screen) == SCREEN_QUIT) {
+        combo = COMBO_CLOSE;
+    } else {   // the page: B, and the pair eaten until both are up
+        combo = COMBO_OPENED;
+        act(IN_BACK);
+    }
     return 1;
 }
 
 static void mouse(const SDL_Event *e);
 
-// While Map controls waits for an input (g_page_capture): the next key, for a keyboard cell, or gamepad button or
-// trigger pressed past half way, for a gamepad cell, becomes its binding. Escape or an input of the other kind cancels;
-// F11 still switches fullscreen. Inputs the host keeps (input_bind_code_ok) are ignored. The capture ends by letting
-// go of every input the game saw held, as the A that started it was held then and its release was kept from the game.
-static volatile int32_t g_page_capture;   // 1 + action * 2 + device while the capture waits
+// While a Map controls cell waits for its input (g_capture, or g_page_capture for the page made of the game's widgets):
+// the next key, for a keyboard cell, or gamepad button or trigger pressed past half way, for a gamepad cell, becomes
+// its binding. Escape or an input of the other kind cancels; F11 still switches fullscreen. Inputs the panels keep
+// (input_bind_code_ok) are ignored. The page's capture ends by letting go of every input the game saw held, as the
+// A that started it was held then and its release was kept from the game.
+static volatile int32_t g_page_capture;   // 1 + action * 2 + device while the page's capture waits
 void menu_page_capture(int a, int dev) { st(&g_page_capture, a < 0 ? 0 : 1 + a * 2 + dev); }
 int menu_page_capturing(void) { return ld(&g_page_capture); }
 
-static void capture_end(int a, int dev, int code) {
-    st(&g_page_capture, 0);
+static void capture_end(volatile int32_t *flag, int a, int dev, int code) {
+    st(flag, 0);
     if (code >= 0) settings_bind_capture(a, dev, code);
-    input_release(0);
+    if (flag == &g_page_capture) input_release(0);
 }
 
-static int capture_event(const SDL_Event *e, int a, int dev) {
+static int capture_into(const SDL_Event *e, volatile int32_t *flag, int a, int dev) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F11) return 0;
         if (e->key.repeat) return 1;
-        if (dev != BIND_KEY || e->key.scancode == SDL_SCANCODE_ESCAPE) capture_end(a, dev, -1);
-        else if (input_bind_code_ok(BIND_KEY, e->key.scancode)) capture_end(a, BIND_KEY, e->key.scancode);
+        if (dev != BIND_KEY || e->key.scancode == SDL_SCANCODE_ESCAPE) capture_end(flag, a, dev, -1);
+        else if (input_bind_code_ok(BIND_KEY, e->key.scancode)) capture_end(flag, a, BIND_KEY, e->key.scancode);
         return 1;
     case SDL_EVENT_KEY_UP: return e->key.scancode != SDL_SCANCODE_F11;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        if (dev != BIND_PAD) capture_end(a, dev, -1);
-        else if (input_bind_code_ok(BIND_PAD, e->gbutton.button)) capture_end(a, BIND_PAD, e->gbutton.button);
+        if (dev != BIND_PAD) capture_end(flag, a, dev, -1);
+        else if (input_bind_code_ok(BIND_PAD, e->gbutton.button)) capture_end(flag, a, BIND_PAD, e->gbutton.button);
         return 1;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (dev == BIND_PAD && e->gaxis.value > 16384) {
-            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) capture_end(a, BIND_PAD, BIND_PAD_LTRIGGER);
-            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) capture_end(a, BIND_PAD, BIND_PAD_RTRIGGER);
+            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) capture_end(flag, a, BIND_PAD, BIND_PAD_LTRIGGER);
+            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) capture_end(flag, a, BIND_PAD, BIND_PAD_RTRIGGER);
         }
         return 1;
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -260,9 +497,38 @@ static int capture_event(const SDL_Event *e, int a, int dev) {
     return 0;
 }
 
+static int capture_event(const SDL_Event *e) {
+    int a = cur_action();
+    if (a < 0) {
+        st(&g_capture, 0);
+        return 0;
+    }
+    return capture_into(e, &g_capture, a, bind_col(a));
+}
+
+// A keyboard, gamepad or mouse event, which an open panel keeps from the game
+static int is_input(const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_WHEEL:
+        return 1;
+    }
+    return 0;
+}
+
 int menu_sdl_event(const SDL_Event *e) {
+    // The host page's display prompt: A keeps the new display, B and F1 go back to the old one. The game's page asks in
+    // the game's own dialog, which gets the keys.
+    if (menu_previewing() && on_page()) {
+        int in = e->type == SDL_EVENT_KEY_DOWN && e->key.repeat ? IN_NONE : input_of(e);
+        if (in == IN_OK) preview_finish(1);
+        else if (in == IN_BACK || (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1))
+            preview_finish(0);
+        return is_input(e) && !(e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F11);
+    }
     int pc = ld(&g_page_capture);
-    if (pc && !ld(&g_open)) return capture_event(e, (pc - 1) / 2, (pc - 1) % 2);
+    if (pc && !ld(&g_open)) return capture_into(e, &g_page_capture, (pc - 1) / 2, (pc - 1) % 2);
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1) {
         if (!e->key.repeat) quit_toggle();
         return 1;
@@ -271,6 +537,7 @@ int menu_sdl_event(const SDL_Event *e) {
     if (drain_event(e)) return 1;
     if (pad_toggle(e)) return 1;
     if (!ld(&g_open)) return 0;
+    if (ld(&g_capture)) return capture_event(e);
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F11) return 0;   // fullscreen stays with the window
@@ -285,36 +552,103 @@ int menu_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_BUTTON_UP: return 1;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:   // SDL's +y is down
         if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) stick(&stick_dir, e->gaxis.value, IN_UP, IN_DOWN);
+        if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) stick(&stick_x, e->gaxis.value, IN_LEFT, IN_RIGHT);
         return 1;
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
     case SDL_EVENT_MOUSE_WHEEL:
-        mouse(e);
+        if (ld(&g_screen) == SCREEN_QUIT) mouse(e);
         return 1;
     }
     return 0;
 }
 
-// ---- the panel, in units of `scale` pixels, in the colours of the game's Options screens
+// ---- the panels, in units of `scale` pixels, in the colours of the game's Options screens
 static const Rgb P_BG = {27, 43, 55}, P_HEAD = {20, 33, 43}, P_LINE = {64, 150, 176}, P_CYAN = {96, 216, 242},
                  P_TEXT = {226, 240, 246}, P_DIM = {112, 140, 154}, P_SEL = {42, 116, 142}, P_GOLD = {246, 186, 36},
-                 P_WARN = {255, 152, 84};
+                 P_PEND = {250, 214, 96}, P_WARN = {255, 152, 84}, P_BAR = {58, 176, 220},
+                 P_BAR_TEXT = {255, 255, 255}, P_DARK = {14, 24, 32};
+#define ADV UI_ADV
 #define REF_H UI_REF_H
 #define MARGIN 8
 #define TITLE_Y 7
 #define HEAD_H 21                       // the title band
+// quit panel
 #define QUIT_W 212
 #define ITEMS_Y (HEAD_H + 8)
 #define ITEM_H 15
 #define NOTE_Y (ITEMS_Y + ITEM_COUNT * ITEM_H + 6)
 #define QUIT_H (NOTE_Y + 10 + 8)
+// the PC Settings page
+#define PAGE_W 372
+#define TABS_Y (HEAD_H + 6)
+#define TAB_H 13
+#define HINT_W 24                       // the shoulder hints either side of the tabs
+#define ROWS_Y (TABS_Y + TAB_H + 6)
+#define ROW_H 14
+#define APPLY_Y (ROWS_Y + ROWS_MAX * ROW_H + 3)
+#define APPLY_W 150
+#define DESC_Y (APPLY_Y + ITEM_H + 5)
+#define DESC_LINES 4
+#define DESC_LH 10
+#define BAR_Y (DESC_Y + DESC_LINES * DESC_LH + 3)
+#define BAR_H 13
+#define PAGE_H (BAR_Y + BAR_H)
+#define VALUE_W 190                     // the value column: "<", the text centred, ">"
+#define VALUE_X (PAGE_W - MARGIN - VALUE_W - 4)
+#define KEY_X 112                       // the Map controls page's keyboard and gamepad columns
+#define KEY_W 124
+#define PAD_X (KEY_X + KEY_W + 2)
+#define PAD_W (PAGE_W - MARGIN - PAD_X)
+// the prompts, over the middle of the page
+#define BOX_W 260
+#define BOX_H 74
+#define BOX_X ((PAGE_W - BOX_W) / 2)
+#define BOX_Y ((PAGE_H - BOX_H) / 2)
+#define BOX_BTN_W 76
+_Static_assert(PAGE_H <= REF_H, "the page fits the height one unit per pixel is chosen for");
 
-static int panel_h(void) { return QUIT_H + (settings_any_restart_due() ? 10 : 0); }
+static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? PAGE_W : QUIT_W; }
+static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? PAGE_H : QUIT_H + (settings_any_restart_due() ? 10 : 0); }
 
 static const char *T(const char *s) { return menu_ascii(menu_label(s)); }   // the panel font is ASCII
 static void text_c(const Canvas *cv, int x, int w, int y, const char *s, Rgb c) {
     ui_text_at(cv, x + (w - ui_text_w(s)) / 2, y, s, c);
+}
+
+// The length of s's first line when lines are broken at spaces to fit per characters
+static int wrap_next(const char *s, int per) {
+    int n = (int)strlen(s);
+    if (n > per) {
+        n = per;
+        while (n > 0 && s[n] != ' ') n--;
+        if (!n) n = per;
+    }
+    return n;
+}
+
+// The lines s takes in w units, broken as text_wrap breaks them
+static int wrap_lines(const char *s, int w) {
+    int l = 0;
+    for (; *s; l++) {
+        s += wrap_next(s, (w + 1) / ADV);
+        while (*s == ' ') s++;
+    }
+    return l;
+}
+
+// Up to `lines` lines of s, broken at spaces to fit w units, from (x, y).
+static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const char *s, Rgb c) {
+    int per = (w + 1) / ADV;
+    for (int l = 0; l < lines && *s; l++, y += DESC_LH) {
+        int n = wrap_next(s, per);
+        char line[128];
+        snprintf(line, sizeof line, "%.*s", n < (int)sizeof line ? n : (int)sizeof line - 1, s);
+        ui_text_at(cv, x, y, line, c);
+        s += n;
+        while (*s == ' ') s++;
+    }
 }
 
 // The cursor: the item filled, with the game's gold corner brackets top left and bottom right
@@ -333,24 +667,24 @@ static void outline(const Canvas *cv, int x, int y, int w, int h, Rgb c) {
     ui_fill(cv, x + w - 1, y, 1, h, c);
 }
 
-static int panel_scale(int sw, int sh) {
-    int pw = QUIT_W, ph = panel_h(), s = sh / REF_H;
+static int panel_scale(int screen, int sw, int sh) {
+    int pw = panel_w(screen), ph = panel_h(screen), s = sh / REF_H;
     if (s < 1) s = 1;
     while (s > 1 && (pw * s > sw || ph * s > sh)) s--;
     return pw * s <= sw && ph * s <= sh ? s : 0;
 }
 
-// ---- the mouse
+// ---- the mouse, on the quit panel only
 // The item under the mouse at window position (x, y) in window units, -1 for none. The panel sits in the middle of
 // the window's pixels as gfx_present.c draw_menu places it (the swapchain follows the window's size in pixels).
 static int item_at(SDL_Window *win, float x, float y) {
     int pw = 0, ph = 0;
     if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return -1;
-    int s = panel_scale(pw, ph);
+    int s = panel_scale(SCREEN_QUIT, pw, ph);
     if (!s) return -1;
     float d = SDL_GetWindowPixelDensity(win);
     if (!(d > 0)) d = 1;
-    int W = QUIT_W, H = panel_h();
+    int W = panel_w(SCREEN_QUIT), H = panel_h(SCREEN_QUIT);
     float u = (x * d - (pw - W * s) / 2) / s, v = (y * d - (ph - H * s) / 2) / s;   // in panel units
     if (u < MARGIN || u >= W - MARGIN) return -1;
     for (int i = 0; i < ITEM_COUNT; i++) {
@@ -372,20 +706,30 @@ static void mouse(const SDL_Event *e) {
 }
 
 // ---- test hook
-// PLUCKOMP_MENU_TEST=<present>: at that present the quit panel opens, and once it is on screen its window image is
-// saved as menu-test-quit.png in PLUCKOMP_MENU_TEST_DIR (default: the working directory). menu_paint counts the panels
-// it paints (g_paints), and the shot is asked for after the second paint that began after the panel opened (the first
-// may have begun before), so the present that takes it (the one after the request, gfx_present.c present_image) shows
-// it. 30 presents after the shot is saved, or after TEST_TIMEOUT presents without it, the panel closes. The game's
-// input is left alone (no input_release), so a run with an input script keeps its clock. The PC Settings page is the
-// game's own widgets, which an input script with SHOT= lines shoots (tests/input/pc_settings.txt).
+// PLUCKOMP_MENU_TEST=<present>: at that present the quit panel opens, then the PC Settings page at each tab in turn,
+// the Map controls page and the leave prompt; each page's window image is saved as menu-test-quit.png,
+// menu-test-<tab>.png and menu-test-leave.png in PLUCKOMP_MENU_TEST_DIR (default: the working directory). A page is
+// shot once it is on screen: menu_paint counts the panels it paints (g_paints), and the shot is asked for after the
+// second paint that began after the page was set (the first may have read the page before), so the present that
+// takes it (the one after the request, gfx_present.c present_image) shows that page. The next page waits until the
+// shot is saved and at least 10 game presents have passed, so slow presents (after a load, under gamescope) cannot
+// shift the pages. 30 presents after the last shot the panel closes. The game's input is left alone (no
+// input_release), so a run with an input script keeps its clock; nothing is staged or saved.
 static volatile uint32_t g_paints;   // menu_paint: panels painted by the present thread
 
-#define TEST_TIMEOUT 600        // game presents the panel waits for its shot before the hook gives it up
+#define TEST_MIN_PRESENTS 10    // game presents a page stays at least
+#define TEST_TIMEOUT 600        // game presents a page waits for its shot before the hook gives it up
+
+static void test_shot_name(int page, int pages, char *name, size_t cap) {
+    if (!page) snprintf(name, cap, "quit");
+    else if (page == pages) snprintf(name, cap, "leave");
+    else snprintf(name, cap, "%s", settings_tabs[page == pages - 1 ? TAB_MAP : page - 1].name);
+    for (char *p = name; *p; p++) *p = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p == ' ' ? '-' : *p);
+}
 
 void menu_test_frame(uint64_t n) {
-    static uint64_t at = (uint64_t)-1, since, closing;   // since: the present the panel opened
-    static int asked;
+    static uint64_t at = (uint64_t)-1, since, closing;   // since: the present the page was set
+    static int page = -1, asked;
     static uint32_t paints0;
     if (at == (uint64_t)-1) {
         const char *e = cfg_get("PLUCKOMP_MENU_TEST");
@@ -393,42 +737,59 @@ void menu_test_frame(uint64_t n) {
         if (at) rt_log("menu: test hook: open at present %llu", (unsigned long long)at);
     }
     if (!at || n < at) return;
+    int pages = settings_tab_count() + 2;   // the quit panel is 0, then the tabs, Map controls and the leave prompt
     if (closing) {
         if (n >= closing) {
+            st(&g_prompt, PROMPT_NONE);
             st(&g_open, 0);
             at = 0;
             rt_log("menu: test hook: closed");
         }
         return;
     }
-    if (!since) {
-        st(&g_sel, ITEM_RESUME);
-        st(&g_open, 1);
-        paints0 = __atomic_load_n(&g_paints, __ATOMIC_ACQUIRE);
-        since = n;
-        return;
+    if (page >= 0) {
+        uint32_t painted = __atomic_load_n(&g_paints, __ATOMIC_ACQUIRE) - paints0;
+        if (!asked && painted >= 2) {
+            const char *dir = cfg_get("PLUCKOMP_MENU_TEST_DIR");
+            char path[1024], name[32];
+            test_shot_name(page, pages, name, sizeof name);
+            snprintf(path, sizeof path, "%s%smenu-test-%s.png", dir ? dir : "", dir ? "/" : "", name);
+            gfx_present_shot(path);
+            asked = 1;
+        }
+        int saved = asked && !gfx_present_shot_pending();
+        if (!saved && n - since < TEST_TIMEOUT) return;
+        if (!saved) rt_log("menu: test hook: page %d not shot in %d presents (%u painted)", page, TEST_TIMEOUT, painted);
+        else if (n - since < TEST_MIN_PRESENTS) return;
+        if (page == pages) {
+            closing = n + 30;
+            return;
+        }
     }
-    uint32_t painted = __atomic_load_n(&g_paints, __ATOMIC_ACQUIRE) - paints0;
-    if (!asked && painted >= 2) {
-        const char *dir = cfg_get("PLUCKOMP_MENU_TEST_DIR");
-        char path[1024];
-        snprintf(path, sizeof path, "%s%smenu-test-quit.png", dir ? dir : "", dir ? "/" : "");
-        gfx_present_shot(path);
-        asked = 1;
-    }
-    int saved = asked && !gfx_present_shot_pending();
-    if (!saved && n - since < TEST_TIMEOUT) return;
-    if (!saved) rt_log("menu: test hook: panel not shot in %d presents (%u painted)", TEST_TIMEOUT, painted);
-    closing = n + 30;
+    page++;
+    st(&g_screen, page ? SCREEN_SETTINGS : SCREEN_QUIT);
+    st(&g_sel, ITEM_RESUME);
+    st(&g_tab, page == 0 || page == pages ? 0 : page == pages - 1 ? TAB_MAP : page - 1);
+    st(&g_row, 0);
+    st(&g_scroll, 0);
+    st(&g_prompt_sel, LEAVE_APPLY);
+    st(&g_prompt, page == pages ? PROMPT_LEAVE : PROMPT_NONE);
+    st(&g_open, 1);
+    paints0 = __atomic_load_n(&g_paints, __ATOMIC_ACQUIRE);
+    since = n;
+    asked = 0;
 }
 
 // ---- painting
+static int paint_screen;   // the present thread: the screen menu_layout sized, which menu_paint then draws
+
 int menu_layout(int sw, int sh, int *w, int *h) {
     if (!ld(&g_open)) return 0;
-    int s = panel_scale(sw, sh);
+    int screen = ld(&g_screen), s = panel_scale(screen, sw, sh);
     if (!s) return 0;
-    *w = QUIT_W * s;
-    *h = panel_h() * s;
+    paint_screen = screen;
+    *w = panel_w(screen) * s;
+    *h = panel_h(screen) * s;
     return 1;
 }
 
@@ -447,17 +808,255 @@ static void paint_quit(const Canvas *cv) {
         int y = ITEMS_Y + i * ITEM_H;
         if (i == sel) cursor(cv, MARGIN + 4, y, QUIT_W - 2 * MARGIN - 8, ITEM_H - 3);
         else outline(cv, MARGIN + 4, y, QUIT_W - 2 * MARGIN - 8, ITEM_H - 3, P_LINE);
-        text_c(cv, 0, QUIT_W, y + 3, T(item_text[i]), i == sel ? P_TEXT : P_CYAN);
+        int grey = i == ITEM_SETTINGS && settings_page_is_open();
+        text_c(cv, 0, QUIT_W, y + 3, T(item_text[i]), grey ? P_DIM : i == sel ? P_TEXT : P_CYAN);
     }
-    text_c(cv, 0, QUIT_W, NOTE_Y, T("Settings: Options > PC Settings"), P_DIM);
+    // Where else the settings are, or why PC Settings is greyed out
+    text_c(cv, 0, QUIT_W, NOTE_Y, T(settings_page_is_open() ? "PC Settings is open in Options" :
+                                    "Also in Options > PC Settings"), P_DIM);
     if (settings_any_restart_due()) text_c(cv, 0, QUIT_W, NOTE_Y + 10, T("Restart to apply"), P_WARN);
 }
 
+// A Map controls row at y: the action, its keys, its gamepad inputs (a stick direction: the stick, dimmed). The cell
+// with the cursor is underlined on the selected row.
+static void paint_bind(const Canvas *cv, int a, int y, int selected) {
+    ui_text_at(cv, MARGIN + 6, y + 4, input_action_label(a), selected ? P_TEXT : P_CYAN);
+    int col = bind_col(a), capture = selected && ld(&g_capture);
+    for (int d = BIND_KEY; d <= BIND_PAD; d++) {
+        int x = d == BIND_KEY ? KEY_X : PAD_X, w = d == BIND_KEY ? KEY_W : PAD_W;
+        char buf[64];
+        const char *v = buf;
+        Rgb c = P_TEXT;
+        if (d == BIND_PAD && !input_action_has_pad(a)) {
+            v = input_action_label(a)[0] == 'L' ? "L STICK" : "R STICK";
+            c = P_DIM;
+        } else if (capture && d == col) {
+            v = d == BIND_KEY ? "PRESS A KEY" : "PRESS BUTTON";
+            c = P_GOLD;
+        } else {
+            int32_t p = settings_shown_bind(a, d);
+            input_bind_text(d, p, buf, sizeof buf, (w + 1) / ADV);   // n characters take n * ADV - 1 units
+            c = ld(&settings_bind[a][d]) ? P_PEND : cfg_from_env(input_bind_cfg(a, d)) ? P_WARN : p ? P_TEXT : P_DIM;
+        }
+        text_c(cv, x, w, y + 4, v, c);
+        if (selected && d == col) ui_fill(cv, x + 2, y + 11, w - 4, 1, P_GOLD);
+    }
+}
+
+// The help line of the Map controls row of action a
+static const char *bind_desc(int a, char *buf, size_t cap) {
+    const char *label = input_action_label(a);
+    int dev = bind_col(a);
+    char ok[32], clear[32];
+    if (ld(&g_capture)) {
+        snprintf(buf, cap, dev == BIND_KEY ? "Press the key for %s. Escape cancels."
+                                           : "Press the gamepad button or trigger for %s. Escape cancels.", label);
+    } else if (ld(&settings_locked_binding) == 1 + a * 2 + dev) {
+        snprintf(buf, cap, "That input is locked to another action by an environment variable. Choose a different input.");
+    } else if (cfg_from_env(input_bind_cfg(a, dev))) {
+        snprintf(buf, cap, "%s is set in the environment, which wins over this page.", input_bind_cfg(a, dev));
+    } else {
+        snprintf(buf, cap, "Left / Right pick a column. %s, then press the new key or button. %s or Delete clears.%s",
+                 input_button_hint(INPUT_ACT_A, ok, sizeof ok), input_button_hint(INPUT_ACT_X, clear, sizeof clear),
+                 input_action_has_pad(a) ? "" : " The gamepad's stick always works.");
+    }
+    return buf;
+}
+
+// A row's help line: an environment override, a restart due, the reason it has no effect, else its description
+static void row_help(const Canvas *cv, int tab, int sel, const Row *r) {
+    int x = MARGIN + 4, w = PAGE_W - 2 * MARGIN - 8;
+    const char *unused = r->act ? NULL : settings_row_unused(r);
+    if (!r->act && cfg_from_env(r->key)) {
+        char note[160];
+        snprintf(note, sizeof note, "%s is set in the environment, which wins over this page.", r->key);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, note, P_WARN);
+    } else if (!r->act && !ld(&settings_pending[tab][sel]) && settings_restart_due(tab, sel)) {
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, menu_spanish() ?
+                  "Guardado. El juego usa este valor desde su proximo inicio: sal del juego y vuelve a abrirlo." :
+                  "Saved. The game uses this value from its next start: quit the game and start it again.", P_WARN);
+    } else if (unused) {
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, unused, P_WARN);
+    } else {
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, r->act ? r->desc : menu_ascii(menu_help(r->key, r->desc)), P_DIM);
+    }
+}
+
+// The hint bar: the buttons the page answers to now, as the game's own bar shows them
+static void hint_bar(const Canvas *cv, const char *ok_text, const char *back_text, int tabs) {
+    char a[32], b[32], line[160];
+    ui_fill(cv, 1, BAR_Y, PAGE_W - 2, BAR_H - 1, P_BAR);
+    int n = snprintf(line, sizeof line, "%s %s   %s %s", input_button_hint(INPUT_ACT_B, b, sizeof b), T(back_text),
+                     input_button_hint(INPUT_ACT_A, a, sizeof a), T(ok_text));
+    if (tabs && n > 0 && n < (int)sizeof line)
+        snprintf(line + n, sizeof line - n, "   %s %s", input_shoulder_text(), T("Tab"));
+    ui_text_at(cv, PAGE_W - MARGIN - ui_text_w(line), BAR_Y + 3, line, P_BAR_TEXT);
+}
+
+static void box(const Canvas *cv, const char *title) {
+    ui_fill(cv, BOX_X - 1, BOX_Y - 1, BOX_W + 2, BOX_H + 2, P_DARK);
+    ui_fill(cv, BOX_X, BOX_Y, BOX_W, BOX_H, P_HEAD);
+    outline(cv, BOX_X, BOX_Y, BOX_W, BOX_H, P_CYAN);
+    text_c(cv, BOX_X, BOX_W, BOX_Y + 7, T(title), P_CYAN);
+    ui_fill(cv, BOX_X + 6, BOX_Y + 19, BOX_W - 12, 1, P_LINE);
+}
+
+static void box_button(const Canvas *cv, int i, int count, const char *s, int selected) {
+    int gap = (BOX_W - count * BOX_BTN_W) / (count + 1), x = BOX_X + gap + i * (BOX_BTN_W + gap), y = BOX_Y + BOX_H - 19;
+    if (selected) cursor(cv, x, y, BOX_BTN_W, ITEM_H - 3);
+    else outline(cv, x, y, BOX_BTN_W, ITEM_H - 3, P_LINE);
+    text_c(cv, x, BOX_BTN_W, y + 3, T(s), selected ? P_TEXT : P_CYAN);
+}
+
+// The display prompt, the leave prompt or a failed Apply, over the page
+static void paint_prompt(const Canvas *cv) {
+    char line[96];
+    uint64_t until = __atomic_load_n(&settings_preview_until, __ATOMIC_ACQUIRE);
+    if (until) {
+        uint64_t now = plat_now_ns();
+        unsigned left = until > now ? (unsigned)((until - now + 999999999) / 1000000000) : 0;
+        box(cv, "Keep display settings?");
+        snprintf(line, sizeof line, menu_spanish() ? "Se restaura en %u segundos" : "Reverting in %u seconds", left);
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, P_GOLD);
+        box_button(cv, 0, 2, "Keep", 1);
+        box_button(cv, 1, 2, "Revert", 0);
+        hint_bar(cv, "Keep", "Revert", 0);
+    } else if (ld(&g_prompt) == PROMPT_LEAVE) {
+        int n = settings_pending_count();
+        box(cv, "Apply your changes?");
+        snprintf(line, sizeof line, menu_spanish() ? "%d %s sin aplicar" : "%d %s not applied", n,
+                 menu_spanish() ? (n == 1 ? "cambio" : "cambios") : (n == 1 ? "change" : "changes"));
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, P_TEXT);
+        static const char *const leave_text[LEAVE_COUNT] = {"Apply", "Discard", "Keep editing"};
+        for (int i = 0; i < LEAVE_COUNT; i++) box_button(cv, i, LEAVE_COUNT, leave_text[i], i == ld(&g_prompt_sel));
+        hint_bar(cv, "Confirm", "Keep editing", 0);
+    } else {
+        box(cv, "Could not apply");
+        text_wrap(cv, BOX_X + 8, BOX_Y + 25, BOX_W - 16, 3, ld(&settings_save_failed) == 2 ?
+                  "The window could not switch modes. Try another mode or size. Your changes are still waiting." :
+                  "Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
+                  "Your changes are still waiting.", P_WARN);
+        box_button(cv, 0, 1, "OK", 1);
+        hint_bar(cv, "OK", "Back", 0);
+    }
+}
+
+// The tabs between the shoulder buttons' hints ("L" and "R", "Q" and "E", ...), or on the Map controls page the way
+// back
+static void tab_bar(const Canvas *cv, int tab) {
+    if (tab == TAB_MAP) {
+        int x = MARGIN + 2;
+        ui_text_at(cv, x, TABS_Y + 3, T("Controls"), P_DIM);
+        x += ui_text_w(T("Controls")) + ADV;
+        ui_text_at(cv, x, TABS_Y + 3, ">", P_DIM);
+        ui_text_at(cv, x + 2 * ADV, TABS_Y + 3, T("Map controls"), P_CYAN);
+        return;
+    }
+    int count = settings_tab_count(), tw = (PAGE_W - 2 * MARGIN - 2 * HINT_W) / count;
+    const char *hint = input_shoulder_text(), *slash = strchr(hint, '/');
+    char left[8] = "", right[8] = "";
+    if (slash) {
+        int n = (int)(slash - hint);
+        while (n > 0 && hint[n - 1] == ' ') n--;
+        snprintf(left, sizeof left, "%.*s", n, hint);
+        snprintf(right, sizeof right, "%s", slash + 1 + strspn(slash + 1, " "));
+    }
+    text_c(cv, MARGIN, HINT_W, TABS_Y + 3, left, P_DIM);
+    text_c(cv, PAGE_W - MARGIN - HINT_W, HINT_W, TABS_Y + 3, right, P_DIM);
+    for (int i = 0; i < count; i++) {
+        int x = MARGIN + HINT_W + i * tw;
+        if (i == tab) {
+            ui_fill(cv, x + 1, TABS_Y, tw - 2, TAB_H, P_SEL);
+            ui_fill(cv, x + 1, TABS_Y + TAB_H - 1, tw - 2, 1, P_CYAN);
+        }
+        text_c(cv, x, tw, TABS_Y + 3, T(settings_tabs[i].name), i == tab ? P_TEXT : P_DIM);
+    }
+}
+
+static void paint_row(const Canvas *cv, int tab, int i, int y, int on) {
+    const Row *r = &settings_tabs[tab].rows[i];
+    if (on) cursor(cv, MARGIN + 2, y, PAGE_W - 2 * MARGIN - 4, ROW_H - 3);
+    if (r->bind) {
+        paint_bind(cv, r->bind - 1, y, on);
+        return;
+    }
+    int unused = !r->act && settings_row_unused(r) != NULL;
+    ui_text_at(cv, MARGIN + 6, y + 4, T(r->label), unused ? P_DIM : on ? P_TEXT : P_CYAN);
+    char buf[48];
+    if (r->act) {
+        const char *v = T(r->act->text(buf, sizeof buf));
+        text_c(cv, VALUE_X, VALUE_W, y + 4, v, r->act == &settings_map_act ? P_DIM : P_TEXT);   // Open is a hint
+        if (on && r->act->step) {
+            ui_text_at(cv, VALUE_X + 2, y + 4, "<", P_TEXT);
+            ui_text_at(cv, VALUE_X + VALUE_W - 7, y + 4, ">", P_TEXT);
+        }
+        return;
+    }
+    int idx = settings_shown_index(tab, i), due = !ld(&settings_pending[tab][i]) && settings_restart_due(tab, i);
+    char lbuf[128];   // the value in Spanish, with its live state (menu_value)
+    const char *v = menu_ascii(menu_value(settings_row_text(r, idx, buf, sizeof buf), lbuf, sizeof lbuf));
+    char vbuf[64];
+    if (due) snprintf(vbuf, sizeof vbuf, "%.21s (%s)", v, menu_spanish() ? "reiniciar" : "restart"), v = vbuf;
+    Rgb vc = ld(&settings_pending[tab][i]) ? P_PEND : cfg_from_env(r->key) || due ? P_WARN : unused ? P_DIM : P_TEXT;
+    text_c(cv, VALUE_X, VALUE_W, y + 4, v, vc);
+    if (on && !unused) {
+        ui_text_at(cv, VALUE_X + 2, y + 4, "<", idx > 0 || idx < 0 ? P_TEXT : P_DIM);
+        ui_text_at(cv, VALUE_X + VALUE_W - 7, y + 4, ">", idx < r->n - 1 ? P_TEXT : P_DIM);
+    }
+}
+
+static void paint_settings(const Canvas *cv) {
+    int tab = ld(&g_tab), sel = ld(&g_row), prompt = ld(&g_prompt) || menu_previewing();
+    const Tab *t = &settings_tabs[tab];
+    header(cv, PAGE_W, tab == TAB_MAP ? "Map controls" : "PC Settings");
+    tab_bar(cv, tab);
+    ui_fill(cv, MARGIN, TABS_Y + TAB_H + 2, PAGE_W - 2 * MARGIN, 1, P_LINE);
+    int sc = ld(&g_scroll), vis = rows_vis(tab);
+    if (t->controls) {
+        text_c(cv, KEY_X, KEY_W, ROWS_Y + 4, T("Keyboard"), P_DIM);
+        text_c(cv, PAD_X, PAD_W, ROWS_Y + 4, T("Gamepad"), P_DIM);
+    }
+    if (t->n > vis) {   // the scroll bar, in the right margin
+        int top = ROWS_Y + rows_top(tab) * ROW_H, h = vis * ROW_H - 3;
+        ui_fill(cv, PAGE_W - MARGIN + 3, top, 2, h, P_HEAD);
+        ui_fill(cv, PAGE_W - MARGIN + 3, top + h * sc / t->n, 2, h * vis / t->n, P_LINE);
+    }
+    for (int i = sc; i < t->n && i < sc + vis; i++)
+        paint_row(cv, tab, i, ROWS_Y + (i - sc + rows_top(tab)) * ROW_H, i == sel && !prompt);
+    // Apply (N changes), shared by every tab
+    int pending = settings_pending_count(), ax = (PAGE_W - APPLY_W) / 2;
+    char apply_text[48];
+    if (!pending) snprintf(apply_text, sizeof apply_text, "%s", T("Apply"));
+    else if (menu_spanish()) snprintf(apply_text, sizeof apply_text, "Aplicar (%d %s)", pending, pending == 1 ? "cambio" : "cambios");
+    else snprintf(apply_text, sizeof apply_text, "Apply (%d change%s)", pending, pending == 1 ? "" : "s");
+    if (sel == t->n && !prompt) cursor(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3);
+    else outline(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3, pending ? P_PEND : P_LINE);
+    text_c(cv, ax, APPLY_W, APPLY_Y + 3, apply_text, sel == t->n && !prompt ? P_TEXT : pending ? P_PEND : P_DIM);
+    // the help line
+    ui_fill(cv, MARGIN, DESC_Y - 3, PAGE_W - 2 * MARGIN, 1, P_LINE);
+    if (sel < t->n && t->rows[sel].bind) {
+        char d[320];
+        int a = t->rows[sel].bind - 1;
+        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, bind_desc(a, d, sizeof d),
+                  ld(&g_capture) || cfg_from_env(input_bind_cfg(a, bind_col(a))) ? P_GOLD : P_DIM);
+    } else if (sel < t->n) {
+        row_help(cv, tab, sel, &t->rows[sel]);
+    } else {
+        text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, menu_spanish() ?
+                  "Guarda los valores cambiados (en amarillo) de todas las pestanas en settings.ini y los aplica." :
+                  "Saves the changed values (in yellow) of every tab to settings.ini in the profile folder and puts "
+                  "them in effect. Rows marked for the next start need a restart.", P_DIM);
+    }
+    if (prompt) paint_prompt(cv);
+    else hint_bar(cv, "Confirm", "Back", tab != TAB_MAP && settings_tab_count() > 1);
+}
+
 void menu_paint(uint8_t *dst, int w, int h, int bgra) {
-    int W = QUIT_W, H = h / (w / W);
+    int W = panel_w(paint_screen), H = panel_h(paint_screen);
     Canvas cv = {dst, w, h, w / W, bgra, W, 1};
     ui_fill(&cv, 0, 0, W, H, P_LINE);
     ui_fill(&cv, 1, 1, W - 2, H - 2, P_BG);
-    paint_quit(&cv);
-    __atomic_fetch_add(&g_paints, 1, __ATOMIC_RELEASE);   // the test hook's sign that the panel is on screen
+    if (paint_screen == SCREEN_SETTINGS) paint_settings(&cv);
+    else paint_quit(&cv);
+    __atomic_fetch_add(&g_paints, 1, __ATOMIC_RELEASE);   // the test hook's sign that the page is on screen
 }

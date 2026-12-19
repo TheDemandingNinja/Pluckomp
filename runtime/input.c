@@ -258,6 +258,28 @@ static const char *code_text(int dev, int code, char *buf, size_t cap) {
     return buf;
 }
 
+const char *input_shoulder_text(void) {
+    switch (__atomic_load_n(&pad_type, __ATOMIC_RELAXED)) {
+    case SDL_GAMEPAD_TYPE_UNKNOWN: return "Q / E";
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return "L1/R1";
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return "L / R";
+    default: return "LB/RB";   // Xbox pads, and SDL's standard layout, which is the Xbox one
+    }
+}
+
+// The open gamepad's Switch button names, as the game's own hints show them, else the first key bound to action a.
+const char *input_button_hint(int a, char *buf, size_t cap) {
+    if (__atomic_load_n(&pad_type, __ATOMIC_RELAXED) != SDL_GAMEPAD_TYPE_UNKNOWN) return acts[a].name;
+    int c = bind_code(input_bind_get(a, BIND_KEY), 0);
+    snprintf(buf, cap, "%s", c > 0 ? SDL_GetScancodeName((SDL_Scancode)c) : acts[a].name);
+    return buf;
+}
+
 void input_bind_text(int dev, int32_t packed, char *buf, size_t cap, int max_chars) {
     char t[BIND_MAX][48], tmp[48];
     int n = 0;

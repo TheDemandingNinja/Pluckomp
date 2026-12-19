@@ -1,6 +1,6 @@
 // The settings' table (settings_schema.h): every row of the PC Settings tabs, in the order the page shows them.
-// Labels and choice names are in sentence case, as the PC Settings page draws them. Each help text ends with when the
-// value takes effect.
+// Labels and choice names are in sentence case, as both PC Settings pages draw them. Each help text ends with when the
+// value takes effect. The host page (menu.c) shows ROWS_MAX rows of a tab at once and scrolls the Controls tabs.
 #include "settings_schema.h"
 
 #include "audio.h"
@@ -265,10 +265,10 @@ const Tab settings_tabs[] = {
     {"Display", display_rows, N(display_rows)}, {"Graphics", graphics_rows, N(graphics_rows)},
     {"Audio", audio_rows, N(audio_rows)}, {"Controls", control_rows, N(control_rows)},
     {"Pluckomp", pluckomp_rows, N(pluckomp_rows)}, {"Debug", debug_rows, N(debug_rows)},
-    {"Map controls", map_rows, N(map_rows)},
+    {"Map controls", map_rows, N(map_rows), 1},
 };
 _Static_assert(sizeof settings_tabs / sizeof *settings_tabs == TAB_MAX, "TAB_MAX counts the tabs");
-_Static_assert(N(display_rows) <= ROWS_ALLOC && N(graphics_rows) <= ROWS_ALLOC && N(audio_rows) <= ROWS_ALLOC &&
-               N(pluckomp_rows) <= ROWS_ALLOC && N(debug_rows) <= ROWS_ALLOC && N(control_rows) <= ROWS_ALLOC &&
-               N(map_rows) <= ROWS_ALLOC, "a tab has more rows than ROWS_ALLOC");
+_Static_assert(N(display_rows) <= ROWS_MAX && N(graphics_rows) <= ROWS_MAX && N(audio_rows) <= ROWS_MAX &&
+               N(pluckomp_rows) <= ROWS_MAX && N(debug_rows) <= ROWS_MAX && N(control_rows) <= ROWS_ALLOC &&
+               N(map_rows) <= ROWS_ALLOC, "a tab has more rows than ROWS_MAX");
 int settings_tab_count(void) { return TAB_MAX - 1 - !debug_menu_on(); }

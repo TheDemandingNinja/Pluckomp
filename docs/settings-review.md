@@ -1,7 +1,8 @@
 # Pluckomp settings review
 
 Open the game's **Options** (- or + on the title screen, or the pause menu in the field) and choose **PC Settings**.
-F1 or **Start + Back** on a controller now only opens a small panel to resume or quit. Launcher Settings can save
+F1 or **Start + Back** on a controller opens a small panel to resume, quit or open the same settings on the runtime's
+own page, with tabs. Launcher Settings can save
 display choices before startup, restore a safe display, reset every setting and manage the optional DLSS download. See the
 [settings reference](building.md#input) for every choice, its profile name and when it takes effect.
 
@@ -10,7 +11,8 @@ display choices before startup, restore a safe display, reset every setting and 
 The settings moved from an F1 panel into the game's own Options, as a PC Settings page made of the game's own Settings
 widgets: its sections, rows, help boxes, button bar and dialog, with the runtime's rows and text in them. Five groups
 cover 35 preferences, and Map controls shows its rows in the same list; the panel language, panel size and button
-style rows went, since the page follows the game's language and the game's own buttons. The profile still uses settings.ini and existing names,
+style rows went, since the page follows the game's language and the game's own buttons. The F1 panel keeps the
+runtime's own page as well, reached from its PC Settings item, with the same rows in tabs. The profile still uses settings.ini and existing names,
 and old lines for the removed rows are left alone. The default experience stays at 30 FPS with the game's texture
 filtering, full volume, 10% dead zones, normal stick directions and background mute off.
 
@@ -83,7 +85,9 @@ The [settings test](../tests/settings_test.py) uses a temporary profile and four
 model as the page does and covers read-only failure and retry, long profiles, duplicate settings, invalid startup
 values, Apply across groups, Restore defaults and discard, restart behavior, the Custom frame limit, display timeout
 and Keep with dummy SDL video, Map controls' capture (a key, Escape and a gamepad button cancelling, a locked input
-refused), F1 opening and closing the quit panel, Spanish help and labels for every row, two virtual pads, mouse camera
+refused), F1 opening and closing the panel, the panel's own
+PC Settings page from the keyboard (tabs, a change, the leave prompt's Keep editing and Discard, F1 acting as Back),
+changes the game's page holds kept while the panel opens and closes, Spanish help and labels for every row, two virtual pads, mouse camera
 input, stick calibration, Wwise source routing, gain persistence, scheduler pause and resume, and focus mute with dummy
 SDL audio.
 
@@ -99,7 +103,10 @@ display prompt; another let the prompt time out and got the previous window size
 and no settings.ini written. Spanish runs at 30 FPS on the title screen showed the page, Map controls and the leave
 prompt in Spanish, and a 21:9 1680x720 window at 60 FPS drew the page and Map controls. A temporary log of the save's
 commits showed only the commit made while the game loads in runs that changed, applied and discarded settings, so the
-page writes nothing to the game's save. Physical gamepads, Linux and the Steam Deck have not been tried with the page.
+page writes nothing to the game's save. The F1 panel's own page was shot at every tab with `PLUCKOMP_MENU_TEST`, and
+keyboard runs in the field opened it from F1, changed a value, discarded it at the leave prompt, applied a window size
+and kept it from the display prompt; with the game's page open, the panel's PC Settings was greyed out and skipped.
+Physical gamepads, Linux and the Steam Deck have not been tried with either page.
 
 Earlier checks still stand: on Windows, eight simulated focus losses during a 4,000-frame windowed run resumed at the
 same frame each time. A separate headless run reached frame 4,000 with three distinct Wwise gains. Headless PCM

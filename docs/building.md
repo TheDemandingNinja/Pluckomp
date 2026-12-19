@@ -143,12 +143,16 @@ These are the defaults: the PC Settings page's Map controls (below) changes them
 layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 switches between a window and fullscreen (the
 fullscreen kind last used, borderless at first) and saves the choice as the window mode.
 
-F1 opens and closes a small panel over the game picture with Resume and Quit game, which also says where the settings
-are. On a gamepad Start and Back (+ and -) pressed together do the same, and so does the Guide button where the system
+F1 opens and closes a small panel over the game picture with Resume, PC Settings and Quit game. On a gamepad Start and Back (+ and -) pressed together do the same, and so does the Guide button where the system
 leaves it to the game (Steam Deck keeps it). The game sees the first of Start and Back before the second comes. While
 the panel is open the game gets no input and keeps running behind it. Up / Down (W / S, the d-pad, the left stick)
 move, Enter or the game's A picks, Escape or the game's B closes it, and the mouse works too: hovering an item selects
-it, a left click picks it. Quit game ends the game as closing the window does.
+it, a left click picks it. Quit game ends the game as closing the window does. PC Settings opens the same settings
+on a page the runtime draws itself (`runtime/menu.c`), with a tab per group instead of sections: L / R (Q / E, Page
+Up / Page Down) switch tabs, Up / Down move, Left / Right change a value, A steps it or picks an action, X (Delete)
+clears a Map controls cell, and B (Escape, or F1) goes back to the panel, asking first about changes not applied. It
+works like the game's page below, with the same Apply, prompts and Map controls, and takes no mouse. While the game's
+PC Settings page is open, the panel's PC Settings is greyed out, as both would edit the same changes.
 
 The settings are on the **PC Settings** page, behind a PC Settings button the runtime adds to the game's own Options
 (`runtime/game_settings.c`, v2.0.0 only): second in the title screen's Options list (- or + on the title opens it), and
@@ -374,15 +378,16 @@ their movement takes 1/30 s for a frame (its stuck checks, the move target), the
 After building, run `python tests/settings_test.py build/<title>-v<version>` to test settings with a temporary
 profile, virtual controllers and SDL dummy audio and video. This uses the compiled objects and requires no game window.
 
-`PLUCKOMP_MENU_TEST=N` opens the F1 panel at present N and saves it as `menu-test-quit.png` (in
+`PLUCKOMP_MENU_TEST=N` opens the F1 panel at present N, then the panel's PC Settings page at each tab, Map controls
+and the leave prompt, and saves each as `menu-test-<page>.png` (`quit`, `display`, ..., `map-controls`, `leave`, in
 `PLUCKOMP_MENU_TEST_DIR`, default the working directory) once the present thread has painted it; it closes the panel
-30 presents later and saves no setting (runtime/menu.c menu_test_frame). The PC Settings page is the game's widgets,
-which `tests/input/pc_settings.txt` shoots (below).
+30 presents after the last and saves no setting (runtime/menu.c menu_test_frame). The game's PC Settings page is the
+game's widgets, which `tests/input/pc_settings.txt` shoots (below).
 
 The PC Settings page has a hidden Debug group for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
 `debug_menu = 1` typed into `settings.ini` in the profile turns it on, read at start; nothing else does, and the menu
-never writes it. The log then says `debug: menu enabled by settings.ini`, the page shows the Debug group last and the F1
-panel shows DEBUG in its corner.
+never writes it. The log then says `debug: menu enabled by settings.ini`, the page shows the Debug group last, the F1
+panel's page shows a Debug tab and both show DEBUG in their corner.
 Unlock changes the loaded save (a game save made while it is on keeps it). `PLUCKOMP_DEBUG_TEST=<present>:<action>,...`
 runs its actions headless (`save`, `return`, `up`, `unlock`, `unlock0`, `warp=<label>`) once the group is on.
 

@@ -13,7 +13,8 @@ static inline const char *menu_label(const char *name) {
     if (!menu_spanish()) return name;
     static const struct { const char *en, *es; } labels[] = {
         {"Resume", "Continuar"}, {"Quit game", "Salir del juego"}, {"PC Settings", "Ajustes del PC"},
-        {"Settings: Options > PC Settings", "Ajustes: Opciones > Ajustes del PC"},
+        {"Also in Options > PC Settings", "También en Opciones > Ajustes del PC"},
+        {"PC Settings is open in Options", "Ajustes del PC está abierto en Opciones"},
         {"Restart to apply", "Reinicia para aplicar"},
         {"Display", "Pantalla"}, {"Graphics", "Gráficos"}, {"Audio", "Audio"}, {"Controls", "Controles"},
         {"Map controls", "Asignar botones"},

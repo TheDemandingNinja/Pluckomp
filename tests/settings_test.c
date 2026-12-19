@@ -1,5 +1,5 @@
-// Run with tests/settings_test.py. Exercise the settings model as the PC Settings page drives it, the quit panel, Map
-// controls' capture and the device hooks without opening a game window.
+// Run with tests/settings_test.py. Exercise the settings model as the PC Settings page drives it, the F1 panel and the
+// host page it opens, Map controls' capture and the device hooks without opening a game window.
 #include <assert.h>
 #include "ov.h"
 #define main game_main
@@ -241,7 +241,7 @@ int main(int argc, char **argv) {
     assert(!menu_previewing() && !settings_any_pending() && !strcmp(cfg_value("PLUCKOMP_WINDOW_SIZE"), "1600x900"));
     int sw, sh;
     assert(SDL_GetWindowSizeInPixels(g_win, &sw, &sh));
-    assert(panel_scale(sw, sh) > 0);
+    assert(panel_scale(SCREEN_QUIT, sw, sh) > 0 && panel_scale(SCREEN_SETTINGS, sw, sh) > 0);
     // With the quit panel closed the mouse goes to the game
     SDL_Event wheel = {.wheel = {.type = SDL_EVENT_MOUSE_WHEEL, .windowID = SDL_GetWindowID(g_win),
                                   .mouse_x = sw / 2.f, .mouse_y = sh / 2.f, .y = -1}};
@@ -253,10 +253,39 @@ int main(int argc, char **argv) {
     assert(settings_any_pending());
     settings_discard();
     assert(!settings_any_pending());
-    // F1 opens the quit panel and closes it
-    SDL_Event f1 = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_F1}};
-    assert(menu_sdl_event(&f1) && ld(&g_open));
-    assert(menu_sdl_event(&f1) && !ld(&g_open));
+    // F1 opens the quit panel, whose PC Settings opens the host page. Going back with a change asks first: Escape
+    // keeps editing, F1 acts as B, and Discard goes back to the quit panel with nothing staged. F1 closes the panel.
+    SDL_Event k = {.key = {.type = SDL_EVENT_KEY_DOWN}};
+#define PRESS(sc) (k.key.scancode = SDL_SCANCODE_##sc, assert(menu_sdl_event(&k)))
+    PRESS(F1);
+    assert(ld(&g_open) && ld(&g_screen) == SCREEN_QUIT && ld(&g_sel) == ITEM_RESUME);
+    PRESS(DOWN);
+    PRESS(RETURN);
+    assert(ld(&g_screen) == SCREEN_SETTINGS && ld(&g_tab) == TAB_DISPLAY && ld(&g_row) == 0);
+    PRESS(PAGEDOWN);
+    assert(ld(&g_tab) == TAB_GRAPHICS);
+    PRESS(PAGEUP);
+    for (int i = 0; i < 4; i++) PRESS(DOWN);
+    PRESS(RIGHT);
+    assert(ld(&g_row) == 4 && settings_pending_count() == 1);
+    PRESS(ESCAPE);
+    assert(ld(&g_prompt) == PROMPT_LEAVE && ld(&g_screen) == SCREEN_SETTINGS);
+    PRESS(ESCAPE);
+    assert(ld(&g_prompt) == PROMPT_NONE && settings_pending_count() == 1);
+    PRESS(F1);
+    assert(ld(&g_prompt) == PROMPT_LEAVE);
+    PRESS(RIGHT);
+    PRESS(RETURN);
+    assert(ld(&g_open) && ld(&g_screen) == SCREEN_QUIT && ld(&g_sel) == ITEM_SETTINGS && !settings_any_pending());
+    PRESS(F1);
+    assert(!ld(&g_open));
+    // Changes the game's page holds stay while the panel opens and closes over it
+    page_step(TAB_DISPLAY, 4, 1, 0);
+    PRESS(F1);
+    PRESS(F1);
+    assert(!ld(&g_open) && settings_pending_count() == 1);
+    settings_discard();
+#undef PRESS
     // The changes the second run checks: game aspect 21:9, anisotropic 2x, the audio levels, right dead zone 15, A on
     // the V key; and Mute in background and Invert right stick Y, which the focus and stick checks below need
     page_step(TAB_DISPLAY, 2, 1, 0);
