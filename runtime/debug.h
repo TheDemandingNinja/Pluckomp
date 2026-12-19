@@ -12,6 +12,8 @@ void debug_install(void);
 void game_settings_install(void);
 int settings_page_take_apply(void);   // the PC Settings page (settings_page.c) asked for Apply
 int settings_page_take_action(int *tab, int *row, int *d);   // and for an action row's pick (d 0) or step
+int settings_page_take_keep(void);   // the display prompt's answer: 1 keep, 2 go back
+void settings_page_applied(void);    // window thread: Apply or that answer is done
 
 // The window thread (menu.c, the PC Settings page's Debug tab). Requests run on the game thread at its next frame.
 int debug_unlock(void);                 // Unlock's state: 0 off, 1 on

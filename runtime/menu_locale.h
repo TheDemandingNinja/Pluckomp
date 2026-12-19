@@ -33,10 +33,16 @@ static inline const char *menu_label(const char *name) {
         {"Mouse camera", "Cámara con ratón"}, {"Mouse sensitivity", "Sensibilidad del ratón"},
         {"Restore defaults", "Restablecer valores"}, {"Reset all bindings", "Restablecer botones"},
         {"Keyboard", "Teclado"}, {"Gamepad", "Mando"}, {"Apply", "Aplicar"}, {"Back", "Volver"},
-        {"Confirm", "Confirmar"}, {"Tab", "Pestaña"}, {"Discard", "Descartar"}, {"Keep editing", "Seguir editando"},
+        {"Confirm", "Confirmar"}, {"Tab", "Pestaña"}, {"Discard", "Descartar"}, {"Keep editing", "Seguir editando"}, {"Apply again", "Aplicar de nuevo"},
         {"Apply your changes?", "¿Aplicar los cambios?"}, {"Could not apply", "No se pudo aplicar"},
         {"OK", "Aceptar"}, {"Keep", "Conservar"}, {"Revert", "Deshacer"}, {"Clear", "Borrar"},
         {"Keep display settings?", "¿Conservar los ajustes de pantalla?"},
+        {"The window could not switch modes. Try another mode or size. Your changes are still waiting.",
+         "La ventana no pudo cambiar de modo. Prueba otro modo u otro tamaño. Tus cambios siguen pendientes."},
+        {"Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
+         "Your changes are still waiting.",
+         "No se pudo guardar settings.ini. Revisa la carpeta del perfil y sus permisos y vuelve a aplicar. "
+         "Tus cambios siguen pendientes."},
         {"Open", "Abrir"}, {"On", "Sí"}, {"Off", "No"}, {"Muted", "Silencio"}, {"Auto", "Auto"},
         {"Windowed", "Ventana"}, {"Borderless", "Sin bordes"}, {"Fullscreen", "Pantalla completa"},
         {"Fit", "Ajustar"}, {"Stretch", "Estirar"}, {"Fast", "Rápida"}, {"Unlimited", "Sin límite"},

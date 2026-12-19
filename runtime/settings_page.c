@@ -9,9 +9,11 @@
 //
 // The page: a section per group of the settings schema (settings_schema.c; Debug only with debug_menu = 1), each
 // ending in its Restore defaults row, and Apply as the last row. Left / right change a value (a change waits for Apply
-// and marks its label with *), A runs an action row, Y (and X) apply, B leaves and drops what was not applied. Rows that
-// have no effect, or that the environment sets, take the value widget's greyed look; a value read only at the start
-// shows "(restart)" once applied. The footer keeps the game's button icons with our labels.
+// and marks its label with *), A runs an action row, Y (and X) apply, B leaves. Rows that have no effect, or that the
+// environment sets, take the value widget's greyed look; a value read only at the start shows "(restart)" once applied.
+// The footer keeps the game's button icons with our labels. The prompts are the game's own dialog with our texts:
+// leaving with changes not applied (Apply / Keep editing / Discard), the 15 s display check after a window mode or size
+// Apply (Keep / Revert), and a failed Apply with its reason (Apply again / OK).
 //
 // USettingsMenuWidget (the Settings list, one per menu: the field's and the title screen's): +0x4e0 its
 // UPlayerInputPresenter (input map +0xc8: code -> delegate), +0x4e8 state, +0x540 cursor (a row index over the whole
@@ -33,7 +35,9 @@
 #include "cfg.h"
 #include "dispatch.h"
 #include "host.h"
+#include "menu.h"
 #include "menu_locale.h"
+#include "platform/platform.h"
 #include "settings_model.h"
 
 #define SET_PLAYER 0x249ee60u       // USettingsMenuWidget vtable +0x500 (field path only); tells the list from other widgets
@@ -84,6 +88,8 @@ static uint8_t rd8(uint64_t a) { return *(const uint8_t *)(uintptr_t)a; }
 static void wr64(uint64_t a, uint64_t v) { *(uint64_t *)(uintptr_t)a = v; }
 static void wr32(uint64_t a, int32_t v) { *(int32_t *)(uintptr_t)a = v; }
 static void wr8(uint64_t a, uint8_t v) { *(uint8_t *)(uintptr_t)a = v; }
+static int32_t ld32(volatile int32_t *a) { return __atomic_load_n(a, __ATOMIC_ACQUIRE); }
+static void st32(volatile int32_t *a, int32_t v) { __atomic_store_n(a, v, __ATOMIC_RELEASE); }
 
 typedef struct { uint64_t x[9]; __uint128_t v[8]; } Regs;
 static void regs_save(Cpu *c, Regs *r) { memcpy(r->x, c->x, sizeof r->x), memcpy(r->v, c->v, sizeof r->v); }
@@ -637,6 +643,189 @@ static void footer_restore(Cpu *c, Page *p) {
     p->footer_saved = 0, p->footer = 0;
 }
 
+// ---- prompts in the game's dialog
+// The game's own Settings page asks its revert question (main+0x249b990): a dialog request (DLG_NEW, 0x230 bytes;
+// +0x3c the dialog type, +0x40 the callback its answer goes to, +0x1e0 the player) handed to the request bus. Our
+// prompts send the same request with our callback's list and put our message and buttons into the dialog widget once
+// it shows the request: the type is asked by that page alone and answered only through the callback the request
+// carries, so nothing else in the game acts on the answer. UCmnDialogWidget: +0x578 the overlay (its vertical box:
+// the message, a spacer, the box of four buttons), +0x570 the buttons in use, +0x590 the last button the cursor goes
+// down to (0 to 3), +0x5f0 the cursor, +0x5f4 the dialog type. A button answers with its +0x4f8 and +0x500 (we put our
+// ids in +0x500); B answers as the button the type keeps for cancel does, the second (main+0x23ad5d0 reads its index
+// from the type's row), so each prompt puts its way back there.
+#define DLG_NEW 0x1e63970u          // the dialog request's constructor
+#define DLG_BIND 0x249dff0u         // binds a result callback into the request's +0x40 (dest, functor)
+#define DLG_RESULT 0x249dfd0u       // the Settings list's result callback (list, answer +0x4f8, answer +0x500)
+#define DLG_BUS 0x93c1090u          // [[DLG_BUS]+0xa58]: the request bus; its vtable +0 takes a request
+#define DLG_DECIDE 0x23acc70u       // UCmnDialogWidget: answers with the button at +0x5f0 and closes
+#define DLG_TICK 0x23abc60u         // UCmnDialogWidget's per-frame update (widget, s0 seconds), its vtable +0x360 only
+#define DLG_TYPE 91                 // the type of the game's Settings page's revert question
+#define DLG_ID 100                  // our buttons' answers: DLG_ID + the button
+enum { ASK_NONE, ASK_LEAVE, ASK_KEEP, ASK_FAILED };
+static struct {
+    int ask;          // the prompt asked, ASK_NONE when none is out
+    uint64_t list;    // the Settings list that asked
+    uint64_t w;       // the dialog widget once it shows ours
+    int closing;      // we closed it (the display prompt timed out): its answer is dropped
+    char msg[600];    // the message it shows
+} g_ask;
+static int g_wait_apply;      // Apply is out to the window thread
+static int g_leave_after;     // the leave prompt's Apply: the page closes once Apply is done
+static int g_leave_now;       // the page closes at the next update
+static int g_fail_reason;     // settings_save_failed when Apply failed: 1 settings.ini, 2 the window
+static volatile int g_applied, g_keep;   // window thread: Apply or the display prompt is done; game thread: keep (1), revert (2)
+static GuestFn dlg_tick_original, dlg_result_original;
+
+static uint64_t slot_content(uint64_t panel, int i) {   // UPanelSlot::Content (+0x30) of a panel's slot i
+    uint64_t sl[16];
+    int n = panel ? panel_slots(panel, sl, 16) : 0;
+    return i < n ? rd64(sl[i] + 0x30) : 0;
+}
+
+static void ask(Cpu *c, uint64_t list, int kind) {
+    uint64_t bus = rd64(g_base + DLG_BUS), req = gmalloc(c, 0x230);
+    bus = bus ? rd64(bus + 0xa58) : 0;
+    if (!bus || !req) {
+        rt_log("settings_page: cannot ask the game's dialog");
+        return;
+    }
+    rt_call(c, g_base + DLG_NEW, 1, req);
+    wr8(req + 0x3c, DLG_TYPE), wr8(req + 0x130, 1), wr8(req + 0x175, 2);   // as main+0x249b990 sets them
+    wr32(req + 0x1e0, rd32(list + 0x3c4));
+    // The functor main+0x249dff0 copies: the function, its this-adjustment, the object.
+    uint64_t f[3] = {g_base + DLG_RESULT, 0, list};
+    rt_call(c, g_base + DLG_BIND, 2, req + 0x40, (uint64_t)(uintptr_t)f);
+    rt_call(c, rd64(rd64(bus)), 2, bus, req);
+    g_ask.ask = kind, g_ask.list = list, g_ask.w = 0, g_ask.closing = 0, g_ask.msg[0] = 0;
+}
+
+static const char *ask_message(char *out, size_t cap) {
+    char a[200], b[400];
+    if (g_ask.ask == ASK_LEAVE) {
+        int n = settings_pending_count();
+        snprintf(a, sizeof a, "%s", menu_label("Apply your changes?"));
+        snprintf(b, sizeof b, es("%d %s not applied", "%d %s sin aplicar"), n,
+                 menu_spanish() ? (n == 1 ? "cambio" : "cambios") : (n == 1 ? "change" : "changes"));
+    } else if (g_ask.ask == ASK_KEEP) {
+        uint64_t until = __atomic_load_n(&settings_preview_until, __ATOMIC_ACQUIRE), now = plat_now_ns();
+        unsigned left = until > now ? (unsigned)((until - now + 999999999) / 1000000000) : 0;
+        snprintf(a, sizeof a, "%s", menu_label("Keep display settings?"));
+        snprintf(b, sizeof b, es("Reverting in %u seconds", "Se restaura en %u segundos"), left);
+    } else {
+        snprintf(a, sizeof a, "%s", menu_label("Could not apply"));
+        wrap_help(menu_label(g_fail_reason == 2 ?
+                  "The window could not switch modes. Try another mode or size. Your changes are still waiting." :
+                  "Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
+                  "Your changes are still waiting."), b, sizeof b);
+    }
+    snprintf(out, cap, "%s\n%s", a, b);
+    return out;
+}
+
+// Our message and buttons in the dialog; the message again whenever it changes (the display prompt's countdown).
+static void ask_show(Cpu *c, uint64_t d) {
+    char m[600];
+    ask_message(m, sizeof m);
+    uint64_t vb = slot_content(rd64(d + 0x578), 0), box = slot_content(vb, 2);
+    if (strcmp(m, g_ask.msg)) {
+        snprintf(g_ask.msg, sizeof g_ask.msg, "%s", m);
+        set_text(c, slot_content(vb, 0), m);
+    }
+    if (g_ask.w == d) return;
+    g_ask.w = d;
+    static const char *const names[][3] = {
+        {0}, {"Apply", "Keep editing", "Discard"}, {"Keep", "Revert"}, {"Apply again", "OK"}};
+    int n = g_ask.ask == ASK_LEAVE ? 3 : 2;
+    uint64_t first = slot_content(box, 0);
+    uint8_t vis = first ? rd8(first + WIDGET_VISIBILITY) : 3;
+    for (int i = 0; i < 4; i++) {
+        uint64_t b = slot_content(box, i);
+        if (!b) break;
+        if (i >= n) {
+            set_visible(c, b, VIS_COLLAPSED);
+            continue;
+        }
+        set_visible(c, b, vis);
+        wr64(b + 0x4f8, 0), wr32(b + 0x500, DLG_ID + i);
+        uint64_t tree = rd64(b + 0x1e8), root = tree ? rd64(tree + 0x28) : 0;
+        set_text(c, slot_content(root, 1), menu_label(names[g_ask.ask][i]));
+    }
+    wr32(d + 0x570, n), wr8(d + 0x590, (uint8_t)(n - 1)), wr32(d + 0x5f0, 0);
+}
+
+static void request_apply(void);
+
+// The answer: i is the button (B answers 1), -1 none of ours.
+static void answered(Cpu *c, int i) {
+    int kind = g_ask.ask;
+    g_ask.ask = ASK_NONE, g_ask.w = 0;
+    if (g_ask.closing) return;
+    rt_log("settings_page: prompt %d answered %d", kind, i);
+    if (kind == ASK_LEAVE && i == 0) {
+        g_leave_after = 1, g_wait_apply = 1;
+        request_apply();
+    } else if (kind == ASK_LEAVE && i == 2) {
+        settings_discard();
+        g_leave_now = 1;
+    } else if (kind == ASK_KEEP) {
+        __atomic_store_n(&g_keep, i == 0 ? 1 : 2, __ATOMIC_RELEASE);
+        g_wait_apply = 1;
+    } else if (kind == ASK_FAILED && i == 0) {   // Apply again
+        g_wait_apply = 1;
+        request_apply();
+    } else if (kind == ASK_FAILED) {
+        g_leave_after = 0;
+    }
+    (void)c;
+}
+
+// Each update of the page or of the dialog: what Apply left to ask, the countdown, closing the page.
+static void prompts_tick(Cpu *c, uint64_t list) {
+    if (g_ask.ask == ASK_KEEP && g_ask.w && !g_ask.closing && !menu_previewing()) {
+        // The window went back on its own: close the prompt on Revert, its answer dropped.
+        g_ask.closing = 1;
+        wr32(g_ask.w + 0x5f0, 1);
+        rt_call(c, g_base + DLG_DECIDE, 1, g_ask.w);
+        rt_log("settings_page: display prompt timed out");
+    }
+    if (g_ask.ask) return;
+    if (g_wait_apply && __atomic_exchange_n(&g_applied, 0, __ATOMIC_ACQ_REL)) g_wait_apply = 0;
+    if (g_wait_apply) return;
+    if (menu_previewing()) {
+        g_wait_apply = 1;   // the answer comes back as g_applied
+        ask(c, list, ASK_KEEP);
+    } else if (ld32(&settings_save_failed)) {
+        g_fail_reason = ld32(&settings_save_failed);
+        st32(&settings_save_failed, 0);
+        ask(c, list, ASK_FAILED);
+    } else if (g_leave_after) {
+        g_leave_after = 0, g_leave_now = 1;
+    }
+}
+
+static void dlg_widget_tick(Cpu *c) {
+    uint64_t d = c->x[0];
+    dlg_tick_original(c);
+    if (!g_ask.ask || rd8(d + 0x5f4) != DLG_TYPE || rd32(d + 0x570) <= 0) return;
+    Regs r;
+    regs_save(c, &r);
+    if (!g_ask.closing) ask_show(c, d);
+    prompts_tick(c, g_ask.list);
+    regs_load(c, &r);
+}
+
+static void dlg_result(Cpu *c) {
+    if (!g_ask.ask || c->x[0] != g_ask.list) {
+        __attribute__((musttail)) return dlg_result_original(c);
+    }
+    int id = (int)(uint32_t)c->x[2];
+    answered(c, id >= DLG_ID && id < DLG_ID + 4 ? id - DLG_ID : -1);
+}
+
+// Window thread (menu.c menu_check_display): Apply, or the display prompt's answer, is done.
+void settings_page_applied(void) { __atomic_store_n(&g_applied, 1, __ATOMIC_RELEASE); }
+int settings_page_take_keep(void) { return __atomic_exchange_n(&g_keep, 0, __ATOMIC_ACQ_REL); }
+
 static void bind_codes(Cpu *c, uint64_t list) {
     uint64_t ip = rd64(list + 0x4e0);
     if (!ip) return;
@@ -767,13 +956,16 @@ static PRow *current(Page *p) {
     return cur >= 0 && cur < p->nrow ? &p->row[cur] : NULL;
 }
 
-static void request_apply(void);
 static void request_action(int tab, int row, int d);
 
 static void list_input(Cpu *c) {
     uint64_t list = c->x[0];
     int code = (int)(uint32_t)c->x[1];
     Page *p = page_of(list);
+    if (p && p->active && (g_ask.ask || g_wait_apply || g_leave_now)) {   // a prompt or Apply is out
+        c->x[0] = 1;
+        return;
+    }
     if (!p || !p->active || code == CODE_UP || code == CODE_DOWN) {
         __attribute__((musttail)) return list_input_original(c);
     }
@@ -798,12 +990,11 @@ static void list_input(Cpu *c) {
     } else if (code == CODE_A && sr && sr->act) {
         request_action(row->tab, row->row, 0);
     } else if ((code == CODE_A && row && row->tab < 0) || code == CODE_X || code == CODE_Y) {
+        g_wait_apply = 1;
         request_apply();
+    } else if (code == CODE_B && settings_any_pending()) {
+        ask(c, list, ASK_LEAVE);   // Apply / Discard / Keep editing
     } else if (code == CODE_B) {
-        if (settings_any_pending()) {
-            rt_log("settings_page: left with changes not applied; they are dropped");
-            settings_discard();
-        }
         regs_load(c, &r);
         __attribute__((musttail)) return list_input_original(c);
     }
@@ -837,6 +1028,11 @@ static void menu_tick(Cpu *c) {
         regs_save(c, &r);
         sync(c, p);
         footer_sync(c, p, w);
+        prompts_tick(c, list);
+        if (g_leave_now && !g_ask.ask) {   // what B does with nothing left to apply
+            g_leave_now = 0;
+            rt_call(c, g_base + LIST_INPUT, 2, list, (uint64_t)CODE_B);
+        }
         regs_load(c, &r);
     }
 }
@@ -870,7 +1066,8 @@ static int reroute(uint32_t off, GuestFn fn, GuestFn *orig) {
 int settings_page_install(uint64_t base) {
     g_base = base;
     if (!reroute(SET_CLOSE, set_close, &set_close_original) || !reroute(LIST_INPUT, list_input, &list_input_original) ||
-        !reroute(MENU_CLOSED, menu_closed, &menu_closed_original) || !reroute(MENU_TICK, menu_tick, &menu_tick_original))
+        !reroute(MENU_CLOSED, menu_closed, &menu_closed_original) || !reroute(MENU_TICK, menu_tick, &menu_tick_original) ||
+        !reroute(DLG_RESULT, dlg_result, &dlg_result_original) || !reroute(DLG_TICK, dlg_widget_tick, &dlg_tick_original))
         return 0;
     return 1;
 }

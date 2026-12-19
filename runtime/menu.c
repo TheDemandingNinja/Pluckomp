@@ -186,11 +186,21 @@ static void preview_finish(int keep) {
 
 void menu_check_display(void) {
     uint64_t until = __atomic_load_n(&settings_preview_until, __ATOMIC_ACQUIRE);
-    if (until && plat_now_ns() >= until) preview_finish(0);
-    // Apply on the PC Settings page made of the game's widgets (settings_page.c), which runs on the game thread
+    if (until && plat_now_ns() >= until) {
+        preview_finish(0);
+        settings_page_applied();
+    }
+    // Apply on the PC Settings page made of the game's widgets (settings_page.c), which runs on the game thread, and its
+    // display prompt's answer (1 keep, 2 go back); each tells the page when it is done.
     if (settings_page_take_apply()) {
         settings_apply();
         if (ld(&settings_save_failed)) rt_log("menu: PC Settings could not apply (%d)", (int)ld(&settings_save_failed));
+        settings_page_applied();
+    }
+    int keep = settings_page_take_keep();
+    if (keep) {
+        if (menu_previewing()) settings_preview_finish(keep == 1);
+        settings_page_applied();
     }
     int tab, row, d;
     if (settings_page_take_action(&tab, &row, &d) && tab < TAB_MAX && row < settings_tabs[tab].n) {
