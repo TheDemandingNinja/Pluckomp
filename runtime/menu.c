@@ -192,6 +192,14 @@ void menu_check_display(void) {
         settings_apply();
         if (ld(&settings_save_failed)) rt_log("menu: PC Settings could not apply (%d)", (int)ld(&settings_save_failed));
     }
+    int tab, row, d;
+    if (settings_page_take_action(&tab, &row, &d) && tab < TAB_MAX && row < settings_tabs[tab].n) {
+        const Action *a = settings_tabs[tab].rows[row].act;
+        if (!a || a == &settings_map_act) return;   // Map controls: not on the game-widget page yet
+        if (a->pick == settings_ui_reset_tab) settings_reset_tab(tab);
+        else if (d && a->step) a->step(d);
+        else if (!d) a->pick();
+    }
 }
 
 // ---- moving
@@ -530,7 +538,7 @@ _Static_assert(PAGE_H <= REF_H, "the page fits the height one unit per pixel is 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? PAGE_W : QUIT_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? PAGE_H : QUIT_H + (settings_any_restart_due() ? 10 : 0); }
 
-static const char *T(const char *s) { return menu_label(s); }
+static const char *T(const char *s) { return menu_ascii(menu_label(s)); }   // the panel font is ASCII
 static void text_c(const Canvas *cv, int x, int w, int y, const char *s, Rgb c) {
     ui_text_at(cv, x + (w - ui_text_w(s)) / 2, y, s, c);
 }
@@ -793,7 +801,7 @@ static void row_help(const Canvas *cv, int tab, int sel, const Row *r) {
     } else if (unused) {
         text_wrap(cv, x, DESC_Y, w, DESC_LINES, unused, P_WARN);
     } else {
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, r->act ? r->desc : menu_help(r->key, r->desc), P_DIM);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, r->act ? r->desc : menu_ascii(menu_help(r->key, r->desc)), P_DIM);
     }
 }
 
