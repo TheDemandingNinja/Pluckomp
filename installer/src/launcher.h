@@ -188,7 +188,57 @@ void ui_log(const char *fmt, ...);  // a line in the window's log, logs/launcher
 void launcher_log(const char *fmt, ...);
 int relaunch(void);                 // start LAUNCHER_EXE from g_dir
 
-// ---- art.c: the background built into the launcher
+// ---- art.c: the window's art and icons, painted at start (no image files)
 
-extern const unsigned char art_background_png[];
-extern const size_t art_background_png_size;
+enum {
+    ICON_PLAY, ICON_SPROUT, ICON_FOLDER, ICON_GEAR, ICON_REFRESH, ICON_DOWNLOAD, ICON_CHECK, ICON_LEFT, ICON_RIGHT,
+    ICON_CLOSE, ICON_ALERT, ICON_INFO, ICON_KEY, ICON_CART, ICON_LAYERS, ICON_BACK,
+};
+// The garden scene, w x h pixels at s pixels per logical unit (the window is 1280 x 720 units).
+SDL_Texture *art_background(SDL_Renderer *ren, int w, int h, float s);
+SDL_Texture *art_icon(SDL_Renderer *ren, int icon, int size);   // a white mask, size pixels square
+
+// ---- draw.c: anti-aliased shapes and Baloo 2 text over the renderer, in logical units
+
+void draw_init(SDL_Renderer *r);
+void draw_set_scale(float px);   // pixels per logical unit; shapes and glyphs are made again at the new size
+float draw_scale(void);
+void draw_rect(SDL_FRect r, SDL_Color c);
+void draw_grad(SDL_FRect r, SDL_Color top, SDL_Color bottom);
+void draw_rrect(SDL_FRect r, float radius, SDL_Color c);
+void draw_rrect_grad(SDL_FRect r, float radius, SDL_Color top, SDL_Color bottom);
+void draw_rrect_line(SDL_FRect r, float radius, float width, SDL_Color c);
+void draw_shadow(SDL_FRect r, float radius, float blur, float dy, SDL_Color c);
+void draw_circle(float cx, float cy, float radius, SDL_Color c);
+void draw_icon(int icon, float cx, float cy, float size, SDL_Color c);
+float text_width(float size, const char *s);
+float text_draw(float x, float baseline, float size, SDL_Color c, const char *s);   // returns the x after it
+float text_base(float cy, float size);                                             // the baseline centring caps on cy
+void text_center(float cx, float cy, float size, SDL_Color c, const char *s);
+void text_right(float rx, float cy, float size, SDL_Color c, const char *s);
+const char *text_fit(float size, const char *s, float max_w, int keep_end, char *buf, size_t cap);
+int text_wrap(float x, float baseline, float max_w, float size, float line_h, SDL_Color c, const char *s, int max_lines,
+              int draw);
+
+// ---- prefs.c: the game's PC settings (profile/settings.ini) on the Settings page; t is a tab, r a row of it
+
+void prefs_load(void);   // reads settings.ini again; changes not applied stay
+int prefs_tabs(void);
+const char *prefs_tab_name(int t);
+int prefs_rows(int t);
+const char *prefs_label(int t, int r);
+const char *prefs_help(int t, int r, char *buf, size_t cap);
+const char *prefs_value(int t, int r, char *buf, size_t cap);
+void prefs_position(int t, int r, int *i, int *n);
+const char *prefs_unused(int t, int r);   // why the row does nothing with the values shown, else NULL
+int prefs_pending(int t, int r);
+int prefs_typing(int t, int r);           // the frame limit being typed, else 0
+int prefs_is_fps(int t, int r);
+void prefs_step(int t, int r, int d, int wrap);
+void prefs_type(int t, int r, int digit); // digit < 0: backspace
+void prefs_typing_done(void);
+void prefs_reset_tab(int t);
+int prefs_pending_count(void);
+void prefs_discard(void);
+int prefs_apply(void);                    // 1 when saved
+const char *prefs_file_value(const char *name);   // name's value in settings.ini as last read, else NULL

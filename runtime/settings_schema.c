@@ -7,7 +7,14 @@
 #include "cfg.h"
 #include "debug.h"
 #include "gfx.h"
+#ifdef SETTINGS_TABLE_ONLY
+// The launcher's Settings page (installer/src/prefs.c) reads this table alone: it builds without the Vulkan headers
+// gfx_wsys.h brings and gives the apply hooks as no-ops (installer/src/schema_stubs.c).
+void wsys_apply_display(void);
+void gfx_window_mark_dirty(void);
+#else
 #include "gfx_wsys.h"
+#endif
 #include "host.h"
 #include "settings_model.h"
 

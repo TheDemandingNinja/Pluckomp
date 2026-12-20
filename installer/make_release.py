@@ -186,6 +186,9 @@ def main() -> None:
         # The licence of the launcher's libSDL3.so.0 (zlib), which installer/build_launcher.py copies beside it.
         f = a.launcher / "licenses" / "SDL3.txt"
         entries.append((base + "licenses/SDL3/LICENSE.txt", f.read_bytes(), f))
+    # The launcher's font (Baloo 2, built into the launcher) travels with its SIL Open Font License.
+    ofl = ROOT / "installer" / "fonts" / "OFL.txt"
+    entries.append((base + "licenses/Baloo2/OFL.txt", ofl.read_bytes(), ofl))
     entries.append((base + "game.json", (ROOT / "installer" / "game.json").read_bytes(), ROOT / "installer" / "game.json"))
     entries.append((base + "toolchain.json", (json.dumps(tc_info, indent=2) + "\n").encode(), None))
 
