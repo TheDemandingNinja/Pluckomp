@@ -12,7 +12,8 @@ int osk_is_open(void);
 int osk_sdl_event(const union SDL_Event *e);
 
 // gfx_present.c: the panel's size in pixels for an sw x sh swapchain image; 0 when the keyboard is closed or does not
-// fit. osk_paint paints it into dst (w * h pixels of 4 bytes, BGRA when bgra, else RGBA).
+// fit. osk_paint paints it into dst (w * h pixels of 4 bytes, BGRA when bgra, else RGBA), NULL while ui_record records
+// it.
 int osk_layout(int sw, int sh, int *w, int *h);
 void osk_paint(uint8_t *dst, int w, int h, int bgra);
 

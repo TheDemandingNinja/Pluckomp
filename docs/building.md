@@ -406,7 +406,10 @@ The host's own panels (the F1 panel and its page, the software keyboard and the 
 over the game picture by a compute pass (runtime/shaders/panel_blend.comp, gfx_present.c blend_panel), which dims the
 game behind the F1 panel and the keyboard. Their text is the system's UI font, read from its TrueType file
 (runtime/ui_font.c): Segoe UI (semibold for titles) on Windows; Noto Sans, DejaVu Sans or Liberation Sans from
-`/usr/share/fonts` on Linux. Without any of them the panels fall back to their built-in 5x7 font.
+`/usr/share/fonts` on Linux. Without any of them the panels fall back to their built-in 5x7 font. A panel is painted
+again only when what it shows changes, since a full painting takes milliseconds at the window's resolution: each
+present first records the painting without pixels (ui_paint.c ui_record) and compares it with the last (gfx_present.c
+stage_panel).
 
 The PC Settings page has a hidden Debug group for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
 `debug_menu = 1` typed into `settings.ini` in the profile turns it on, read at start; nothing else does, and the menu

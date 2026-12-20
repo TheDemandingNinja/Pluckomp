@@ -29,6 +29,7 @@
 #include "osk.h"
 #include "nvn_api.h"
 #include "panel_blend_spv.h"
+#include "ui_paint.h"
 #include "platform/platform.h"
 #include "vk.h"
 
@@ -168,6 +169,14 @@ static VkBuffer g_menu_buf[PANELS][FRAMES];
 static VmaAllocation g_menu_alloc[PANELS][FRAMES];
 static uint8_t *g_menu_ptr[PANELS][FRAMES];
 static VkDeviceSize g_menu_size[PANELS][FRAMES];
+// Each panel's last painting, in ordinary (cached) memory: the staging buffers are write-combined host memory, too
+// slow for painting to read back, so a panel is painted here and copied over (stage_panel). sig is ui_record's
+// signature of the painting; slot_sig that of the copy in each staging buffer, 0 when it holds none.
+static struct {
+    uint8_t *px;
+    size_t cap;
+    uint64_t sig, slot_sig[FRAMES];
+} g_panel[PANELS];
 // vk_present_blit submitted the blit of swapchain image g_flip_idx (g_flip_n 1) and left its present waiting;
 // vk_present_flip presents it.
 static int g_flip_n;
@@ -673,6 +682,7 @@ static void free_menu_buffers(void) {
             g_menu_buf[k][i] = VK_NULL_HANDLE;
             g_menu_ptr[k][i] = NULL;
             g_menu_size[k][i] = 0;
+            g_panel[k].slot_sig[i] = 0;
         }
 }
 
@@ -683,6 +693,7 @@ static int ensure_menu_buffer(int k, unsigned slot, VkDeviceSize need) {
     g_menu_buf[k][slot] = VK_NULL_HANDLE;
     g_menu_ptr[k][slot] = NULL;
     g_menu_size[k][slot] = 0;
+    g_panel[k].slot_sig[slot] = 0;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need,
                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};   // blend_panel reads it
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
@@ -695,6 +706,35 @@ static int ensure_menu_buffer(int k, unsigned slot, VkDeviceSize need) {
     g_menu_ptr[k][slot] = info.pMappedData;
     g_menu_size[k][slot] = need;
     return g_menu_ptr[k][slot] != NULL;
+}
+
+// Puts panel k, w x h pixels painted by paint (menu_paint, osk_paint or fps_overlay_paint), in its staging buffer for
+// frame slot. Painting a panel at the window's resolution takes milliseconds, too long for every frame, so the panel's
+// painting is first only recorded (ui_record), which is quick: it is painted again only when that differs from its last
+// painting, and copied to the staging buffer only when the buffer does not hold it yet.
+static int stage_panel(int k, unsigned slot, void (*paint)(uint8_t *, int, int, int), int w, int h, int bgra) {
+    size_t bytes = (size_t)w * h * 4;
+    if (!ensure_menu_buffer(k, slot, bytes)) return 0;
+    uint64_t sig = 0xcbf29ce484222325ull ^ ((uint64_t)w << 32 | (uint64_t)h << 1 | (uint64_t)bgra);
+    ui_record(&sig);
+    paint(NULL, w, h, bgra);
+    ui_record(NULL);
+    if (!sig) sig = 1;   // 0 marks a staging buffer holding nothing
+    if (sig != g_panel[k].sig || !g_panel[k].px) {
+        if (bytes > g_panel[k].cap) {
+            free(g_panel[k].px);
+            g_panel[k].px = malloc(bytes);
+            g_panel[k].cap = g_panel[k].px ? bytes : 0;
+            if (!g_panel[k].px) return 0;
+        }
+        paint(g_panel[k].px, w, h, bgra);
+        g_panel[k].sig = sig;
+    }
+    if (g_panel[k].slot_sig[slot] != sig) {
+        memcpy(g_menu_ptr[k][slot], g_panel[k].px, bytes);
+        g_panel[k].slot_sig[slot] = sig;
+    }
+    return 1;
 }
 
 // Copies panel k's staging buffer, mw x mh, to (x, y) of swapchain image dst (TRANSFER_DST layout).
@@ -818,18 +858,12 @@ static void blend_panel(VkCommandBuffer cb, VkImage dst, int k, unsigned slot, i
 static void draw_menu(VkCommandBuffer cb, VkImage dst, unsigned slot) {
     int x, y, mw, mh, sw = (int)g_sc_ext.width, sh = (int)g_sc_ext.height;
     int bgra = g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB;
-    if (fps_overlay_layout(sw, sh, &x, &y, &mw, &mh) && ensure_menu_buffer(PANEL_FPS, slot, (VkDeviceSize)mw * mh * 4)) {
-        fps_overlay_paint(g_menu_ptr[PANEL_FPS][slot], mw, mh, bgra);
+    if (fps_overlay_layout(sw, sh, &x, &y, &mw, &mh) && stage_panel(PANEL_FPS, slot, fps_overlay_paint, mw, mh, bgra))
         blend_panel(cb, dst, PANEL_FPS, slot, x, y, mw, mh, 1);
-    }
-    if (menu_layout(sw, sh, &mw, &mh) && ensure_menu_buffer(PANEL_MENU, slot, (VkDeviceSize)mw * mh * 4)) {
-        menu_paint(g_menu_ptr[PANEL_MENU][slot], mw, mh, bgra);
+    if (menu_layout(sw, sh, &mw, &mh) && stage_panel(PANEL_MENU, slot, menu_paint, mw, mh, bgra))
         blend_panel(cb, dst, PANEL_MENU, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh, PANEL_DIM);
-    }
-    if (osk_layout(sw, sh, &mw, &mh) && ensure_menu_buffer(PANEL_OSK, slot, (VkDeviceSize)mw * mh * 4)) {
-        osk_paint(g_menu_ptr[PANEL_OSK][slot], mw, mh, bgra);
+    if (osk_layout(sw, sh, &mw, &mh) && stage_panel(PANEL_OSK, slot, osk_paint, mw, mh, bgra))
         blend_panel(cb, dst, PANEL_OSK, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh, PANEL_DIM);
-    }
 }
 
 static int ensure_capture_buffer(void) {

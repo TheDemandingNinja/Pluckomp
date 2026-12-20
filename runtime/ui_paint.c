@@ -29,12 +29,37 @@ static inline void blend(const Canvas *cv, uint8_t *p, Rgb c, unsigned a) {
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
-void ui_clear(const Canvas *cv) { memset(cv->px, 0, (size_t)cv->w * cv->h * 4); }
+// ---- recording (ui_record): each call mixes what it would paint into *rec, FNV-1a, and paints nothing
+static _Thread_local uint64_t *rec;
+
+void ui_record(uint64_t *sig) { rec = sig; }
+
+static void mix(const void *p, size_t n) {
+    const uint8_t *b = p;
+    uint64_t h = *rec;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+    *rec = h;
+}
+
+void ui_clear(const Canvas *cv) {
+    if (rec) {
+        mix("c", 1);
+        return;
+    }
+    memset(cv->px, 0, (size_t)cv->w * cv->h * 4);
+}
 
 // The rounded box (x, y, w, h, r) in units, as pixels: its coverage at each pixel blended in, minus that of the box
-// t pixels inside it when t > 0 (an outline)
+// t pixels inside it when t > 0 (an outline). The distance to the edge only grows away from the box's middle, so each
+// row is an edge run at either end around a run of whole pixels: the edges are measured pixel by pixel, the whole run
+// is filled at once (an outline leaves it as it is).
 static void shape(const Canvas *cv, float x, float y, float w, float h, float r, float t, Rgb c, float alpha) {
     if (w <= 0 || h <= 0 || alpha <= 0) return;
+    if (rec) {
+        float args[7] = {x, y, w, h, r, t, alpha};
+        mix("s", 1), mix(args, sizeof args), mix(&c, sizeof c);
+        return;
+    }
     float s = cv->scale, x0 = x * s, y0 = y * s, x1 = (x + w) * s, y1 = (y + h) * s;
     float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2, hy = (y1 - y0) / 2, R = r * s;
     if (R > hx) R = hx;
@@ -44,18 +69,32 @@ static void shape(const Canvas *cv, float x, float y, float w, float h, float r,
     if (py0 < 0) py0 = 0;
     if (px1 > cv->w) px1 = cv->w;
     if (py1 > cv->h) py1 = cv->h;
-    float a255 = clamp01(alpha) * 255;
+    float a255 = clamp01(alpha) * 255, whole = -0.5f - (t > 0 ? t : 0);   // d at or below whole: a whole pixel
+    unsigned a = (unsigned)(a255 + 0.5f);
+    uint8_t solid[4] = {cv->bgra ? c.b : c.r, c.g, cv->bgra ? c.r : c.b, 255};
     for (int py = py0; py < py1; py++) {
         float qy = fabsf((float)py + 0.5f - cy) - (hy - R);
         uint8_t *row = cv->px + ((size_t)py * cv->w) * 4;
-        for (int px = px0; px < px1; px++) {
-            float qx = fabsf((float)px + 0.5f - cx) - (hx - R), d;
-            if (qx > 0 && qy > 0) d = sqrtf(qx * qx + qy * qy) - R;
-            else d = (qx > qy ? qx : qy) - R;
-            float cov = clamp01(0.5f - d);
-            if (t > 0) cov -= clamp01(0.5f - (d + t));
-            if (cov > 0) blend(cv, row + (size_t)px * 4, c, (unsigned)(cov * a255 + 0.5f));
-        }
+        int lo = px0, hi = px1 - 1;
+        for (int side = 0; side < 2; side++)
+            for (;;) {
+                int px = side ? hi : lo;
+                if (lo > hi) break;
+                float qx = fabsf((float)px + 0.5f - cx) - (hx - R), d;
+                if (qx > 0 && qy > 0) d = sqrtf(qx * qx + qy * qy) - R;
+                else d = (qx > qy ? qx : qy) - R;
+                if (d <= whole) break;
+                float cov = clamp01(0.5f - d);
+                if (t > 0) cov -= clamp01(0.5f - (d + t));
+                if (cov > 0) blend(cv, row + (size_t)px * 4, c, (unsigned)(cov * a255 + 0.5f));
+                if (side) hi--;
+                else lo++;
+            }
+        if (t > 0 || lo > hi) continue;
+        if (a >= 255)
+            for (int px = lo; px <= hi; px++) memcpy(row + (size_t)px * 4, solid, 4);
+        else
+            for (int px = lo; px <= hi; px++) blend(cv, row + (size_t)px * 4, c, a);
     }
 }
 
@@ -105,6 +144,11 @@ float ui_text_wf(const char *s, int font) { return ui_text_wn(s, (int)strlen(s),
 int ui_text_w(const char *s) { return (int)ceilf(ui_text_wf(s, UI_FONT_BODY)); }
 
 void ui_text_ex(const Canvas *cv, float x, float y, const char *s, Rgb c, int font) {
+    if (rec) {
+        float args[2] = {x, y};
+        mix("t", 1), mix(args, sizeof args), mix(&c, sizeof c), mix(&font, sizeof font), mix(s, strlen(s) + 1);
+        return;
+    }
     int face = styles[font].face;
     float em = em_units(font) * cv->scale, pen = x * cv->scale;
     int base = (int)lroundf((y + 3.5f + styles[font].cap / 2) * cv->scale);

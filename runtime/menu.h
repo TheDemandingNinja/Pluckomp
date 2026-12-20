@@ -25,7 +25,8 @@ void menu_check_display(void);
 
 // gfx_present.c: the panel's size in pixels for an sw x sh swapchain image; 0 when it is closed or does not fit.
 int menu_layout(int sw, int sh, int *w, int *h);
-// Paints the w x h panel menu_layout gave into dst (w * h pixels of 4 bytes, BGRA when bgra, else RGBA).
+// Paints the w x h panel menu_layout gave into dst (w * h pixels of 4 bytes, BGRA when bgra, else RGBA); dst is NULL
+// while ui_record records it.
 void menu_paint(uint8_t *dst, int w, int h, int bgra);
 // boot.c rt_frame_presented: the PLUCKOMP_MENU_TEST hook (opens the quit panel and the host page's pages and saves
 // each as a PNG).

@@ -32,6 +32,11 @@ typedef struct { uint8_t *px; int w, h; float scale; int bgra, pw; } Canvas;
 // The pixel size of a panel of pw x ph units in a window of sw x sh pixels, and the scale, 0 when it does not fit
 float ui_panel_size(int pw, int ph, int sw, int sh, int *w, int *h);
 
+// While sig is set, the painting calls of this thread paint nothing and mix what they would paint into *sig instead
+// (their kind, place, colour and text), so a panel's painting can be compared with its last one before it is painted
+// (gfx_present.c stage_panel). The canvas's pixels are not touched and may be NULL. NULL paints again.
+void ui_record(uint64_t *sig);
+
 void ui_clear(const Canvas *cv);                                                  // every pixel transparent
 void ui_fill(const Canvas *cv, float x, float y, float w, float h, Rgb c);        // in units, opaque
 void ui_round(const Canvas *cv, float x, float y, float w, float h, float r, Rgb c, float alpha);

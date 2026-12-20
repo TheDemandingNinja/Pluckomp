@@ -825,13 +825,13 @@ static void mouse(const SDL_Event *e) {
 // PLUCKOMP_MENU_TEST=<present>: at that present the quit panel opens, then the PC Settings page at each tab in turn,
 // the Map controls page and the leave prompt; each page's window image is saved as menu-test-quit.png,
 // menu-test-<tab>.png and menu-test-leave.png in PLUCKOMP_MENU_TEST_DIR (default: the working directory). A page is
-// shot once it is on screen: menu_paint counts the panels it paints (g_paints), and the shot is asked for after the
+// shot once it is on screen: menu_paint counts the presents that record the panel (g_paints), and the shot is asked for after the
 // second paint that began after the page was set (the first may have read the page before), so the present that
 // takes it (the one after the request, gfx_present.c present_image) shows that page. The next page waits until the
 // shot is saved and at least 10 game presents have passed, so slow presents (after a load, under gamescope) cannot
 // shift the pages. 30 presents after the last shot the panel closes. The game's input is left alone (no
 // input_release), so a run with an input script keeps its clock; nothing is staged or saved.
-static volatile uint32_t g_paints;   // menu_paint: panels painted by the present thread
+static volatile uint32_t g_paints;   // menu_paint: presents that recorded the panel, on the present thread
 
 #define TEST_MIN_PRESENTS 10    // game presents a page stays at least
 #define TEST_TIMEOUT 600        // game presents a page waits for its shot before the hook gives it up
@@ -1241,5 +1241,7 @@ void menu_paint(uint8_t *dst, int w, int h, int bgra) {
     ui_round_line(&cv, 0, 0, W, H, UI_RADIUS, 0.35f, UI_WHITE, 0.10f);
     if (paint_screen == SCREEN_SETTINGS) paint_settings(&cv);
     else paint_quit(&cv);
-    __atomic_fetch_add(&g_paints, 1, __ATOMIC_RELEASE);   // the test hook's sign that the page is on screen
+    // the test hook's sign that the page is on screen: the recording without pixels (gfx_present.c stage_panel) comes
+    // once every present, the painting itself only when the page changed
+    if (!dst) __atomic_fetch_add(&g_paints, 1, __ATOMIC_RELEASE);
 }
