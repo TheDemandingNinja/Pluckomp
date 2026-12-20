@@ -35,8 +35,9 @@
 // see.
 //
 // Threads: the window thread owns the state (menu_sdl_event); the present reads it from atomics and paints the panel
-// on the CPU (menu_paint) with ui_paint.c's 5x7 font, scaled by whole pixels with the window's height. gfx_present.c
-// copies it into the swapchain image after the game picture. Values are read from cfg on each paint.
+// on the CPU (menu_paint) with ui_paint.c, anti-aliased at the window's resolution, as a translucent card with round
+// corners. gfx_present.c blends it over the game picture, which it dims while the panel is open. Values are read from
+// cfg on each paint.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -572,12 +573,8 @@ int menu_sdl_event(const SDL_Event *e) {
     return 0;
 }
 
-// ---- the panels, in units of `scale` pixels, in the colours of the game's Options screens
-static const Rgb P_BG = {27, 43, 55}, P_HEAD = {20, 33, 43}, P_LINE = {64, 150, 176}, P_CYAN = {96, 216, 242},
-                 P_TEXT = {226, 240, 246}, P_DIM = {112, 140, 154}, P_SEL = {42, 116, 142}, P_GOLD = {246, 186, 36},
-                 P_PEND = {250, 214, 96}, P_WARN = {255, 152, 84}, P_BAR = {58, 176, 220},
-                 P_BAR_TEXT = {255, 255, 255}, P_DARK = {14, 24, 32};
-#define ADV UI_ADV
+// ---- the panels, in units of `scale` pixels (ui_paint.h), in the palette every host panel shares
+#define ADV 4                           // a character's width on average, for text cut to a count of characters
 #define REF_H UI_REF_H
 #define MARGIN 8
 #define TITLE_Y 7
@@ -599,8 +596,8 @@ static const Rgb P_BG = {27, 43, 55}, P_HEAD = {20, 33, 43}, P_LINE = {64, 150, 
 #define APPLY_W 150
 #define DESC_Y (APPLY_Y + ITEM_H + 5)
 #define DESC_LINES 4
-#define DESC_LH 10
-#define BAR_Y (DESC_Y + DESC_LINES * DESC_LH + 3)
+#define DESC_LH 9
+#define BAR_Y (DESC_Y + DESC_LINES * DESC_LH + 7)
 #define BAR_H 13
 #define PAGE_H (BAR_Y + BAR_H)
 #define VALUE_W 190                     // the value column: "<", the text centred, ">"
@@ -615,32 +612,33 @@ static const Rgb P_BG = {27, 43, 55}, P_HEAD = {20, 33, 43}, P_LINE = {64, 150, 
 #define BOX_X ((PAGE_W - BOX_W) / 2)
 #define BOX_Y ((PAGE_H - BOX_H) / 2)
 #define BOX_BTN_W 76
-_Static_assert(PAGE_H <= REF_H, "the page fits the height one unit per pixel is chosen for");
+_Static_assert(PAGE_H <= REF_H, "the page fits the height a panel is laid out in");
 
 static int panel_w(int screen) { return screen == SCREEN_SETTINGS ? PAGE_W : QUIT_W; }
 static int panel_h(int screen) { return screen == SCREEN_SETTINGS ? PAGE_H : QUIT_H + (settings_any_restart_due() ? 10 : 0); }
 
-static const char *T(const char *s) { return menu_ascii(menu_label(s)); }   // the panel font is ASCII
-static void text_c(const Canvas *cv, int x, int w, int y, const char *s, Rgb c) {
-    ui_text_at(cv, x + (w - ui_text_w(s)) / 2, y, s, c);
+static const char *T(const char *s) { return menu_ascii(menu_label(s)); }   // the panels' text is ASCII
+static void text_c(const Canvas *cv, float x, float w, float y, const char *s, Rgb c) {
+    ui_text_c(cv, x, w, y, s, c, UI_FONT_BODY);
 }
 
-// The length of s's first line when lines are broken at spaces to fit per characters
-static int wrap_next(const char *s, int per) {
+// The length of s's first line when lines are broken at spaces to fit w units
+static int wrap_next(const char *s, float w) {
     int n = (int)strlen(s);
-    if (n > per) {
-        n = per;
-        while (n > 0 && s[n] != ' ') n--;
-        if (!n) n = per;
+    if (ui_text_wn(s, n, UI_FONT_BODY) <= w) return n;
+    int fit = 0, space = 0;   // the longest prefix that fits, and the last space within it
+    while (fit < n && ui_text_wn(s, fit + 1, UI_FONT_BODY) <= w) {
+        fit++;
+        if (s[fit] == ' ') space = fit;
     }
-    return n;
+    return space ? space : fit ? fit : 1;
 }
 
 // The lines s takes in w units, broken as text_wrap breaks them
 static int wrap_lines(const char *s, int w) {
     int l = 0;
     for (; *s; l++) {
-        s += wrap_next(s, (w + 1) / ADV);
+        s += wrap_next(s, (float)w);
         while (*s == ' ') s++;
     }
     return l;
@@ -648,10 +646,9 @@ static int wrap_lines(const char *s, int w) {
 
 // Up to `lines` lines of s, broken at spaces to fit w units, from (x, y).
 static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const char *s, Rgb c) {
-    int per = (w + 1) / ADV;
     for (int l = 0; l < lines && *s; l++, y += DESC_LH) {
-        int n = wrap_next(s, per);
-        char line[128];
+        int n = wrap_next(s, (float)w);
+        char line[256];
         snprintf(line, sizeof line, "%.*s", n < (int)sizeof line ? n : (int)sizeof line - 1, s);
         ui_text_at(cv, x, y, line, c);
         s += n;
@@ -659,27 +656,33 @@ static void text_wrap(const Canvas *cv, int x, int y, int w, int lines, const ch
     }
 }
 
-// The cursor: the item filled, with the game's gold corner brackets top left and bottom right
+// The cursor: the item tinted with the accent and outlined in it
 static void cursor(const Canvas *cv, int x, int y, int w, int h) {
-    ui_fill(cv, x, y, w, h, P_SEL);
-    ui_fill(cv, x - 2, y - 2, 6, 1, P_GOLD);
-    ui_fill(cv, x - 2, y - 2, 1, 5, P_GOLD);
-    ui_fill(cv, x + w - 4, y + h + 1, 6, 1, P_GOLD);
-    ui_fill(cv, x + w + 1, y + h - 3, 1, 5, P_GOLD);
+    ui_round(cv, x, y, w, h, UI_RADIUS_S, UI_ACCENT, 0.16f);
+    ui_round_line(cv, x, y, w, h, UI_RADIUS_S, 0.35f, UI_ACCENT, 0.85f);
 }
 
-static void outline(const Canvas *cv, int x, int y, int w, int h, Rgb c) {
-    ui_fill(cv, x, y, w, 1, c);
-    ui_fill(cv, x, y + h - 1, w, 1, c);
-    ui_fill(cv, x, y, 1, h, c);
-    ui_fill(cv, x + w - 1, y, 1, h, c);
+// A button without the cursor: a faint raised surface, its edge in c when it asks for attention
+static void button(const Canvas *cv, int x, int y, int w, int h, const Rgb *edge) {
+    ui_round(cv, x, y, w, h, UI_RADIUS_S, UI_WHITE, 0.06f);
+    if (edge) ui_round_line(cv, x, y, w, h, UI_RADIUS_S, 0.35f, *edge, 0.75f);
 }
 
-static int panel_scale(int screen, int sw, int sh) {
-    int pw = panel_w(screen), ph = panel_h(screen), s = sh / REF_H;
-    if (s < 1) s = 1;
-    while (s > 1 && (pw * s > sw || ph * s > sh)) s--;
-    return pw * s <= sw && ph * s <= sh ? s : 0;
+// A primary button with the cursor: filled with the accent
+static void button_on(const Canvas *cv, int x, int y, int w, int h) {
+    ui_round(cv, x, y, w, h, UI_RADIUS_S, UI_ACCENT, 1);
+}
+
+static void divider(const Canvas *cv, int x, int y, int w) { ui_round(cv, x, y, w, 0.35f, 0, UI_WHITE, 0.08f); }
+
+// The panel's scale in a window of sw x sh pixels (0: it does not fit), and its size in pixels
+static float panel_px(int screen, int sw, int sh, int *w, int *h) {
+    return ui_panel_size(panel_w(screen), panel_h(screen), sw, sh, w, h);
+}
+
+static float panel_scale(int screen, int sw, int sh) {
+    int w, h;
+    return panel_px(screen, sw, sh, &w, &h);
 }
 
 // ---- the mouse
@@ -689,12 +692,13 @@ static int panel_scale(int screen, int sw, int sh) {
 static int to_panel(SDL_Window *win, float x, float y, float *u, float *v) {
     int pw = 0, ph = 0, screen = ld(&g_screen);
     if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return 0;
-    int s = panel_scale(screen, pw, ph);
+    int mw, mh;
+    float s = panel_px(screen, pw, ph, &mw, &mh);
     if (!s) return 0;
     float d = SDL_GetWindowPixelDensity(win);
     if (!(d > 0)) d = 1;
-    *u = (x * d - (pw - panel_w(screen) * s) / 2) / s;
-    *v = (y * d - (ph - panel_h(screen) * s) / 2) / s;
+    *u = (x * d - (float)((pw - mw) / 2)) / s;
+    *v = (y * d - (float)((ph - mh) / 2)) / s;
     return 1;
 }
 
@@ -897,67 +901,93 @@ static int paint_screen;   // the present thread: the screen menu_layout sized, 
 
 int menu_layout(int sw, int sh, int *w, int *h) {
     if (!ld(&g_open)) return 0;
-    int screen = ld(&g_screen), s = panel_scale(screen, sw, sh);
-    if (!s) return 0;
+    int screen = ld(&g_screen);
+    if (!panel_px(screen, sw, sh, w, h)) return 0;
     paint_screen = screen;
-    *w = panel_w(screen) * s;
-    *h = panel_h(screen) * s;
     return 1;
 }
 
-// The title band, with the DEBUG mark in its top right corner while settings.ini turns the Debug tab on
+// The title, at the left of the title band over a divider, with a DEBUG badge in its top right corner while
+// settings.ini turns the Debug tab on
 static void header(const Canvas *cv, int w, const char *title) {
-    ui_fill(cv, 1, 1, w - 2, HEAD_H - 1, P_HEAD);
-    ui_fill(cv, 1, HEAD_H, w - 2, 1, P_LINE);
-    text_c(cv, 0, w, TITLE_Y, T(title), P_CYAN);
-    if (debug_menu_on()) ui_text_at(cv, w - 6 - ui_text_w("DEBUG"), TITLE_Y, "DEBUG", P_WARN);
+    ui_text_ex(cv, MARGIN + 2, TITLE_Y, T(title), UI_TEXT, UI_FONT_TITLE);
+    divider(cv, MARGIN, HEAD_H, w - 2 * MARGIN);
+    if (debug_menu_on()) {
+        float bw = ui_text_wf("DEBUG", UI_FONT_SMALL_BOLD) + 6;
+        ui_round(cv, w - MARGIN - bw, TITLE_Y - 1, bw, 9, 4.5f, UI_WARN, 0.18f);
+        ui_text_ex(cv, w - MARGIN - bw + 3, TITLE_Y, "DEBUG", UI_WARN, UI_FONT_SMALL_BOLD);
+    }
 }
 
 static void paint_quit(const Canvas *cv) {
     int sel = ld(&g_sel);
     header(cv, QUIT_W, "Pluckomp");
     for (int i = 0; i < ITEM_COUNT; i++) {
-        int y = ITEMS_Y + i * ITEM_H;
-        if (i == sel) cursor(cv, MARGIN + 4, y, QUIT_W - 2 * MARGIN - 8, ITEM_H - 3);
-        else outline(cv, MARGIN + 4, y, QUIT_W - 2 * MARGIN - 8, ITEM_H - 3, P_LINE);
-        int grey = i == ITEM_SETTINGS && settings_page_is_open();
-        text_c(cv, 0, QUIT_W, y + 3, T(item_text[i]), grey ? P_DIM : i == sel ? P_TEXT : P_CYAN);
+        int y = ITEMS_Y + i * ITEM_H, grey = i == ITEM_SETTINGS && settings_page_is_open();
+        if (i == sel) cursor(cv, MARGIN, y, QUIT_W - 2 * MARGIN, ITEM_H - 3);
+        else button(cv, MARGIN, y, QUIT_W - 2 * MARGIN, ITEM_H - 3, NULL);
+        ui_text_c(cv, MARGIN, QUIT_W - 2 * MARGIN, y + 2.5f, T(item_text[i]), grey ? UI_TEXT3 : UI_TEXT,
+                  i == sel ? UI_FONT_BOLD : UI_FONT_BODY);
     }
     // Where else the settings are, or why PC Settings is greyed out
-    text_c(cv, 0, QUIT_W, NOTE_Y, T(settings_page_is_open() ? "PC Settings is open in Options" :
-                                    "Also in Options > PC Settings"), P_DIM);
-    if (settings_any_restart_due()) text_c(cv, 0, QUIT_W, NOTE_Y + 10, T("Restart to apply"), P_WARN);
+    ui_text_c(cv, 0, QUIT_W, NOTE_Y, T(settings_page_is_open() ? "PC Settings is open in Options" :
+                                      "Also in Options > PC Settings"), UI_TEXT3, UI_FONT_SMALL);
+    if (settings_any_restart_due()) ui_text_c(cv, 0, QUIT_W, NOTE_Y + 10, T("Restart to apply"), UI_WARN, UI_FONT_SMALL);
+}
+
+// Input names as input.c spells them ("RETURN / SPACE", "D-PAD UP") in title case ("Return / Space", "D-Pad Up"). A
+// word of letters keeps only its first capital, unless it is one letter or two without a vowel, which name a button
+// ("A", "L", "ZL", "ZR").
+static void title_case(char *s) {
+    for (char *w = s; *w;) {
+        char *e = w;
+        int letters = 1, vowel = 0;
+        for (; *e && *e != ' ' && *e != '-' && *e != '/'; e++) {
+            letters &= (*e >= 'A' && *e <= 'Z') || (*e >= 'a' && *e <= 'z');
+            vowel |= strchr("AEIOUaeiou", *e) != NULL;
+        }
+        if (letters && (e - w > 2 || (e - w == 2 && vowel)))
+            for (char *c = w + 1; c < e; c++) *c = (char)(*c >= 'A' && *c <= 'Z' ? *c - 'A' + 'a' : *c);
+        w = *e ? e + 1 : e;
+    }
 }
 
 // A Map controls row at y: the action, its keys, its gamepad inputs (a stick direction: the stick, dimmed). The cell
-// with the cursor is underlined on the selected row.
+// with the cursor is outlined on the selected row.
 static void paint_bind(const Canvas *cv, int a, int y, int selected) {
-    ui_text_at(cv, MARGIN + 6, y + 4, input_action_label(a), selected ? P_TEXT : P_CYAN);
+    char name[32];
+    snprintf(name, sizeof name, "%s", input_action_label(a));
+    title_case(name);
+    ui_text_at(cv, MARGIN + 6, y + 2, name, UI_TEXT);
     int col = bind_col(a), capture = selected && ld(&g_capture);
     for (int d = BIND_KEY; d <= BIND_PAD; d++) {
         int x = d == BIND_KEY ? KEY_X : PAD_X, w = d == BIND_KEY ? KEY_W : PAD_W;
         char buf[64];
         const char *v = buf;
-        Rgb c = P_TEXT;
+        Rgb c = UI_TEXT2;
         if (d == BIND_PAD && !input_action_has_pad(a)) {
-            v = input_action_label(a)[0] == 'L' ? "L STICK" : "R STICK";
-            c = P_DIM;
+            v = input_action_label(a)[0] == 'L' ? "L Stick" : "R Stick";
+            c = UI_TEXT3;
         } else if (capture && d == col) {
-            v = d == BIND_KEY ? "PRESS A KEY" : "PRESS BUTTON";
-            c = P_GOLD;
+            v = d == BIND_KEY ? "Press a key" : "Press a button";
+            c = UI_ACCENT;
         } else {
             int32_t p = settings_shown_bind(a, d);
-            input_bind_text(d, p, buf, sizeof buf, (w + 1) / ADV);   // n characters take n * ADV - 1 units
-            c = ld(&settings_bind[a][d]) ? P_PEND : cfg_from_env(input_bind_cfg(a, d)) ? P_WARN : p ? P_TEXT : P_DIM;
+            input_bind_text(d, p, buf, sizeof buf, w / ADV);
+            title_case(buf);
+            c = ld(&settings_bind[a][d]) ? UI_CHANGED : cfg_from_env(input_bind_cfg(a, d)) ? UI_WARN :
+                p ? (selected ? UI_TEXT : UI_TEXT2) : UI_TEXT3;
         }
-        text_c(cv, x, w, y + 4, v, c);
-        if (selected && d == col) ui_fill(cv, x + 2, y + 11, w - 4, 1, P_GOLD);
+        if (selected && d == col) ui_round(cv, x + 2, y + 1.5f, w - 4, ROW_H - 6, UI_RADIUS_S, UI_WHITE, 0.10f);
+        ui_text_c(cv, x, w, y + 2, v, c, capture && d == col ? UI_FONT_BOLD : UI_FONT_BODY);
     }
 }
 
 // The help line of the Map controls row of action a
 static const char *bind_desc(int a, char *buf, size_t cap) {
-    const char *label = input_action_label(a);
+    char label[32];
+    snprintf(label, sizeof label, "%s", input_action_label(a));
+    title_case(label);
     int dev = bind_col(a);
     char ok[32], clear[32];
     if (ld(&g_capture)) {
@@ -982,19 +1012,18 @@ static void row_help(const Canvas *cv, int tab, int sel, const Row *r) {
     if (!r->act && cfg_from_env(r->key)) {
         char note[160];
         snprintf(note, sizeof note, "%s is set in the environment, which wins over this page.", r->key);
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, note, P_WARN);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, note, UI_WARN);
     } else if (!r->act && !ld(&settings_pending[tab][sel]) && settings_restart_due(tab, sel)) {
         text_wrap(cv, x, DESC_Y, w, DESC_LINES, menu_spanish() ?
                   "Guardado. El juego usa este valor desde su proximo inicio: sal del juego y vuelve a abrirlo." :
-                  "Saved. The game uses this value from its next start: quit the game and start it again.", P_WARN);
+                  "Saved. The game uses this value from its next start: quit the game and start it again.", UI_WARN);
     } else if (unused) {
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, unused, P_WARN);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, unused, UI_WARN);
     } else {
-        text_wrap(cv, x, DESC_Y, w, DESC_LINES, r->act ? r->desc : menu_ascii(menu_help(r->key, r->desc)), P_DIM);
+        text_wrap(cv, x, DESC_Y, w, DESC_LINES, r->act ? r->desc : menu_ascii(menu_help(r->key, r->desc)), UI_TEXT2);
     }
 }
 
-// The hint bar: the buttons the page answers to now, as the game's own bar shows them
 // The button bar's hints for what is on the page: B's, A's, and whether the tab switch shows
 static void bar_texts(const char **ok_text, const char **back_text, int *tabs) {
     *tabs = 0;
@@ -1024,31 +1053,32 @@ static void hint_bar(const Canvas *cv) {
     char line[160];
     int back_w, ok_end;
     bar_line(line, sizeof line, &back_w, &ok_end);
-    ui_fill(cv, 1, BAR_Y, PAGE_W - 2, BAR_H - 1, P_BAR);
-    ui_text_at(cv, PAGE_W - MARGIN - ui_text_w(line), BAR_Y + 3, line, P_BAR_TEXT);
+    divider(cv, MARGIN, BAR_Y - 2, PAGE_W - 2 * MARGIN);
+    ui_text_at(cv, PAGE_W - MARGIN - ui_text_w(line), BAR_Y + 2, line, UI_TEXT2);
 }
 
 static int bar_hint_at(float u) {
     char line[160];
     int back_w, ok_end;
     bar_line(line, sizeof line, &back_w, &ok_end);
-    float x = u - (PAGE_W - MARGIN - ui_text_w(line));
-    return x >= 0 && x < back_w ? IN_BACK : x >= back_w + 2 * ADV && x < ok_end ? IN_OK : IN_NONE;
+    float x = u - (PAGE_W - MARGIN - ui_text_w(line)), gap = ui_text_wf("  ", UI_FONT_BODY);
+    return x >= 0 && x < back_w ? IN_BACK : x >= back_w + gap && x < ok_end ? IN_OK : IN_NONE;
 }
 
+// A prompt's card over the page, the page behind it dimmed
 static void box(const Canvas *cv, const char *title) {
-    ui_fill(cv, BOX_X - 1, BOX_Y - 1, BOX_W + 2, BOX_H + 2, P_DARK);
-    ui_fill(cv, BOX_X, BOX_Y, BOX_W, BOX_H, P_HEAD);
-    outline(cv, BOX_X, BOX_Y, BOX_W, BOX_H, P_CYAN);
-    text_c(cv, BOX_X, BOX_W, BOX_Y + 7, T(title), P_CYAN);
-    ui_fill(cv, BOX_X + 6, BOX_Y + 19, BOX_W - 12, 1, P_LINE);
+    ui_round(cv, 0, 0, PAGE_W, PAGE_H, UI_RADIUS, UI_BLACK, 0.45f);
+    ui_round(cv, BOX_X, BOX_Y, BOX_W, BOX_H, UI_RADIUS, UI_CARD_HI, 1);
+    ui_round_line(cv, BOX_X, BOX_Y, BOX_W, BOX_H, UI_RADIUS, 0.35f, UI_WHITE, 0.10f);
+    ui_text_c(cv, BOX_X, BOX_W, BOX_Y + 6, T(title), UI_TEXT, UI_FONT_BOLD);
+    divider(cv, BOX_X + 8, BOX_Y + 19, BOX_W - 16);
 }
 
 static void box_button(const Canvas *cv, int i, int count, const char *s, int selected) {
     int gap = (BOX_W - count * BOX_BTN_W) / (count + 1), x = BOX_X + gap + i * (BOX_BTN_W + gap), y = BOX_Y + BOX_H - 19;
-    if (selected) cursor(cv, x, y, BOX_BTN_W, ITEM_H - 3);
-    else outline(cv, x, y, BOX_BTN_W, ITEM_H - 3, P_LINE);
-    text_c(cv, x, BOX_BTN_W, y + 3, T(s), selected ? P_TEXT : P_CYAN);
+    if (selected) button_on(cv, x, y, BOX_BTN_W, ITEM_H - 3);
+    else button(cv, x, y, BOX_BTN_W, ITEM_H - 3, NULL);
+    ui_text_c(cv, x, BOX_BTN_W, y + 2.5f, T(s), selected ? UI_ON_ACCENT : UI_TEXT, selected ? UI_FONT_BOLD : UI_FONT_BODY);
 }
 
 // The display prompt, the leave prompt or a failed Apply, over the page
@@ -1060,7 +1090,7 @@ static void paint_prompt(const Canvas *cv) {
         unsigned left = until > now ? (unsigned)((until - now + 999999999) / 1000000000) : 0;
         box(cv, "Keep display settings?");
         snprintf(line, sizeof line, menu_spanish() ? "Se restaura en %u segundos" : "Reverting in %u seconds", left);
-        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, P_GOLD);
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, UI_CHANGED);
         box_button(cv, 0, 2, "Keep", 1);
         box_button(cv, 1, 2, "Revert", 0);
     } else if (ld(&g_prompt) == PROMPT_LEAVE) {
@@ -1068,28 +1098,37 @@ static void paint_prompt(const Canvas *cv) {
         box(cv, "Apply your changes?");
         snprintf(line, sizeof line, menu_spanish() ? "%d %s sin aplicar" : "%d %s not applied", n,
                  menu_spanish() ? (n == 1 ? "cambio" : "cambios") : (n == 1 ? "change" : "changes"));
-        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, P_TEXT);
+        text_c(cv, BOX_X, BOX_W, BOX_Y + 27, line, UI_TEXT2);
         static const char *const leave_text[LEAVE_COUNT] = {"Apply", "Discard", "Keep editing"};
         for (int i = 0; i < LEAVE_COUNT; i++) box_button(cv, i, LEAVE_COUNT, leave_text[i], i == ld(&g_prompt_sel));
     } else {
         box(cv, "Could not apply");
-        text_wrap(cv, BOX_X + 8, BOX_Y + 25, BOX_W - 16, 3, ld(&settings_save_failed) == 2 ?
+        text_wrap(cv, BOX_X + 8, BOX_Y + 24, BOX_W - 16, 3, ld(&settings_save_failed) == 2 ?
                   "The window could not switch modes. Try another mode or size. Your changes are still waiting." :
                   "Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
-                  "Your changes are still waiting.", P_WARN);
+                  "Your changes are still waiting.", UI_WARN);
         box_button(cv, 0, 1, "OK", 1);
     }
+}
+
+// A key or button name in a key cap, centred in w at x
+static void keycap(const Canvas *cv, float x, float w, float y, const char *s) {
+    if (!*s) return;
+    float tw = ui_text_wf(s, UI_FONT_SMALL_BOLD), cw = tw + 6 < 10 ? 10 : tw + 6;
+    ui_round(cv, x + (w - cw) / 2, y, cw, 10, 2, UI_WHITE, 0.10f);
+    ui_text_c(cv, x, w, y + 1.5f, s, UI_TEXT2, UI_FONT_SMALL_BOLD);
 }
 
 // The tabs between the shoulder buttons' hints ("L" and "R", "Q" and "E", ...), or on the Map controls page the way
 // back
 static void tab_bar(const Canvas *cv, int tab) {
     if (tab == TAB_MAP) {
-        int x = MARGIN + 2;
-        ui_text_at(cv, x, TABS_Y + 3, T("Controls"), P_DIM);
-        x += ui_text_w(T("Controls")) + ADV;
-        ui_text_at(cv, x, TABS_Y + 3, ">", P_DIM);
-        ui_text_at(cv, x + 2 * ADV, TABS_Y + 3, T("Map controls"), P_CYAN);
+        float x = MARGIN + 2;
+        ui_text_at(cv, x, TABS_Y + 3, T("Controls"), UI_TEXT2);
+        x += ui_text_wf(T("Controls"), UI_FONT_BODY) + 3;
+        ui_text_at(cv, x, TABS_Y + 3, ">", UI_TEXT3);
+        x += ui_text_wf(">", UI_FONT_BODY) + 3;
+        ui_text_ex(cv, x, TABS_Y + 3, T("Map controls"), UI_TEXT, UI_FONT_BOLD);
         return;
     }
     int count = settings_tab_count(), tw = (PAGE_W - 2 * MARGIN - 2 * HINT_W) / count;
@@ -1101,15 +1140,16 @@ static void tab_bar(const Canvas *cv, int tab) {
         snprintf(left, sizeof left, "%.*s", n, hint);
         snprintf(right, sizeof right, "%s", slash + 1 + strspn(slash + 1, " "));
     }
-    text_c(cv, MARGIN, HINT_W, TABS_Y + 3, left, P_DIM);
-    text_c(cv, PAGE_W - MARGIN - HINT_W, HINT_W, TABS_Y + 3, right, P_DIM);
+    keycap(cv, MARGIN, HINT_W, TABS_Y + 1.5f, left);
+    keycap(cv, PAGE_W - MARGIN - HINT_W, HINT_W, TABS_Y + 1.5f, right);
     for (int i = 0; i < count; i++) {
         int x = MARGIN + HINT_W + i * tw;
-        if (i == tab) {
-            ui_fill(cv, x + 1, TABS_Y, tw - 2, TAB_H, P_SEL);
-            ui_fill(cv, x + 1, TABS_Y + TAB_H - 1, tw - 2, 1, P_CYAN);
+        const char *name = T(settings_tabs[i].name);
+        if (i == tab) {   // the open tab: bold, a pill of the accent under it
+            float w = ui_text_wf(name, UI_FONT_BOLD);
+            ui_round(cv, x + (tw - w) / 2, TABS_Y + TAB_H - 1.5f, w, 1.1f, 0.55f, UI_ACCENT, 1);
         }
-        text_c(cv, x, tw, TABS_Y + 3, T(settings_tabs[i].name), i == tab ? P_TEXT : P_DIM);
+        ui_text_c(cv, x, tw, TABS_Y + 3, name, i == tab ? UI_TEXT : UI_TEXT2, i == tab ? UI_FONT_BOLD : UI_FONT_BODY);
     }
 }
 
@@ -1121,14 +1161,14 @@ static void paint_row(const Canvas *cv, int tab, int i, int y, int on) {
         return;
     }
     int unused = !r->act && settings_row_unused(r) != NULL;
-    ui_text_at(cv, MARGIN + 6, y + 4, T(r->label), unused ? P_DIM : on ? P_TEXT : P_CYAN);
+    ui_text_at(cv, MARGIN + 6, y + 2, T(r->label), unused ? UI_TEXT3 : UI_TEXT);
     char buf[48];
     if (r->act) {
         const char *v = T(r->act->text(buf, sizeof buf));
-        text_c(cv, VALUE_X, VALUE_W, y + 4, v, r->act == &settings_map_act ? P_DIM : P_TEXT);   // Open is a hint
+        text_c(cv, VALUE_X, VALUE_W, y + 2, v, r->act == &settings_map_act ? UI_TEXT3 : on ? UI_TEXT : UI_TEXT2);   // Open is a hint
         if (on && r->act->step) {
-            ui_text_at(cv, VALUE_X + 2, y + 4, "<", P_TEXT);
-            ui_text_at(cv, VALUE_X + VALUE_W - 7, y + 4, ">", P_TEXT);
+            ui_text_at(cv, VALUE_X + 2, y + 2, "<", UI_TEXT);
+            ui_text_at(cv, VALUE_X + VALUE_W - 6, y + 2, ">", UI_TEXT);
         }
         return;
     }
@@ -1137,11 +1177,12 @@ static void paint_row(const Canvas *cv, int tab, int i, int y, int on) {
     const char *v = menu_ascii(menu_value(settings_row_text(r, idx, buf, sizeof buf), lbuf, sizeof lbuf));
     char vbuf[64];
     if (due) snprintf(vbuf, sizeof vbuf, "%.21s (%s)", v, menu_spanish() ? "reiniciar" : "restart"), v = vbuf;
-    Rgb vc = ld(&settings_pending[tab][i]) ? P_PEND : cfg_from_env(r->key) || due ? P_WARN : unused ? P_DIM : P_TEXT;
-    text_c(cv, VALUE_X, VALUE_W, y + 4, v, vc);
+    Rgb vc = ld(&settings_pending[tab][i]) ? UI_CHANGED : cfg_from_env(r->key) || due ? UI_WARN : unused ? UI_TEXT3 :
+             on ? UI_TEXT : UI_TEXT2;
+    text_c(cv, VALUE_X, VALUE_W, y + 2, v, vc);
     if (on && !unused) {
-        ui_text_at(cv, VALUE_X + 2, y + 4, "<", idx > 0 || idx < 0 ? P_TEXT : P_DIM);
-        ui_text_at(cv, VALUE_X + VALUE_W - 7, y + 4, ">", idx < r->n - 1 ? P_TEXT : P_DIM);
+        ui_text_at(cv, VALUE_X + 2, y + 2, "<", idx > 0 || idx < 0 ? UI_TEXT : UI_TEXT3);
+        ui_text_at(cv, VALUE_X + VALUE_W - 6, y + 2, ">", idx < r->n - 1 ? UI_TEXT : UI_TEXT3);
     }
 }
 
@@ -1150,52 +1191,54 @@ static void paint_settings(const Canvas *cv) {
     const Tab *t = &settings_tabs[tab];
     header(cv, PAGE_W, tab == TAB_MAP ? "Map controls" : "PC Settings");
     tab_bar(cv, tab);
-    ui_fill(cv, MARGIN, TABS_Y + TAB_H + 2, PAGE_W - 2 * MARGIN, 1, P_LINE);
+    divider(cv, MARGIN, TABS_Y + TAB_H + 1, PAGE_W - 2 * MARGIN);
     int sc = ld(&g_scroll), vis = rows_vis(tab);
     if (t->controls) {
-        text_c(cv, KEY_X, KEY_W, ROWS_Y + 4, T("Keyboard"), P_DIM);
-        text_c(cv, PAD_X, PAD_W, ROWS_Y + 4, T("Gamepad"), P_DIM);
+        ui_text_c(cv, KEY_X, KEY_W, ROWS_Y + 2, T("Keyboard"), UI_TEXT3, UI_FONT_SMALL_BOLD);
+        ui_text_c(cv, PAD_X, PAD_W, ROWS_Y + 2, T("Gamepad"), UI_TEXT3, UI_FONT_SMALL_BOLD);
     }
     if (t->n > vis) {   // the scroll bar, in the right margin
         int top = ROWS_Y + rows_top(tab) * ROW_H, h = vis * ROW_H - 3;
-        ui_fill(cv, PAGE_W - MARGIN + 3, top, 2, h, P_HEAD);
-        ui_fill(cv, PAGE_W - MARGIN + 3, top + h * sc / t->n, 2, h * vis / t->n, P_LINE);
+        ui_round(cv, PAGE_W - MARGIN + 3, top, 1.4f, h, 0.7f, UI_WHITE, 0.06f);
+        ui_round(cv, PAGE_W - MARGIN + 3, top + (float)h * sc / t->n, 1.4f, (float)h * vis / t->n, 0.7f, UI_WHITE, 0.30f);
     }
     for (int i = sc; i < t->n && i < sc + vis; i++)
         paint_row(cv, tab, i, ROWS_Y + (i - sc + rows_top(tab)) * ROW_H, i == sel && !prompt);
     // Apply (N changes), shared by every tab
-    int pending = settings_pending_count(), ax = (PAGE_W - APPLY_W) / 2;
+    int pending = settings_pending_count(), ax = (PAGE_W - APPLY_W) / 2, on = sel == t->n && !prompt;
     char apply_text[48];
     if (!pending) snprintf(apply_text, sizeof apply_text, "%s", T("Apply"));
     else if (menu_spanish()) snprintf(apply_text, sizeof apply_text, "Aplicar (%d %s)", pending, pending == 1 ? "cambio" : "cambios");
     else snprintf(apply_text, sizeof apply_text, "Apply (%d change%s)", pending, pending == 1 ? "" : "s");
-    if (sel == t->n && !prompt) cursor(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3);
-    else outline(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3, pending ? P_PEND : P_LINE);
-    text_c(cv, ax, APPLY_W, APPLY_Y + 3, apply_text, sel == t->n && !prompt ? P_TEXT : pending ? P_PEND : P_DIM);
+    if (on) button_on(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3);
+    else button(cv, ax, APPLY_Y, APPLY_W, ITEM_H - 3, pending ? &UI_CHANGED : NULL);
+    ui_text_c(cv, ax, APPLY_W, APPLY_Y + 2.5f, apply_text, on ? UI_ON_ACCENT : pending ? UI_CHANGED : UI_TEXT3,
+              on || pending ? UI_FONT_BOLD : UI_FONT_BODY);
     // the help line
-    ui_fill(cv, MARGIN, DESC_Y - 3, PAGE_W - 2 * MARGIN, 1, P_LINE);
+    divider(cv, MARGIN, DESC_Y - 4, PAGE_W - 2 * MARGIN);
     if (sel < t->n && t->rows[sel].bind) {
         char d[320];
         int a = t->rows[sel].bind - 1;
         text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, bind_desc(a, d, sizeof d),
-                  ld(&g_capture) || cfg_from_env(input_bind_cfg(a, bind_col(a))) ? P_GOLD : P_DIM);
+                  ld(&g_capture) ? UI_ACCENT : cfg_from_env(input_bind_cfg(a, bind_col(a))) ? UI_WARN : UI_TEXT2);
     } else if (sel < t->n) {
         row_help(cv, tab, sel, &t->rows[sel]);
     } else {
         text_wrap(cv, MARGIN + 4, DESC_Y, PAGE_W - 2 * MARGIN - 8, DESC_LINES, menu_spanish() ?
                   "Guarda los valores cambiados (en amarillo) de todas las pestanas en settings.ini y los aplica." :
                   "Saves the changed values (in yellow) of every tab to settings.ini in the profile folder and puts "
-                  "them in effect. Rows marked for the next start need a restart.", P_DIM);
+                  "them in effect. Rows marked for the next start need a restart.", UI_TEXT2);
     }
     if (prompt) paint_prompt(cv);
-    hint_bar(cv);
+    hint_bar(cv);   // over a prompt's dimming: it names the prompt's buttons
 }
 
 void menu_paint(uint8_t *dst, int w, int h, int bgra) {
     int W = panel_w(paint_screen), H = panel_h(paint_screen);
-    Canvas cv = {dst, w, h, w / W, bgra, W, 1};
-    ui_fill(&cv, 0, 0, W, H, P_LINE);
-    ui_fill(&cv, 1, 1, W - 2, H - 2, P_BG);
+    Canvas cv = {dst, w, h, (float)w / (float)W, bgra, W};
+    ui_clear(&cv);
+    ui_round(&cv, 0, 0, W, H, UI_RADIUS, UI_CARD, UI_CARD_ALPHA);
+    ui_round_line(&cv, 0, 0, W, H, UI_RADIUS, 0.35f, UI_WHITE, 0.10f);
     if (paint_screen == SCREEN_SETTINGS) paint_settings(&cv);
     else paint_quit(&cv);
     __atomic_fetch_add(&g_paints, 1, __ATOMIC_RELEASE);   // the test hook's sign that the page is on screen

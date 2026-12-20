@@ -202,12 +202,8 @@ static void button(int b) {
     }
 }
 
-static int panel_scale(int sw, int sh) {
-    int s = sh / UI_REF_H;
-    if (s < 1) s = 1;
-    while (s > 1 && (OSK_W * s > sw || OSK_H * s > sh)) s--;
-    return OSK_W * s <= sw && OSK_H * s <= sh ? s : 0;
-}
+// The panel's scale in a window of sw x sh pixels (0: it does not fit), and its size in pixels
+static float panel_px(int sw, int sh, int *w, int *h) { return ui_panel_size(OSK_W, OSK_H, sw, sh, w, h); }
 
 // The key under window position (x, y) in window units, placed as gfx_present.c places the panel (the middle of the
 // window's pixels). 0 when none.
@@ -215,11 +211,12 @@ static int hit(SDL_WindowID id, float x, float y, int *row, int *col) {
     SDL_Window *win = SDL_GetWindowFromID(id);
     int pw = 0, ph = 0;
     if (!win || !SDL_GetWindowSizeInPixels(win, &pw, &ph)) return 0;
-    int s = panel_scale(pw, ph);
+    int mw, mh;
+    float s = panel_px(pw, ph, &mw, &mh);
     if (!s) return 0;
     float d = SDL_GetWindowPixelDensity(win);
     if (!(d > 0)) d = 1;
-    float u = (x * d - (pw - OSK_W * s) / 2) / s - MARGIN, v = (y * d - (ph - OSK_H * s) / 2) / s - KEYS_Y;
+    float u = (x * d - (float)((pw - mw) / 2)) / s - MARGIN, v = (y * d - (float)((ph - mh) / 2)) / s - KEYS_Y;
     if (u < 0 || v < 0 || u >= COLS * KEY_W || v >= ROWS * KEY_H) return 0;
     *row = (int)v / KEY_H;
     *col = (int)u / KEY_W;
@@ -327,16 +324,9 @@ int text_entry_run(const SwkbdRequest *req, uint16_t *out, size_t cap, size_t *n
 }
 
 // ---- painting, on the present thread
-static int paint_scale;
-
 int osk_layout(int sw, int sh, int *w, int *h) {
     if (ld(&g_open) != 1) return 0;
-    int s = panel_scale(sw, sh);
-    if (!s) return 0;
-    paint_scale = s;
-    *w = OSK_W * s;
-    *h = OSK_H * s;
-    return 1;
+    return panel_px(sw, sh, w, h) > 0;
 }
 
 // UTF-16 units as the font shows them: a character it lacks is '?', a surrogate pair one '?'.
@@ -350,8 +340,19 @@ static void shown(const uint16_t *t, int n, int stars, char *buf, size_t cap) {
     buf[o] = 0;
 }
 
-static void center(const Canvas *cv, int x, int w, int y, const char *s, Rgb c) {
-    ui_text_at(cv, x + (w - ui_text_w(s)) / 2, y, s, c);
+static void center(const Canvas *cv, float x, float w, float y, const char *s, Rgb c, int font) {
+    ui_text_c(cv, x, w, y, s, c, font);
+}
+
+// The length of s's first line broken at a space to fit w units
+static int wrap_next(const char *s, float w, int font) {
+    int n = (int)strlen(s), fit = 0, space = 0;
+    if (ui_text_wn(s, n, font) <= w) return n;
+    while (fit < n && ui_text_wn(s, fit + 1, font) <= w) {
+        fit++;
+        if (s[fit] == ' ') space = fit;
+    }
+    return space ? space : fit ? fit : 1;
 }
 
 static void paint_prompt(const Canvas *cv) {
@@ -359,86 +360,87 @@ static void paint_prompt(const Canvas *cv) {
     int n = 0;
     while (n < 0x100 && g_req.prompt[n]) n++;
     shown(g_req.prompt, n, 0, p, sizeof p);
-    if (!p[0]) snprintf(p, sizeof p, "ENTER TEXT");
-    int per = (OSK_W - 2 * MARGIN + 1) / UI_ADV;
+    if (!p[0]) snprintf(p, sizeof p, "Enter text");
     const char *s = p;
     for (int l = 0; l < 2 && *s; l++) {   // two lines, broken at a space
-        int k = (int)strlen(s);
-        if (k > per) {
-            k = per;
-            while (k > 0 && s[k] != ' ') k--;
-            if (!k) k = per;
-        }
-        char line[64];
-        snprintf(line, sizeof line, "%.*s", k < 63 ? k : 63, s);
-        center(cv, 0, OSK_W, PROMPT_Y + l * LINE_H, line, C_TITLE);
+        int k = wrap_next(s, OSK_W - 2 * MARGIN, UI_FONT_BOLD);
+        char line[0x101];
+        snprintf(line, sizeof line, "%.*s", k, s);
+        center(cv, 0, OSK_W, PROMPT_Y + l * LINE_H, line, UI_TEXT, UI_FONT_BOLD);
         s += k;
         while (*s == ' ') s++;
     }
 }
 
+// The text field: a sunken box outlined in the accent, the text's end shown when it is longer than the box
 static void paint_field(const Canvas *cv) {
     int x = MARGIN, w = OSK_W - 2 * MARGIN;
-    ui_fill(cv, x, FIELD_Y, w, FIELD_H, C_BORDER);
-    ui_fill(cv, x + 1, FIELD_Y + 1, w - 2, FIELD_H - 2, C_TAB);
+    ui_round(cv, x, FIELD_Y, w, FIELD_H, UI_RADIUS_S, UI_BLACK, 0.35f);
+    ui_round_line(cv, x, FIELD_Y, w, FIELD_H, UI_RADIUS_S, 0.4f, UI_ACCENT, 0.9f);
     char t[KB_LIMIT + 1];
     shown(g_text, g_len, g_req.password, t, sizeof t);
-    int fit = (w - 8) / UI_ADV - 1, len = (int)strlen(t);   // one place kept for the cursor
-    const char *v = len > fit ? t + len - fit : t;          // the end of a long text
-    int tx = x + 4, ty = FIELD_Y + 4;
-    if (g_fresh && *v) ui_fill(cv, tx - 1, ty - 2, ui_text_w(v) + 2, 11, C_SEL);
-    ui_text_at(cv, tx, ty, v, C_TEXT);
-    if (!g_fresh && g_len < g_req.max_len) ui_text_at(cv, tx + (int)strlen(v) * UI_ADV, ty, "_", C_TITLE);
+    const char *v = t;
+    float room = (float)(w - 10);   // a place kept for the cursor
+    while (*v && ui_text_wf(v, UI_FONT_BODY) > room) v++;
+    float tx = x + 4, ty = FIELD_Y + 4;
+    if (g_fresh && *v) ui_round(cv, tx - 1, ty - 1, ui_text_wf(v, UI_FONT_BODY) + 2, 9, 1, UI_ACCENT, 0.35f);
+    ui_text_at(cv, tx, ty, v, UI_TEXT);
+    if (!g_fresh && g_len < g_req.max_len) ui_round(cv, tx + ui_text_wf(v, UI_FONT_BODY) + 0.5f, ty, 0.6f, 7, 0.3f, UI_ACCENT, 1);
     char count[32];
     snprintf(count, sizeof count, "%d/%d", g_len, g_req.max_len);
-    ui_text_at(cv, OSK_W - MARGIN - ui_text_w(count), COUNT_Y, count, C_DIM);
+    ui_text_ex(cv, OSK_W - MARGIN - ui_text_wf(count, UI_FONT_SMALL), COUNT_Y, count, UI_TEXT3, UI_FONT_SMALL);
     if (g_req.min_len > 1 && !ok_allowed()) {
         char need[48];
-        snprintf(need, sizeof need, "AT LEAST %d", g_req.min_len);
-        ui_text_at(cv, MARGIN, COUNT_Y, need, C_WARN);
+        snprintf(need, sizeof need, "At least %d characters", g_req.min_len);
+        ui_text_ex(cv, MARGIN, COUNT_Y, need, UI_WARN, UI_FONT_SMALL);
     }
 }
 
+// The keys: rounded caps, the one under the cursor tinted and outlined in the accent, OK filled with it once allowed
 static void paint_keys(const Canvas *cv) {
     Key sel = key_at(g_row, g_col);
     for (int row = 0; row < ROWS; row++)
         for (int col = 0; col < COLS;) {
             Key k = key_at(row, col);
-            int x = MARGIN + k.start * KEY_W, y = KEYS_Y + row * KEY_H, w = k.span * KEY_W;
+            float x = MARGIN + k.start * KEY_W + 1, y = KEYS_Y + row * KEY_H + 1, w = k.span * KEY_W - 2, h = KEY_H - 2;
             int on = row == g_row && k.start == sel.start;
             int lit = (k.kind == K_SHIFT && g_shift) || (k.kind == K_PAGE && g_page);
-            ui_fill(cv, x + 1, y + 1, w - 2, KEY_H - 2, on ? C_SEL : C_TAB);
-            if (on) ui_fill(cv, x + 1, y + KEY_H - 2, w - 2, 1, C_BORDER);
+            int primary = k.kind == K_OK && ok_allowed();
+            if (primary) ui_round(cv, x, y, w, h, UI_RADIUS_S, UI_ACCENT, on ? 1 : 0.8f);
+            else ui_round(cv, x, y, w, h, UI_RADIUS_S, on ? UI_ACCENT : UI_WHITE, on ? 0.18f : 0.07f);
+            if (on) ui_round_line(cv, x, y, w, h, UI_RADIUS_S, 0.4f, primary ? UI_WHITE : UI_ACCENT, 0.9f);
             char label[8] = "";
-            Rgb c = C_TEXT;
+            Rgb c = UI_TEXT;
+            int font = UI_FONT_BODY;
             switch (k.kind) {
             case K_CHAR:
                 label[0] = key_char(row, col);
-                if (!can_type(label[0])) c = C_DIM;
+                if (!can_type(label[0])) c = UI_TEXT3;
                 break;
-            case K_SHIFT: snprintf(label, sizeof label, "SHIFT"); c = lit ? C_PEND : C_TEXT; break;
-            case K_PAGE: snprintf(label, sizeof label, g_page ? "ABC" : "#+="); c = lit ? C_PEND : C_TEXT; break;
-            case K_SPACE: snprintf(label, sizeof label, "SPACE"); break;
-            case K_DEL: snprintf(label, sizeof label, "DEL"); break;
-            case K_CANCEL: snprintf(label, sizeof label, "CANCEL"); break;
-            case K_OK: snprintf(label, sizeof label, "OK"); c = ok_allowed() ? C_TITLE : C_DIM; break;
+            case K_SHIFT: snprintf(label, sizeof label, "Shift"); c = lit ? UI_INFO : UI_TEXT2; font = UI_FONT_SMALL_BOLD; break;
+            case K_PAGE: snprintf(label, sizeof label, g_page ? "ABC" : "#+="); c = lit ? UI_INFO : UI_TEXT2; font = UI_FONT_SMALL_BOLD; break;
+            case K_SPACE: snprintf(label, sizeof label, "Space"); c = UI_TEXT2; font = UI_FONT_SMALL_BOLD; break;
+            case K_DEL: snprintf(label, sizeof label, "Delete"); c = UI_TEXT2; font = UI_FONT_SMALL_BOLD; break;
+            case K_CANCEL: snprintf(label, sizeof label, "Cancel"); c = UI_TEXT2; font = UI_FONT_BOLD; break;
+            case K_OK: snprintf(label, sizeof label, "OK"); c = primary ? UI_ON_ACCENT : UI_TEXT3; font = UI_FONT_BOLD; break;
             }
-            center(cv, x, w, y + (KEY_H - 7) / 2, label, c);
+            center(cv, x, w, y + (h - 7) / 2, label, c, font);
             col = k.start + k.span;
         }
 }
 
 void osk_paint(uint8_t *dst, int w, int h, int bgra) {
-    Canvas cv = {dst, w, h, paint_scale, bgra, OSK_W, 1};
-    ui_fill(&cv, 0, 0, OSK_W, OSK_H, C_BORDER);
-    ui_fill(&cv, 1, 1, OSK_W - 2, OSK_H - 2, C_BG);
+    Canvas cv = {dst, w, h, (float)w / OSK_W, bgra, OSK_W};
+    ui_clear(&cv);
+    ui_round(&cv, 0, 0, OSK_W, OSK_H, UI_RADIUS, UI_CARD, UI_CARD_ALPHA);
+    ui_round_line(&cv, 0, 0, OSK_W, OSK_H, UI_RADIUS, 0.35f, UI_WHITE, 0.10f);
     plat_mutex_lock(&g_lock);
     paint_prompt(&cv);
     paint_field(&cv);
     paint_keys(&cv);
     plat_mutex_unlock(&g_lock);
-    center(&cv, 0, OSK_W, HINT_Y, "A PRESS  B DELETE  Y SPACE  X SHIFT", C_DIM);
-    center(&cv, 0, OSK_W, HINT_Y + LINE_H, "L/R SYMBOLS  + OK  - CANCEL", C_DIM);
+    center(&cv, 0, OSK_W, HINT_Y, "A Press   B Delete   Y Space   X Shift", UI_TEXT3, UI_FONT_SMALL);
+    center(&cv, 0, OSK_W, HINT_Y + LINE_H, "L / R Symbols   + OK   - Cancel", UI_TEXT3, UI_FONT_SMALL);
 }
 
 // ---- test hook

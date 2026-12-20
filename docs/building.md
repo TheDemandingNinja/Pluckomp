@@ -391,6 +391,13 @@ and the leave prompt, and saves each as `menu-test-<page>.png` (`quit`, `display
 30 presents after the last and saves no setting (runtime/menu.c menu_test_frame). The game's PC Settings page is the
 game's widgets, which `tests/input/pc_settings.txt` shoots (below).
 
+The host's own panels (the F1 panel and its page, the software keyboard and the FPS overlay) are painted on the CPU
+(runtime/ui_paint.c) as translucent cards with round corners, anti-aliased at the window's resolution, and blended
+over the game picture by a compute pass (runtime/shaders/panel_blend.comp, gfx_present.c blend_panel), which dims the
+game behind the F1 panel and the keyboard. Their text is the system's UI font, read from its TrueType file
+(runtime/ui_font.c): Segoe UI (semibold for titles) on Windows; Noto Sans, DejaVu Sans or Liberation Sans from
+`/usr/share/fonts` on Linux. Without any of them the panels fall back to their built-in 5x7 font.
+
 The PC Settings page has a hidden Debug group for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
 `debug_menu = 1` typed into `settings.ini` in the profile turns it on, read at start; nothing else does, and the menu
 never writes it. The log then says `debug: menu enabled by settings.ini`, the page shows the Debug group last, the F1

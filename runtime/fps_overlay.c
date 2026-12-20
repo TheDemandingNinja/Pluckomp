@@ -27,32 +27,40 @@ void fps_overlay_frame(void) {
     frames = 0;
 }
 
-static int fps_scale;   // the present thread: the scale fps_overlay_layout chose
-static void fps_text(char *buf, size_t cap) {
-    int f = ld(&g_fps_x10), m = ld(&g_ms_x100);
-    if (f < 0) snprintf(buf, cap, "-- FPS");
-    else snprintf(buf, cap, "%d.%d FPS %d.%d MS", f / 10, f % 10, m / 100, m % 100 / 10);
-}
-#define FPS_PAD 3
-#define FPS_W (FPS_PAD * 2 + 18 * UI_ADV - 1)   // room for "999.9 FPS 999.9 MS", left aligned
+static float fps_scale;   // the present thread: the scale fps_overlay_layout chose
+static int fps_w;         // and the pill's width in units, room for the widest numbers
+#define FPS_PAD 4
+#define FPS_GAP 3
 #define FPS_H (FPS_PAD * 2 + 7)
+
+static void fps_text(char *fps, char *ms, size_t cap) {
+    int f = ld(&g_fps_x10), m = ld(&g_ms_x100);
+    if (f < 0) snprintf(fps, cap, "-- FPS"), ms[0] = 0;
+    else snprintf(fps, cap, "%d.%d FPS", f / 10, f % 10), snprintf(ms, cap, "%d.%d ms", m / 100, m % 100 / 10);
+}
 
 int fps_overlay_layout(int sw, int sh, int *x, int *y, int *w, int *h) {
     if (!cfg_bool("PLUCKOMP_FPS_OVERLAY")) return 0;
-    int s = sh / UI_REF_H;
+    float s = (float)sh / UI_SCALE_H;
     if (s < 1) s = 1;
-    if ((FPS_W + 4) * s > sw || (FPS_H + 4) * s > sh) return 0;
-    fps_scale = s;
-    *x = *y = 4 * s;
-    *w = FPS_W * s;
-    *h = FPS_H * s;
+    // wide enough for three digits before the point of both numbers, so it does not jitter as they change
+    fps_w = (int)(2 * FPS_PAD + 2 + ui_text_wf("000.0 FPS", UI_FONT_SMALL_BOLD) + FPS_GAP +
+                  ui_text_wf("000.0 ms", UI_FONT_SMALL)) + 1;
+    if ((fps_w + 8) * s > sw || (FPS_H + 8) * s > sh) return 0;
+    *x = *y = (int)(4 * s);
+    *w = (int)(fps_w * s);
+    *h = (int)(FPS_H * s);
+    fps_scale = (float)*w / fps_w;
     return 1;
 }
 
+// A dark translucent pill: the presents per second in bold, the frame time beside it
 void fps_overlay_paint(uint8_t *dst, int w, int h, int bgra) {
-    Canvas cv = {dst, w, h, fps_scale, bgra, FPS_W};
-    char buf[32];
-    fps_text(buf, sizeof buf);
-    ui_fill(&cv, 0, 0, FPS_W, FPS_H, C_BG);
-    ui_text_at(&cv, FPS_PAD, FPS_PAD, buf, C_TITLE);
+    Canvas cv = {dst, w, h, fps_scale, bgra, fps_w};
+    char fps[16], ms[16];
+    fps_text(fps, ms, sizeof fps);
+    ui_clear(&cv);
+    ui_round(&cv, 0, 0, fps_w, FPS_H, FPS_H / 2.0f, UI_BLACK, 0.62f);
+    ui_text_ex(&cv, FPS_PAD + 1, FPS_PAD, fps, ms[0] ? UI_ACCENT : UI_TEXT2, UI_FONT_SMALL_BOLD);
+    ui_text_ex(&cv, FPS_PAD + 1 + ui_text_wf(fps, UI_FONT_SMALL_BOLD) + FPS_GAP, FPS_PAD, ms, UI_TEXT2, UI_FONT_SMALL);
 }

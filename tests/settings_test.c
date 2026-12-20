@@ -23,10 +23,11 @@ static void page_step(int tab, int row, int d, int wrap) {
 static int click_at(int type, float u, float v, int button) {
     int pw, ph;
     assert(SDL_GetWindowSizeInPixels(g_win, &pw, &ph));
-    int screen = ld(&g_screen), s = panel_scale(screen, pw, ph);
+    int screen = ld(&g_screen), mw, mh;
+    float s = panel_px(screen, pw, ph, &mw, &mh);
     float d = SDL_GetWindowPixelDensity(g_win);
     if (!(d > 0)) d = 1;
-    float x = ((pw - panel_w(screen) * s) / 2 + u * s) / d, y = ((ph - panel_h(screen) * s) / 2 + v * s) / d;
+    float x = ((float)((pw - mw) / 2) + u * s) / d, y = ((float)((ph - mh) / 2) + v * s) / d;
     SDL_Event e = {.type = (Uint32)type};
     if (type == SDL_EVENT_MOUSE_MOTION) e.motion.windowID = SDL_GetWindowID(g_win), e.motion.x = x, e.motion.y = y;
     else e.button.windowID = SDL_GetWindowID(g_win), e.button.button = (Uint8)button, e.button.x = x, e.button.y = y;
