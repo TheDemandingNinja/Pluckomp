@@ -153,7 +153,8 @@ Up / Page Down) switch tabs, Up / Down move, Left / Right change a value, A step
 clears a Map controls cell, and B (Escape, or F1) goes back to the panel, asking first about changes not applied. It
 works like the game's page below, with the same Apply, prompts and Map controls. The mouse works it too: hovering
 selects a row, a left click steps its value forward (on `<` or `>`, that way) or picks an action, a right click steps
-it back, a click on a tab opens it, the wheel scrolls Map controls, and Apply, the prompts' buttons and the bar's
+it back, a click on a tab opens it and on a shoulder hint switches tab, the wheel scrolls a tab longer than the
+page, and Apply, the prompts' buttons and the bar's
 Back and Confirm take clicks; in Map controls a click on a cell waits for its new input (another click cancels) and a
 right click clears it. A right click anywhere else goes back. While the game's
 PC Settings page is open, the panel's PC Settings is greyed out, as both would edit the same changes.
@@ -372,7 +373,7 @@ DLL, the log says why (`dlss: ...: DLSS off for this run`) and FSR 1 upscales in
 The launcher fetches the DLL for players. Its Settings page has, on the Launcher tab, **Download DLSS**, which
 asks first, with NVIDIA's license a button away, and then downloads `nvngx_dlss.dll` 310.9.16 from NVIDIA's repository
 into `game/` (pinned to the commit of tag v310.9.16 and checked against its SHA-256, `DLSS_URL` and `DLSS_SHA256` in
-`installer/src/launcher.h`; the `dlss` task, also `--headless --do dlss`). The button is blacked out when
+`installer/src/launcher.h`; the `dlss` task, also `--headless --do dlss`). The button shows Installed instead when
 `game/nvngx_dlss.dll` is there, whoever put it there, and disabled where NVIDIA's driver has no NGX core (the same
 registry key). After a download `launcher.toml` has `dlss = 'yes'`, and an install, update or Play that finds the DLL
 gone fetches it again (`installer/src/tasks.c` ensure_dlss); that download failing does not fail the task, the game
@@ -588,7 +589,8 @@ Linux translator, the launcher (with the toolchain it ships) and the zip; its pu
 assets to a **draft** release whose body is `docs/releases/<VERSION>.md` (the run fails without it). Running it again for the same
 tag replaces the assets and notes of that draft; a published release is left alone. Publishing the draft on GitHub is what makes it the latest release the launchers see. By hand, the
 same: `installer/toolchain.py --out`, `tools/build_xlate.py`, `installer/build_launcher.py` with `PLUCKOMP_TOOLCHAIN`,
-`installer/make_release.py`, then upload the four files to a release named `v<VERSION>`.
+`installer/make_release.py` on each platform and `--merge`, then upload the merged folder's files (both launcher zips,
+both toolchain zips, `release.json` and `SHA256SUMS`) to a release named `v<VERSION>`.
 
 To try an update without a release, serve release folders locally:
 

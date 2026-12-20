@@ -145,7 +145,8 @@ tools, so a release carries them:
 
 The launcher is C11 on SDL3, built with the same clang as the runtime (`installer/build_launcher.py`). SDL3 is already
 a dependency and gives the window, a renderer, native file dialogs, threads and child processes with piped output. It
-draws its text with SDL's built-in 8x8 font, so no font file ships. Downloads use WinHTTP (the system's TLS, nothing
+draws its text in Baloo 2, built into the executable and rasterised with stb_truetype (`installer/src/draw.c`), and
+paints its art from shapes at start, so no image or font file ships beside it. Downloads use WinHTTP (the system's TLS, nothing
 to ship), archives are read with zlib (already linked into the runtime), hashes are our own SHA-256. A launcher in
 Python or C# would need its own interpreter or runtime before the toolchain exists, and it is the launcher that
 fetches the toolchain and replaces itself; C on SDL3 is one small executable with two DLLs. The platform calls are in

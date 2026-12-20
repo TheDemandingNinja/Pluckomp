@@ -57,7 +57,9 @@ __pycache__/
 
 # Local agent setup and notes
 /.claude/
+/CLAUDE.md
 /CLAUDE.local.md
+/AGENTS.md
 /notes/
 
 # Editors

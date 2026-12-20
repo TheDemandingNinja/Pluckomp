@@ -56,8 +56,8 @@ Controls are in docs/building.md, Input: a gamepad (buttons by position, as on a
 The game upscales its 3D with AMD FSR (built in, nothing to download). On an NVIDIA RTX graphics card it can use
 NVIDIA DLSS instead (experimental), which needs NVIDIA's `nvngx_dlss.dll`. Pluckomp does not ship that file: open
 **Settings**, the **Launcher** tab, and press **Download**. The launcher says what it will fetch (56 MB, version 310.9.16, from
-NVIDIA's own GitHub repository) and downloads it only when you confirm; **Read the license** opens NVIDIA's license for
-it. It checks the file's SHA-256 and puts it in `game/`. Once the file is there the button is blacked out. Pick the
+NVIDIA's own GitHub repository) and downloads it only when you confirm; **Read the license** there, or **License** beside the
+button, opens NVIDIA's license for it. It checks the file's SHA-256 and puts it in `game/`. Once the file is there the button shows **Installed**. Pick the
 upscaler in the game: Options, PC Settings, Graphics.
 
 ## Settings

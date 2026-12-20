@@ -16,6 +16,19 @@ Two checks enforce this:
   git config core.hooksPath .githooks
   ```
 
+Everything extracted or generated goes under `build/` or `generated/`, and every file the code generator emits carries
+the marker defined as `GENERATED_MARKER` in `tools/check_content.py`. Run `python tools/check_content.py --staged`
+before you commit.
+
+## Code
+
+- Generated C is never edited by hand: change the generator (`recomp/`).
+- Copy only MIT, BSD, ISC, zlib or Apache-2.0 code, keep its header, and add a row to `THIRD_PARTY_NOTICES.md`. GPL
+  code (yuzu, suyu and others) may be read for behaviour, never copied.
+- Comments say what the code does and why. Cite our code by file plus function, upstream code by project, file and
+  function.
+- Code, comments, docs and commit messages are in English. Commit messages are plain sentences without type prefixes.
+
 ## Issues
 
 Use the issue templates. Attach logs whole; never attach game files, keys, firmware or builds. Issues that do are
