@@ -171,8 +171,9 @@ Apply. L / R (Q / E with the default keys) switch tab, going round from the last
 its first row; changes wait on every tab. Up / Down move, and a long tab scrolls a row at a time under the tab bar,
 which stays at the top; Left / Right change a value, A picks an action row, Y or X applies and B leaves. The page reads
 the game's buttons as bound (Map controls below), so with the default keys the arrows, Enter, Y and Escape or Backspace
-work it. It takes no mouse. The box under the row with the cursor explains the row, and says why it is greyed, that the
-environment sets it or that it waits for a restart. The bar at the bottom keeps the game's button icons with the page's
+work it. It takes no mouse. A window of its own to the right of the list, made from the game's help box, names the row
+with the cursor and explains it, and says why it is greyed, that the environment sets it or that it waits for a restart;
+it covers no row, as the list moves left to make room for it. The bar at the bottom keeps the game's button icons with the page's
 labels, and an L / R Tab guide. The text follows the game's language: Spanish for `es` and `es-419`, English otherwise.
 The game's own Settings page, opened from its own button, is left as it was, and nothing on the PC Settings page writes
 the game's save or changes the game's own settings.
@@ -182,10 +183,10 @@ saves every changed value, in any group, and puts it in effect. Leaving the page
 dialog, **Apply**, **Keep editing** or **Discard**; B there keeps editing. The choices go to `settings.ini` in the
 profile (`name = value` lines, the `PLUCKOMP_` prefix optional), which is read at start; an environment variable of the
 same name wins, and its row is greyed with a note. The "Applies" column says when an applied value takes effect. A
-"next start" value applied while the game runs shows `(restart)` beside it, its help box says to quit and start the
+"next start" value applied while the game runs shows `(restart)` beside it, its help says to quit and start the
 game again, and the F1 panel shows Restart to apply until the value is set back to the one the game started with. A
 row that has no effect with the other values (FSR sharpness with the bilinear upscaler, Window size in borderless mode)
-is greyed out, and its help box says why.
+is greyed out, and its help says why.
 
 **Restore defaults**, the row before Apply on each group, stages the platform defaults for that group. Map controls has its
 own **Reset all bindings**. Apply saves all groups together in one atomic write that keeps unrelated lines and

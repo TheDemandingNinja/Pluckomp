@@ -1,7 +1,7 @@
 // The PC Settings page made of Pikmin 4's own Settings widgets (v2.0.0 only). Confirming PC Settings in the game's
 // Options (game_settings.c) opens the game's own Settings page through the game's path, in the field and on the title
 // screen, and this file switches that page into a PC mode while it is open: our groups take the place of the game's
-// sections, our rows and help boxes (made once from the classes the game's own rows use) are shown, and the page's
+// sections, our rows (made once from the class the game's own rows use) are shown, and the page's
 // input handler runs our settings model (settings_model.c) instead of the game's. Leaving restores the game's arrays
 // before the game reads them again and skips the step that writes the page's rows into the game's settings: our page
 // never changes the game's settings or its save. Research and every offset: notes/settings-menu.md (not in the
@@ -10,6 +10,8 @@
 // The page: a page per group of the settings schema (settings_schema.c; Debug only with debug_menu = 1), one at a time
 // in the game's first section, whose title names every group side by side between the L and R icons with the one shown
 // highlighted, as the F1 panel's page shows its tabs; the title stays at the top while the rows scroll under it (pin).
+// The focused row's help is in a window of its own beside the list (the game's help box, moved out of the list), so it
+// covers no row; the list moves left to make room for it.
 // L and R switch group (the player's bindings, Q and E by default), going round, as on the F1 panel's page; each group
 // ends in its Restore defaults row and Apply. Left / right change a value (a change waits for Apply, across every
 // group, and marks its label with *), A runs an action row, Y (and X) apply, B leaves. Rows that have no effect, or
@@ -35,6 +37,9 @@
 // The value widget (UPaListBaseTextArrow): +0x510 value text, +0x528 TArray<FText> choices, +0x538 wraps round,
 // +0x53c choice shown, +0x548 takes left / right; vtable +0x5a8 shows choices[+0x53c].
 // The help box: +0x500 its text.
+// The Settings list's root (WidgetTree +0x1e8, RootWidget +0x28) is the canvas N_Cvs_Settings, which holds the scroll
+// box (list +0x5a0, a WBP_ui_PA_Scroll_Vrt_Area_C) in a slot at (0, 0) of 1468 x 868. UWidget +0x28 is its slot,
+// UPanelSlot +0x28 the slot's panel and +0x30 its content.
 #include <stdio.h>
 #include <string.h>
 
@@ -68,14 +73,18 @@
 #define CREATE_WIDGET 0x4cfbe80u    // UWidgetBlueprintLibrary::Create(world context, class, owning player)
 #define PANEL_ADD 0x4c79470u        // UPanelWidget::AddChild(content) -> UPanelSlot *
 #define CANVAS_SLOT_SIZE 0x4c79fb0u // UCanvasPanelSlot::SetSize(slot, s0 width, s1 height)
+#define CANVAS_ADD 0x4c79370u       // UCanvasPanel::AddChildToCanvas(canvas, content) -> UCanvasPanelSlot *
+#define CANVAS_LAYOUT 0x4c79b10u    // UCanvasPanelSlot::SetLayout(slot, const FAnchorData *): offsets, anchors, alignment
 #define SCROLL_BAR 0x22bf610u       // the scroll box: puts its bar where its content's translation is
 #define WIDGET_TRANSFORM 0x4cc8420u // UWidget: hands its render transform (+0x90) to its Slate widget
 #define WIDGET_PREPASS 0x4ccc170u   // UWidget::ForceLayoutPrepass: its desired size from what it shows now
 #define WIDGET_DESIRED 0x4ccc330u   // UWidget::GetDesiredSize -> s0 width, s1 height
+#define WIDGET_SET_CLIPPING 0x4cca170u   // UWidget::SetClipping(widget, EWidgetClipping): +0xc2 and its Slate widget
 #define GMALLOC 0x98a0340u          // FMalloc *GMalloc; vtable +0x18 Malloc(size, align)
 #define OBJ_CHUNKS 0x98d75f0u       // GUObjectArray: chunks of 64K items of 0x18 bytes
 #define WIDGET_SET_VISIBILITY 0x288u
 #define WIDGET_VISIBILITY 0xc3u
+#define WIDGET_CLIPPING 0xc2u       // UWidget::Clipping: the Settings list clips to its bounds (1)
 #define VIS_COLLAPSED 1
 #define VIS_HIDDEN 2
 #define WIDGET_TRANSLATION 0x90u    // UWidget::RenderTransform.Translation (x, y), as the scroll box moves its content
@@ -202,8 +211,7 @@ typedef struct {
     uint64_t rows;         // the section's row array while the view is shown (GMalloc)
 } View;
 typedef struct {
-    uint64_t w, value, desc;   // the row, its value widget, the help box under it
-    uint64_t desc_bg;      // the canvas slot of the help box's background image
+    uint64_t w, value;     // the row, its value widget
     int tab, row;          // the schema row; tab -1: Apply
     int shown;             // the choice the value widget shows, -2 before the first sync
     int off;               // greyed: the row has no effect with the values shown (a new row is not)
@@ -228,8 +236,13 @@ typedef struct {
     int active;            // our rows are in the widget's arrays
     int shown;             // our rows are shown, the game's collapsed
     int32_t game_nsec, game_nrows, game_cursor;   // the game's +0x5b0, +0x5e0 and cursor
-    int focus;             // the row whose help box is shown, -1 none
-    char help[1024];       // the text it shows
+    int focus;             // the row whose help the help window shows, -1 none
+    char help[1200];       // the text it shows
+    uint64_t help_w, help_bg, help_slot;   // the help window, its background image's slot, its slot in the list's canvas
+    float help_y, help_h;  // the help window's top and height as placed
+    uint64_t area;         // the scroll box, which moves left while our page shows
+    uint8_t clip;          // the list's clipping, turned off while our page shows; clip_saved: clip holds it
+    int clip_saved;
     char title[1024];      // the section's title as shown
     int first;             // the view's first row shown under the pinned title; the rows above it are hidden
     uint64_t heights;      // the view's item heights for the scroll box (GMalloc): the title, then its rows
@@ -295,16 +308,16 @@ static void put_choice(Cpu *c, uint64_t v, int i, const char *s) {
     if (old) __atomic_sub_fetch((int32_t *)(uintptr_t)(old + 8), 1, __ATOMIC_ACQ_REL);   // ours: never the last
 }
 
-// The help box does not wrap: the game's own help texts carry their line breaks. Breaks at spaces, about every 66
-// characters (counted as code points; the box holds about 68 of the game's own).
-static void wrap_help(const char *s, char *out, size_t cap) {
+// The help box does not wrap: the game's own help texts carry their line breaks. Breaks at spaces, about every width
+// characters (counted as code points; the game's font is about 20 units a character).
+static void wrap_help(const char *s, char *out, size_t cap, size_t width) {
     size_t o = 0, line = 0, last_space = (size_t)-1;
     for (size_t i = 0; s[i] && o + 1 < cap; i++) {
         out[o++] = s[i];
         if (((uint8_t)s[i] & 0xc0) != 0x80) line++;
         if (s[i] == ' ') last_space = o - 1;
         if (s[i] == '\n') line = 0, last_space = (size_t)-1;
-        if (line > 66 && last_space != (size_t)-1) {
+        if (line > width && last_space != (size_t)-1) {
             out[last_space] = '\n';
             line = 0;
             for (size_t k = last_space + 1; k < o; k++) line += ((uint8_t)out[k] & 0xc0) != 0x80;
@@ -325,15 +338,43 @@ static uint64_t help_background(uint64_t d) {
     return 0;
 }
 
-// A row and its help box at the end of the first section; its index, -1 when it could not be made.
+// A row at the end of the first section; its index, -1 when it could not be made.
 static int add_row(Cpu *c, Page *p, uint64_t list, int tab, int k) {
     uint64_t sec = p->sec.w, r = p->nrow < ROWS_MAX_PAGE ? make_row(c, list, sec, rd64(sec + 0x508)) : 0;
     if (!r) return -1;
     PRow *pr = &p->row[p->nrow];
     pr->w = r, pr->value = rd64(r + 0x4e0), pr->tab = tab, pr->row = k, pr->shown = -2;
-    pr->desc = make_widget(c, list, sec, rd64(sec + 0x520));
-    pr->desc_bg = help_background(pr->desc);
     return p->nrow++;
+}
+
+// The help window: a help box of the section's class in the list's root canvas, beside the scroll box rather than in
+// it, so the focused row's help covers no row. The scroll box moves left by AREA_SHIFT while our page shows, and the
+// window takes the room on its right, HELP_W wide (the list's units: a 1080p screen shows them at 0.75), with HELP_CHARS
+// characters a line.
+#define AREA_SHIFT 420.0f
+#define HELP_X (1468.0f - AREA_SHIFT + 24.0f)
+#define HELP_W 860.0f
+#define HELP_CHARS 38
+static void make_help(Cpu *c, Page *p, uint64_t list) {
+    uint64_t area = rd64(list + 0x5a0), aslot = area ? rd64(area + 0x28) : 0, canvas = aslot ? rd64(aslot + 0x28) : 0;
+    uint64_t cls = rd64(p->sec.w + 0x520), w = cls && canvas ? rt_call(c, g_base + CREATE_WIDGET, 3, list, cls, (uint64_t)0) : 0;
+    uint64_t slot = w ? rt_call(c, g_base + CANVAS_ADD, 2, canvas, w) : 0;
+    if (!slot) {
+        rt_log("settings_page: no help window (scroll box %#llx, canvas %#llx)", (unsigned long long)area,
+               (unsigned long long)canvas);
+        return;
+    }
+    set_visible(c, w, VIS_COLLAPSED);
+    p->help_w = w, p->help_slot = slot, p->help_bg = help_background(w), p->area = area, p->help_y = -1;
+}
+
+// The help window's place: its left at HELP_X, its background's top (15 below the widget's) level with the list's
+// first row, which is y below the scroll box's top; its slot as tall as the background, h.
+static void place_help(Cpu *c, Page *p, float y, float h) {
+    if (!p->help_slot || (y == p->help_y && h == p->help_h)) return;
+    p->help_y = y, p->help_h = h;
+    float layout[10] = {HELP_X, y - 15.0f, HELP_W, h + 15.0f, 0, 0, 0, 0, 0, 0};   // offsets, anchors, alignment
+    rt_call(c, g_base + CANVAS_LAYOUT, 2, p->help_slot, (uint64_t)(uintptr_t)layout);
 }
 
 static void add_view(Cpu *c, Page *p, uint64_t list, int tab) {
@@ -360,6 +401,7 @@ static int build(Cpu *c, Page *p, uint64_t list) {
     add_view(c, p, list, TAB_MAP);   // a row per input.c action, Reset all bindings
     p->apply = add_row(c, p, list, -1, 0);   // last in the section, so it ends every view
     if (p->apply < 0 || !p->ngroups) return 0;
+    make_help(c, p, list);
     for (int i = 0; i < p->nview; i++) {
         View *v = &p->view[i];
         v->rows = gmalloc(c, (uint64_t)(v->n + 1) * 8);
@@ -387,7 +429,7 @@ static int page_valid(Page *p) { return p->nview > 0 && obj_alive(p->sec.w, p->s
 
 static int is_ours(Page *p, uint64_t w) {
     for (int i = 0; i < p->nrow; i++)
-        if (p->row[i].w == w || p->row[i].desc == w) return 1;
+        if (p->row[i].w == w) return 1;
     return 0;
 }
 
@@ -414,7 +456,15 @@ static void ftext_ref(const uint8_t *t, int d) {
     if (ctl) __atomic_add_fetch((int32_t *)(uintptr_t)(ctl + 8), d, __ATOMIC_ACQ_REL);
 }
 
-// Our rows, help boxes and title shown, the game's collapsed; or the other way round.
+// A widget's render translation x, handed to its Slate widget only when it changes.
+static void set_translation_x(Cpu *c, uint64_t w, float x) {
+    float *t = (float *)(uintptr_t)(w + WIDGET_TRANSLATION);
+    if (!w || t[0] == x) return;
+    t[0] = x;
+    rt_call(c, g_base + WIDGET_TRANSFORM, 1, w);
+}
+
+// Our rows and title shown, the list moved left for the help window, the game's collapsed; or the other way round.
 static void show(Cpu *c, Page *p, int ours) {
     if (ours == p->shown) return;
     Section *s = &p->sec;
@@ -440,9 +490,17 @@ static void show(Cpu *c, Page *p, int ours) {
         }
         p->title[0] = 0;   // sync puts ours in
         for (int i = 0; i < p->nrow; i++) set_visible(c, p->row[i].w, in_view(p, i) ? p->row_vis : VIS_COLLAPSED);
+        if (p->help_w) {   // the list's bounds would clip the rows moved left and the help window; sync shows it
+            if (!p->clip_saved) p->clip = rd8(p->list + WIDGET_CLIPPING), p->clip_saved = 1;
+            rt_call(c, g_base + WIDGET_SET_CLIPPING, 2, p->list, (uint64_t)0);
+            set_translation_x(c, p->area, -AREA_SHIFT);
+        }
         p->focus = -1;
     } else {
-        for (int i = 0; i < p->nrow; i++) set_visible(c, p->row[i].w, VIS_COLLAPSED), set_visible(c, p->row[i].desc, VIS_COLLAPSED);
+        for (int i = 0; i < p->nrow; i++) set_visible(c, p->row[i].w, VIS_COLLAPSED);
+        set_visible(c, p->help_w, VIS_COLLAPSED);
+        set_translation_x(c, p->area, 0);
+        if (p->clip_saved) rt_call(c, g_base + WIDGET_SET_CLIPPING, 2, p->list, (uint64_t)p->clip), p->clip_saved = 0;
         for (int i = 0; i < p->nhidden; i++) set_visible(c, p->hidden[i].w, p->hidden[i].vis);
         p->nhidden = 0;
         if (s->title_saved) {
@@ -684,41 +742,44 @@ static void sync(Cpu *c, Page *p) {
         }
         set_off(c, r, settings_row_unused(row) != NULL);
     }
-    // The focused row's help box, under it.
+    // The focused row's help in the help window: the row's name in the highlight colour, then its help.
     int cur = rd32(p->list + 0x540);
     if (cur < 0 || cur >= vcount(p)) return;
     int at = vrow(p, cur);
     PRow *r = &p->row[at];
-    char hb[256], wrapped[1024];
-    wrap_help(row_help(p, r, hb, sizeof hb), wrapped, sizeof wrapped);
-    if (at == p->focus && !strcmp(wrapped, p->help)) return;
-    if (p->focus >= 0 && p->focus != at) set_visible(c, p->row[p->focus].desc, VIS_COLLAPSED);
+    char hb[256], wrapped[1024], name[96];
+    wrap_help(row_help(p, r, hb, sizeof hb), wrapped, sizeof wrapped, HELP_CHARS);
+    snprintf(name, sizeof name, "%s", r->label);
+    size_t nl = strlen(name);
+    if (nl > 2 && !strcmp(name + nl - 2, " *")) name[nl - 2] = 0;   // the pending mark stays on the row
+    snprintf(buf, sizeof buf, HIGHLIGHT "%s" HIGHLIGHT_END "\n%s", name, wrapped);
+    if (at == p->focus && !strcmp(buf, p->help)) return;
     p->focus = at;
-    snprintf(p->help, sizeof p->help, "%s", wrapped);
+    snprintf(p->help, sizeof p->help, "%s", buf);
     int lines = 1;
-    for (const char *q = wrapped; *q; q++) lines += *q == '\n';
-    if (r->desc_bg) {   // two lines fit the game's box; 64 units a line more
-        float size[2] = {*(float *)(uintptr_t)(r->desc_bg + 0x40), 160.0f + (float)(lines > 2 ? lines - 2 : 0) * 64.0f};
+    for (const char *q = buf; *q; q++) lines += *q == '\n';
+    float bg_h = 160.0f + (float)(lines > 2 ? lines - 2 : 0) * 64.0f;   // two lines fit the game's box; 64 units a line more
+    if (p->help_bg) {
+        float size[2] = {HELP_W, bg_h};
         memset(&c->v[0], 0, 16), memset(&c->v[1], 0, 16);
         memcpy(&c->v[0], &size[0], 4), memcpy(&c->v[1], &size[1], 4);
-        rt_call(c, g_base + CANVAS_SLOT_SIZE, 1, r->desc_bg);
+        rt_call(c, g_base + CANVAS_SLOT_SIZE, 1, p->help_bg);
     }
-    if (r->desc) set_text(c, rd64(r->desc + 0x500), wrapped), set_visible(c, r->desc, p->row_vis);
-    // The scroll box: the items' heights as laid out now (the section's title, then the view's rows; the focused
-    // row's item holds its help box), which pin scrolls by.
+    if (p->help_w) set_text(c, rd64(p->help_w + 0x500), buf), set_visible(c, p->help_w, p->row_vis);
+    // The scroll box: the items' heights as laid out now (the section's title, then the view's rows), which pin
+    // scrolls by.
     uint64_t sb = rd64(p->list + 0x5a0);
     if (!sb || !p->heights || rd64(sb + 0x518) != p->heights) return;
     int n = vcount(p);
-    float *h = (float *)(uintptr_t)p->heights, gap = *(float *)(uintptr_t)(sb + 0x538);
-    float help = r->desc ? desired_h(c, r->desc) : 0, rows = 0;
+    float *h = (float *)(uintptr_t)p->heights, gap = *(float *)(uintptr_t)(sb + 0x538), rows = 0;
     for (int k = 0; k < n; k++) {
-        int i = vrow(p, k);
-        h[1 + k] = desired_h(c, p->row[i].w) + (i == at ? help : 0);
+        h[1 + k] = desired_h(c, p->row[vrow(p, k)].w);
         rows += h[1 + k];
     }
     float t = desired_h(c, p->sec.w) - rows;   // the section's title and line, and its own margins
     if (t > 0) h[0] = t;
     *(float *)(uintptr_t)(sb + 0x550) = h[0] + rows + gap * (float)n;   // n + 1 items
+    place_help(c, p, h[0] + gap, bg_h);
     pin(c, p);
 }
 
@@ -887,7 +948,7 @@ static const char *ask_message(char *out, size_t cap) {
         wrap_help(menu_label(g_fail_reason == 2 ?
                   "The window could not switch modes. Try another mode or size. Your changes are still waiting." :
                   "Could not save settings.ini. Check the profile folder and its permissions, then apply again. "
-                  "Your changes are still waiting."), b, sizeof b);
+                  "Your changes are still waiting."), b, sizeof b, 66);
     }
     snprintf(out, cap, "%s\n%s", a, b);
     return out;
@@ -1065,7 +1126,6 @@ static void set_view(Cpu *c, Page *p, int v, int k) {
     uint64_t list = p->list, sb = rd64(list + 0x5a0);
     int cur = rd32(list + 0x540);
     if (cur >= 0 && cur < vcount(p)) p->row[vrow(p, cur)].lit = 1;
-    if (p->focus >= 0) set_visible(c, p->row[p->focus].desc, VIS_COLLAPSED);
     p->focus = -1, p->help[0] = 0;
     p->v = v, p->map = p->view[v].tab == TAB_MAP, p->first = 0;
     int n = vcount(p);
@@ -1073,7 +1133,6 @@ static void set_view(Cpu *c, Page *p, int v, int k) {
     wr32(p->sec.w + 0x4f0, n), wr32(p->sec.w + 0x4f4, n), wr32(p->sec.w + 0x4fc, n), wr32(list + 0x5e0, n);
     for (int i = 0; i < p->nrow; i++) {
         set_visible(c, p->row[i].w, in_view(p, i) ? p->row_vis : VIS_COLLAPSED);
-        set_visible(c, p->row[i].desc, VIS_COLLAPSED);
         p->row[i].shown = -2, p->row[i].label[0] = p->row[i].value_text[0] = 0;
     }
     if (sb && rd8(sb + 0x554)) put_heights(p, sb);
@@ -1119,10 +1178,9 @@ static void enter(Cpu *c, uint64_t list) {
     }
     wr32(list + 0x5b0, 1), wr32(list + 0x5e0, n);
     __atomic_store_n(&p->active, 1, __ATOMIC_RELAXED);
-    for (int i = 0; i < p->nrow; i++) {   // the view shown when the page was last left, and its help box, go
+    for (int i = 0; i < p->nrow; i++) {   // the view shown when the page was last left goes
         p->row[i].shown = -2, p->row[i].label[0] = p->row[i].value_text[0] = 0;
         set_visible(c, p->row[i].w, in_view(p, i) ? p->row_vis : VIS_COLLAPSED);
-        set_visible(c, p->row[i].desc, VIS_COLLAPSED);
     }
     p->focus = -1, p->help[0] = 0, p->title[0] = 0, p->first = 0;
     bind_codes(c, list);

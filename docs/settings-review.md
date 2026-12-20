@@ -9,7 +9,8 @@ display choices before startup, restore a safe display, reset every setting and 
 ## What changed
 
 The settings moved from an F1 panel into the game's own Options, as a PC Settings page made of the game's own Settings
-widgets: its sections, rows, help boxes, button bar and dialog, with the runtime's rows and text in them. Five groups
+widgets: its sections, rows, help box, button bar and dialog, with the runtime's rows and text in them; the help box
+is a window beside the list, so the help covers no row. Five groups
 cover 35 preferences, a page each that L and R switch between as the F1 panel's page switches tabs, and Map controls
 shows its rows in the same list; the panel language, panel size and button
 style rows went, since the page follows the game's language and the game's own buttons. The F1 panel keeps the
