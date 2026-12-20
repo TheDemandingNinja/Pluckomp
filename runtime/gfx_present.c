@@ -28,6 +28,7 @@
 #include "menu.h"
 #include "osk.h"
 #include "nvn_api.h"
+#include "panel_blend_spv.h"
 #include "platform/platform.h"
 #include "vk.h"
 
@@ -682,7 +683,8 @@ static int ensure_menu_buffer(int k, unsigned slot, VkDeviceSize need) {
     g_menu_buf[k][slot] = VK_NULL_HANDLE;
     g_menu_ptr[k][slot] = NULL;
     g_menu_size[k][slot] = 0;
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need,
+                            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};   // blend_panel reads it
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
@@ -706,22 +708,127 @@ static void copy_panel(VkCommandBuffer cb, VkImage dst, int k, unsigned slot, in
     vkCmdCopyBufferToImage(cb, g_menu_buf[k][slot], dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
 }
 
+// The panels' blend (panel_blend.comp). The CPU paints a panel with premultiplied alpha (ui_paint.c); a region of the
+// swapchain image goes to a device-local buffer, the shader darkens it by dim and blends the panel's staging buffer
+// over it, and the region goes back. The region is the whole image when the panel dims the game, else the panel's own
+// rectangle. Without push descriptors, or with an image too big for a storage buffer, the panel is copied in as it is
+// (copy_panel): its round corners and translucency then show black.
+typedef struct { int32_t panel[4]; uint32_t stride, width, rows; float dim; } BlendParams;
+static struct {
+    int tried;
+    VkPipeline pipeline;
+    VkPipelineLayout layout;
+    VkDescriptorSetLayout set;
+    PFN_vkCmdPushDescriptorSetKHR push;
+    VkBuffer buf[PANELS][FRAMES];   // a panel's own, so one frame's panels never share (or reallocate) one
+    VmaAllocation alloc[PANELS][FRAMES];
+    VkDeviceSize size[PANELS][FRAMES];
+} blend;
+
+static void free_blend(VkCtx *c) {
+    for (int k = 0; k < PANELS; k++)
+        for (int i = 0; i < FRAMES; i++)
+            if (blend.buf[k][i]) vmaDestroyBuffer(c->vma, blend.buf[k][i], blend.alloc[k][i]);
+    vkDestroyPipeline(c->device, blend.pipeline, NULL);
+    vkDestroyPipelineLayout(c->device, blend.layout, NULL);
+    vkDestroyDescriptorSetLayout(c->device, blend.set, NULL);
+    memset(&blend, 0, sizeof blend);
+}
+
+static int blend_init(VkDevice device) {
+    blend.tried = 1;
+    blend.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetKHR");
+    VkDescriptorSetLayoutBinding bindings[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                                {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 2, .pBindings = bindings};
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(BlendParams)};
+    VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1, .pSetLayouts = &blend.set, .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
+    VkShaderModuleCreateInfo module = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = sizeof panel_blend_spv, .pCode = panel_blend_spv};
+    VkShaderModule shader;
+    if (!blend.push || vkCreateDescriptorSetLayout(device, &set, NULL, &blend.set) != VK_SUCCESS ||
+        vkCreatePipelineLayout(device, &layout, NULL, &blend.layout) != VK_SUCCESS ||
+        vkCreateShaderModule(device, &module, NULL, &shader) != VK_SUCCESS) return 0;
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = blend.layout,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"}};
+    VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, NULL, &blend.pipeline);
+    vkDestroyShaderModule(device, shader, NULL);
+    return result == VK_SUCCESS;
+}
+
+// Blends panel k's staging buffer, mw x mh, over (x, y) of swapchain image dst (TRANSFER_DST layout), the image
+// darkened by dim (1: left as it is) where the panel asks for it.
+static void blend_panel(VkCommandBuffer cb, VkImage dst, int k, unsigned slot, int x, int y, int mw, int mh, float dim) {
+    VkCtx *c = vk_ctx();
+    if (!blend.tried && !blend_init(c->device)) rt_log("gfx: panel blend unavailable, panels are copied opaque");
+    int rx = 0, ry = 0, rw = (int)g_sc_ext.width, rh = (int)g_sc_ext.height;
+    VkDeviceSize limit = c->props.limits.maxStorageBufferRange;
+    if (dim >= 1 || (VkDeviceSize)((rw + 63) & ~63) * rh * 4 > limit) rx = x, ry = y, rw = mw, rh = mh, dim = 1;
+    BlendParams p = {{x - rx, y - ry, mw, mh}, ((uint32_t)rw + 63u) & ~63u, (uint32_t)rw, (uint32_t)rh, dim};
+    VkDeviceSize bytes = (VkDeviceSize)p.stride * p.rows * 4;
+    if (blend.pipeline && bytes <= limit && bytes > blend.size[k][slot]) {
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (blend.buf[k][slot]) vmaDestroyBuffer(c->vma, blend.buf[k][slot], blend.alloc[k][slot]);
+        blend.size[k][slot] = 0;
+        blend.buf[k][slot] = VK_NULL_HANDLE;
+        if (vmaCreateBuffer(c->vma, &bi, &ai, &blend.buf[k][slot], &blend.alloc[k][slot], NULL) == VK_SUCCESS)
+            blend.size[k][slot] = bytes;
+    }
+    if (!blend.pipeline || bytes > blend.size[k][slot]) {
+        copy_panel(cb, dst, k, slot, x, y, mw, mh);
+        return;
+    }
+    vmaFlushAllocation(c->vma, g_menu_alloc[k][slot], 0, VK_WHOLE_SIZE);
+    VkBufferImageCopy copy = {.bufferRowLength = p.stride, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                              .imageOffset = {rx, ry, 0}, .imageExtent = {(uint32_t)rw, (uint32_t)rh, 1}};
+    VkDescriptorBufferInfo region = {blend.buf[k][slot], 0, bytes}, panel = {g_menu_buf[k][slot], 0, (VkDeviceSize)mw * mh * 4};
+    VkWriteDescriptorSet writes[2] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &region},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &panel}};
+    const VkImageLayout src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkPipelineStageFlags2 transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    sync_barrier(cb, dst, target, src, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_2_TRANSFER_READ_BIT);
+    vkCmdCopyImageToBuffer(cb, dst, src, region.buffer, 1, &copy);
+    VkMemoryBarrier before = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                              .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &before, 0, NULL, 0, NULL);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, blend.pipeline);
+    blend.push(cb, VK_PIPELINE_BIND_POINT_COMPUTE, blend.layout, 0, 2, writes);
+    vkCmdPushConstants(cb, blend.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    vkCmdDispatch(cb, p.stride / 64, p.rows, 1);
+    VkMemoryBarrier after = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                             .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &after, 0, NULL, 0, NULL);
+    sync_barrier(cb, dst, src, target, transfer, 0, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdCopyBufferToImage(cb, region.buffer, dst, target, 1, &copy);
+}
+
+#define PANEL_DIM 0.55f   // the game's brightness behind the host's panel and the software keyboard
+
 // The FPS overlay in the top left corner, then the host's panel (menu.c) and the software keyboard's over the middle of
-// swapchain image dst, after the game picture (TRANSFER_DST layout).
+// swapchain image dst, after the game picture (TRANSFER_DST layout). The two panels that take the game's input dim
+// the game behind them.
 static void draw_menu(VkCommandBuffer cb, VkImage dst, unsigned slot) {
     int x, y, mw, mh, sw = (int)g_sc_ext.width, sh = (int)g_sc_ext.height;
     int bgra = g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB;
     if (fps_overlay_layout(sw, sh, &x, &y, &mw, &mh) && ensure_menu_buffer(PANEL_FPS, slot, (VkDeviceSize)mw * mh * 4)) {
         fps_overlay_paint(g_menu_ptr[PANEL_FPS][slot], mw, mh, bgra);
-        copy_panel(cb, dst, PANEL_FPS, slot, x, y, mw, mh);
+        blend_panel(cb, dst, PANEL_FPS, slot, x, y, mw, mh, 1);
     }
     if (menu_layout(sw, sh, &mw, &mh) && ensure_menu_buffer(PANEL_MENU, slot, (VkDeviceSize)mw * mh * 4)) {
         menu_paint(g_menu_ptr[PANEL_MENU][slot], mw, mh, bgra);
-        copy_panel(cb, dst, PANEL_MENU, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh);
+        blend_panel(cb, dst, PANEL_MENU, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh, PANEL_DIM);
     }
     if (osk_layout(sw, sh, &mw, &mh) && ensure_menu_buffer(PANEL_OSK, slot, (VkDeviceSize)mw * mh * 4)) {
         osk_paint(g_menu_ptr[PANEL_OSK][slot], mw, mh, bgra);
-        copy_panel(cb, dst, PANEL_OSK, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh);
+        blend_panel(cb, dst, PANEL_OSK, slot, (sw - mw) / 2, (sh - mh) / 2, mw, mh, PANEL_DIM);
     }
 }
 
@@ -959,6 +1066,7 @@ void gfx_window_release_vk(void) {
         g_flip_n = 0;   // its blit is done (device idle); the swapchain goes away unpresented
         free_capture();
         free_menu_buffers();
+        free_blend(c);
         free_color(c);
         for (int i = 0; i < FRAMES; i++) {
             vkDestroySemaphore(c->device, g_acquire[i], NULL);

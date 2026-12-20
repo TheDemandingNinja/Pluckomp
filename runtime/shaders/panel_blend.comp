@@ -1,0 +1,23 @@
+#version 450
+// Blends a host panel over the game picture (gfx_present.c blend_panel). dst holds a region of the swapchain image,
+// copied out row by row (stride words a row); src holds the panel the CPU painted (ui_paint.c), its pixels in the
+// swapchain's byte order with premultiplied alpha, at (panel.x, panel.y) of the region and panel.z x panel.w in size.
+// Every pixel of the region is darkened by dim first, so a panel that asks for the game's attention dims what is
+// behind it; the panel then goes over it. One invocation per pixel, 64 to a row's workgroup.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer Dst { uint dst[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Src { uint src[]; };
+layout(push_constant) uniform Push { ivec4 panel; uint stride, width, rows; float dim; } pc;
+
+void main() {
+    uvec2 g = gl_GlobalInvocationID.xy;
+    if (g.x >= pc.width || g.y >= pc.rows) return;
+    uint i = g.y * pc.stride + g.x;
+    vec3 c = unpackUnorm4x8(dst[i]).rgb * pc.dim;
+    ivec2 q = ivec2(g) - pc.panel.xy;
+    if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, pc.panel.zw))) {
+        vec4 s = unpackUnorm4x8(src[q.y * pc.panel.z + q.x]);
+        c = s.rgb + c * (1.0 - s.a);
+    }
+    dst[i] = packUnorm4x8(vec4(c, 1.0));
+}

@@ -1,22 +1,47 @@
-// Panels painted on the CPU over the game picture (ui_paint.c): the host's panels (menu.c), the FPS overlay (fps_overlay.c) and the
-// software keyboard (osk.c). A panel is laid out in units; a unit is `scale` pixels square, a whole number chosen from
-// the window's height (one pixel at UI_REF_H). Text is a 5x7 font of our own, one character every UI_ADV units.
+// Panels painted on the CPU over the game picture (ui_paint.c): the host's panels (menu.c), the FPS overlay
+// (fps_overlay.c) and the software keyboard (osk.c). A panel is laid out in units; a unit is `scale` pixels square,
+// scale a fraction chosen from the window's height (UI_SCALE_H units to the window's height), so the panel keeps its
+// share of the window at any size. Shapes and text are anti-aliased at the window's own resolution: text in the
+// system's UI font (ui_font.c), shapes with soft edges and round corners.
+//
+// A panel's pixels carry alpha, premultiplied: gfx_present.c blends them over the game picture (panel_blend.comp).
 #pragma once
 #include <stdint.h>
 
-#define UI_ADV 6         // a character's advance
-#define UI_REF_H 270     // the window height one unit is one pixel at
+#define UI_REF_H 270     // the height in units a panel must fit in
+#define UI_SCALE_H 320   // the window's height in units: a panel's scale is the window's height over this
 
 typedef struct { uint8_t r, g, b; } Rgb;
-static const Rgb C_BG = {18, 22, 26}, C_BORDER = {116, 190, 86}, C_TITLE = {150, 220, 110}, C_TEXT = {235, 238, 240},
-                 C_DIM = {130, 138, 146}, C_SEL = {58, 104, 46}, C_TAB = {34, 44, 40}, C_WARN = {236, 196, 96},
-                 C_PEND = {120, 196, 255};
 
-// px: w x h pixels of 4 bytes (BGRA when bgra, else RGBA); pw: the panel's width in units. lower 0 draws lowercase
-// letters as capitals (the menu's look), 1 with their own glyphs.
-typedef struct { uint8_t *px; int w, h, scale, bgra, pw, lower; } Canvas;
+// The palette of every panel: a dark, cool grey card, white text in three strengths, one green accent, amber for
+// values changed but not applied, coral for warnings.
+static const Rgb UI_CARD = {21, 24, 31}, UI_CARD_HI = {33, 37, 46}, UI_WHITE = {255, 255, 255}, UI_BLACK = {0, 0, 0},
+                 UI_TEXT = {238, 241, 245}, UI_TEXT2 = {162, 170, 184}, UI_TEXT3 = {104, 112, 126},
+                 UI_ACCENT = {96, 204, 132}, UI_ON_ACCENT = {12, 26, 17}, UI_CHANGED = {246, 194, 86},
+                 UI_WARN = {255, 138, 104}, UI_INFO = {118, 180, 255};
+#define UI_CARD_ALPHA 0.93f   // the card lets a little of the (dimmed) game through
+#define UI_RADIUS 4.0f        // corners: the panel's
+#define UI_RADIUS_S 2.2f      // corners: buttons, rows, keys
 
-void ui_fill(const Canvas *cv, int x, int y, int w, int h, Rgb c);   // in units, clipped to the canvas
-int ui_text_w(const char *s);                                        // in units
-void ui_text_at(const Canvas *cv, int x, int y, const char *s, Rgb c);
-int ui_has_glyph(char c);   // the font draws c with its own glyph (lowercase included), or c is a space
+// The text styles. Text is placed by the top of a 7-unit line, its capitals centred in it.
+enum { UI_FONT_BODY, UI_FONT_BOLD, UI_FONT_TITLE, UI_FONT_SMALL, UI_FONT_SMALL_BOLD };
+
+// px: w x h pixels of 4 bytes (BGRA when bgra, else RGBA), premultiplied alpha; pw: the panel's width in units
+typedef struct { uint8_t *px; int w, h; float scale; int bgra, pw; } Canvas;
+
+// The pixel size of a panel of pw x ph units in a window of sw x sh pixels, and the scale, 0 when it does not fit
+float ui_panel_size(int pw, int ph, int sw, int sh, int *w, int *h);
+
+void ui_clear(const Canvas *cv);                                                  // every pixel transparent
+void ui_fill(const Canvas *cv, float x, float y, float w, float h, Rgb c);        // in units, opaque
+void ui_round(const Canvas *cv, float x, float y, float w, float h, float r, Rgb c, float alpha);
+// the outline of ui_round's shape, t units thick, inside its edge
+void ui_round_line(const Canvas *cv, float x, float y, float w, float h, float r, float t, Rgb c, float alpha);
+
+float ui_text_wf(const char *s, int font);   // in units
+int ui_text_w(const char *s);                // UI_FONT_BODY, in units rounded up
+float ui_text_wn(const char *s, int n, int font);   // s's first n bytes
+void ui_text_ex(const Canvas *cv, float x, float y, const char *s, Rgb c, int font);
+void ui_text_at(const Canvas *cv, float x, float y, const char *s, Rgb c);   // UI_FONT_BODY
+void ui_text_c(const Canvas *cv, float x, float w, float y, const char *s, Rgb c, int font);   // centred in w
+int ui_has_glyph(char c);   // the font draws c, or c is a space
