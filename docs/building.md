@@ -196,12 +196,20 @@ When a window mode or resolution changes, Apply asks within 15 seconds, in the g
 whether to keep the new display. **Keep** saves the whole batch; **Revert** (or B) and the timeout restore the previous
 display, and the edits stay staged for adjustment or discard. F11 is an immediate shortcut outside this prompt.
 
-In launcher Settings, cycle the startup mode and size, type an FPS cap or use minus and plus, then choose
-**Save display**. Clicking the FPS value clears that edit. **Safe display** writes windowed 1280x720, 30 FPS,
-VSync on, 16:9, Fit, bilinear upscaling, static 100% scene scale and neutral colors. **Reset settings** asks first,
-then removes every setting from `settings.ini` (the PC Settings page's, the launcher's and the bindings) and keeps
-comments; the saves are not touched. Close the game first. These commands
-preserve unrelated profile keys. Environment variables still take priority.
+The launcher's **Settings** page has the same groups as tabs (Display, Graphics, Audio, Controls, and the Pluckomp
+group as General), built from the same table (`runtime/settings_schema.c`, compiled into the launcher with
+`SETTINGS_TABLE_ONLY`; `installer/src/prefs.c`), with the same values, defaults (`runtime/cfg_defaults.h`), greyed
+rows and help. Left and right, the arrows or a click on the value change it; on Frame limit, typing a number from 30
+to 240 sets a custom limit. A changed value is marked in yellow until **Apply** writes every change to `settings.ini`
+in one edit that keeps comments and unrelated lines; it takes effect the next time the game starts. Leaving the page
+with changes asks **Apply**, **Discard** or **Keep editing**. Map controls and the Debug tab stay in the game. The
+**Launcher** tab has the **Safe display** switch. On writes windowed 1280x720, 30 FPS, VSync on, 16:9, Fit, bilinear
+upscaling, static 100% scene scale and neutral colors, and keeps the values it replaced in
+`profile/safe-display.ini`; off puts back each one whose setting still has its safe value, so a setting changed in the
+meantime keeps its new value, and deletes that file (installer/src/main.c set_safe_display). It also has **Reset all settings**, which asks first, then removes every
+setting from `settings.ini` (the PC Settings page's, the launcher's and the bindings) and keeps comments; the saves are
+not touched. The page is read-only while the game or a task runs. Environment variables still take priority, and
+their rows are greyed. `python tests/launcher/prefs_test.py` drives the page's model on a temporary profile.
 
 The Pluckomp group (the last page):
 
@@ -360,14 +368,15 @@ makes a new one. The models are NVIDIA's recommendation for 310.x (K, M for Perf
 Ultra Performance); `PLUCKOMP_DLSS_PRESET=a`..`m` takes one model in every mode. Without an RTX GPU, the NGX core or the
 DLL, the log says why (`dlss: ...: DLSS off for this run`) and FSR 1 upscales instead.
 
-The launcher fetches the DLL for players. Its Settings button (top right) opens a panel with **Download DLSS**, which
+The launcher fetches the DLL for players. Its Settings page has, on the Launcher tab, **Download DLSS**, which
 asks first, with NVIDIA's license a button away, and then downloads `nvngx_dlss.dll` 310.9.16 from NVIDIA's repository
 into `game/` (pinned to the commit of tag v310.9.16 and checked against its SHA-256, `DLSS_URL` and `DLSS_SHA256` in
 `installer/src/launcher.h`; the `dlss` task, also `--headless --do dlss`). The button is blacked out when
 `game/nvngx_dlss.dll` is there, whoever put it there, and disabled where NVIDIA's driver has no NGX core (the same
 registry key). After a download `launcher.toml` has `dlss = 'yes'`, and an install, update or Play that finds the DLL
 gone fetches it again (`installer/src/tasks.c` ensure_dlss); that download failing does not fail the task, the game
-runs and FSR 1 stands in. `--settings` opens the panel at start (for `--shot`). FSR 1 and FSR 3.1 need nothing downloaded: their code and
+runs and FSR 1 stands in. `--settings` opens that tab at start (for `--shot`; `--page home|files|settings` and
+`--tab N` open any page and tab). FSR 1 and FSR 3.1 need nothing downloaded: their code and
 shaders are in this repository and the launcher's toolchain compiles them with the game.
 
 `PLUCKOMP_PASS_PROBE=FIRST-LAST` logs, for those presents, the first draw of each pass and every draw of six vertices
@@ -458,7 +467,10 @@ calls are in `installer/src/plat_win.c` and `installer/src/plat_linux.c`.
   on Linux `build/launcher/bin/Pluckomp` with `libSDL3.so.0` and `licenses/SDL3.txt` (system clang and SDL3 as
   `tools/setup_linux.sh` installs them; an RPATH of `$ORIGIN`). `--version` (default `VERSION`) and `--repo` (default
   `TheDemandingNinja/Pluckomp`, the repository whose releases it updates from) are built in; `--console` makes a
-  console program for debugging (Windows).
+  console program for debugging (Windows). The window draws everything itself, anti-aliased at the screen's pixel
+  density (`installer/src/draw.c`): text in Baloo 2 (`installer/fonts/`, SIL Open Font License) through stb_truetype
+  (`installer/src/third_party/`), and the garden art and icons painted at start from shapes in
+  `installer/src/art.c`, so the launcher carries no image files.
 - `python installer/toolchain.py --out build/launcher/toolchain` - the player's toolchain from the MSYS2 CLANG64
   packages pinned in `installer/toolchain.lock` (each checked against its SHA-256), with the licences in
   `share/licenses/`. `--cache DIR` keeps the downloaded packages; `--lock` resolves the packages again from the
@@ -544,6 +556,8 @@ For each install the launcher writes `work/extract.toml` from it for `tools/extr
   no window and exits 0 on success (logs in `logs/launcher.log` and `logs/task.log`). After `--`, extra arguments go
   to `pluckomp.exe` on play (`Pluckomp.exe --headless --do play -- --frames 400 --shot title.png`).
 - `--shot FILE.bmp` (with `--shot-after MS`) - save the window once, for docs.
+- `--preview-install [STEP]` - show the window as it looks during a first install, going round the real steps from
+  STEP (1-8) with made-up progress and log lines. Nothing runs and nothing is written; it is for checking the look.
 - `--after PID` - wait up to 15 s for that process to end before starting. A launcher that replaced itself starts the
   new one with its own PID, so the new one can rotate `logs/launcher.log` and remove the old exe and DLLs. If the log
   still cannot be moved, the new launcher appends to it instead of truncating it.

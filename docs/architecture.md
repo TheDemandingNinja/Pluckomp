@@ -108,13 +108,16 @@ One program the player keeps. It installs, starts and updates the game, all in t
   `launcher.toml` in the same folder. Nothing game-derived ever ships in a release.
 - Play: starts the game executable from that folder, with the profile in that folder.
 - Upscalers: FSR 1 and FSR 3.1 are built from source with the game. DLSS needs NVIDIA's `nvngx_dlss.dll`, which NVIDIA
-  licenses for distribution only inside an application under its terms, so no release carries it: the launcher's Settings panel
+  licenses for distribution only inside an application under its terms, so no release carries it: the launcher's Settings page
   downloads it, after the player confirms, from NVIDIA's repository, pinned and hash-checked, into `game/`.
 - Update: checks the repository's GitHub Releases for a newer version, downloads it, checks its hash, replaces its own
   files and rebuilds the game from the remembered paths. Saves (`profile/`) are kept. `shader-cache/` is kept too,
   because a new translator changes `pluckomp_xlate.id` and that already sets the stale entries aside.
-- Look: a stylized background behind the launcher's window. It has to be original art; nothing taken from the game or
-  its packaging goes in the repository. Until there is art, the launcher draws its own pattern (a placeholder).
+- Settings: the game's PC settings, by tab, from the same table the in-game page uses, written to the profile's
+  `settings.ini` for the next start.
+- Look: a sunlit garden seen from the ground, painted by the launcher at start (`installer/src/art.c`), under a
+  sidebar and pages of dark green glass, in a rounded font (Baloo 2). It has to be original art; nothing taken from
+  the game or its packaging goes in the repository.
 
 #### What a player's machine needs
 

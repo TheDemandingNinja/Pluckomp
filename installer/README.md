@@ -20,11 +20,15 @@ GitHub release.
 
 1. Download `Pluckomp-<version>-windows-x64.zip` from the project's GitHub Releases and unzip it into an empty folder.
 2. Run `Pluckomp.exe`.
-3. Press **Choose** next to *Base game*, *Update* and *Keys file* and pick your files.
-4. Press **Install**. The launcher downloads its build tools (about 190 MB, checked against their SHA-256), unpacks
+3. Open **Game files** in the sidebar, press **Choose** next to *Base game*, *Update 2.0.0* and *Keys* and pick your
+   files.
+4. Press **Install** (on that page, or the big yellow button). The launcher downloads its build tools (about 190 MB, checked against their SHA-256), unpacks
    the game data from your files, turns the game code into C and compiles it. The first install takes 20 to 30
-   minutes on a 10-core machine, longer on smaller ones; the window shows each step and the end of its log.
+   minutes on a 10-core machine, longer on smaller ones; the Home page shows each step and the end of its log.
 5. Press **Play**.
+
+The window works with the mouse, the keyboard (arrows, Enter, Escape, Q and E for tabs) or a gamepad (d-pad or left
+stick, A, B, the shoulder buttons for tabs).
 
 If a step fails, the window says which step and why: a missing or damaged keys file, a game version other than 2.0.0,
 not enough disk space or memory. The whole log is in `logs/task.log`.
@@ -50,17 +54,25 @@ Controls are in docs/building.md, Input: a gamepad (buttons by position, as on a
 ## Upscaling
 
 The game upscales its 3D with AMD FSR (built in, nothing to download). On an NVIDIA RTX graphics card it can use
-NVIDIA DLSS instead (experimental), which needs NVIDIA's `nvngx_dlss.dll`. Pluckomp does not ship that file: press
-**Settings** (top right), then **Download DLSS**. The launcher says what it will fetch (56 MB, version 310.9.16, from
+NVIDIA DLSS instead (experimental), which needs NVIDIA's `nvngx_dlss.dll`. Pluckomp does not ship that file: open
+**Settings**, the **Launcher** tab, and press **Download**. The launcher says what it will fetch (56 MB, version 310.9.16, from
 NVIDIA's own GitHub repository) and downloads it only when you confirm; **Read the license** opens NVIDIA's license for
 it. It checks the file's SHA-256 and puts it in `game/`. Once the file is there the button is blacked out. Pick the
 upscaler in the game: Options, PC Settings, Graphics.
 
-With the game closed, Settings also lets you cycle window modes and resolutions and type a frame limit
-from 30 to 240. Save display writes only your chosen fields to profile/settings.ini. Safe display restores a
-1280x720 window, 30 FPS and conservative graphics without touching saves, audio preferences or bindings. Reset
-settings asks first, then removes every setting from profile/settings.ini, bindings included, and keeps its comments
-and the saves.
+## Settings
+
+**Settings** has the game's PC settings by tab, the same ones as in the game (Options, PC Settings): Display,
+Graphics, Audio, Controls and General. Change a value with the arrows (or left and right), and on Frame limit type
+any number from 30 to 240. Changed values turn yellow; **Apply** saves them to `profile/settings.ini`, keeping
+anything else in it, and the game uses them the next time it starts. **Restore defaults** stages a tab's defaults. Key
+and button mapping stays in the game, which can listen for the keys. The page is read-only while the game runs.
+
+The **Launcher** tab has the DLSS download, a **Safe display** switch (on: a 1280x720 window, 30 FPS and
+conservative graphics, for when the game shows nothing; off: your own display settings come back; saves, audio and
+bindings are not touched), **Reset all settings** (asks first, then
+removes every setting from `profile/settings.ini`, bindings included, and keeps its comments and the saves) and a
+button that opens the profile folder.
 
 ## Update
 
@@ -95,7 +107,8 @@ To uninstall, delete the folder (copy `profile/` first if you want to keep your 
 
 ## Background
 
-The window's background is `installer/art/background.png` (2000 x 1236), built into `Pluckomp.exe`. A
-`background.png` next to `Pluckomp.exe` replaces it; it is stretched over the window, so give it the window's shape
-(1100 x 680, or larger at the same ratio for high-DPI screens). Any art for it has to be original: nothing taken from
-the game or its packaging goes in the repository.
+The window's garden scene is painted by the launcher when it starts (`installer/src/art.c`), at your screen's pixel
+density, so it carries no image file. A `background.png` next to `Pluckomp.exe` replaces it; it is stretched over the
+window, so give it the window's shape (1280 x 720, or larger at the same ratio for high-DPI screens). Any art in the
+repository has to be original: nothing taken from the game or its packaging goes in it. The font is Baloo 2
+(`installer/fonts/`, SIL Open Font License 1.1).

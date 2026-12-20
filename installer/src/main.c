@@ -1,13 +1,16 @@
-// The launcher's window: a drawn background, the three file choices, Play / Install / Update, the progress of the
-// running task and the end of its log, and a Settings panel (startup display, Reset settings, NVIDIA DLSS). Also a
-// headless mode for scripts and tests:
+// The launcher's window: the garden art (art.c), a sidebar with Play and the pages, and three pages: Home (what the
+// launcher is doing: ready, the running task's progress and log, an error), Game files (the three file choices and
+// Install) and Settings (the game's PC settings by tab, prefs.c, and a Launcher tab with NVIDIA DLSS, Safe display and
+// Reset). The mouse, the keyboard and a gamepad all work it. Also a headless mode for scripts and tests:
 //
 //   Pluckomp.exe (Pluckomp on Linux)               the window
 //   Pluckomp.exe --do TASK                         start that task in the window: install, update, check, play, dlss
 //   Pluckomp.exe --headless --do TASK              no window; the exit code says how it went (log: logs/)
 //   ... -- ARGS                                    with play: extra arguments for the game
 //   --shot FILE.bmp [--shot-after MS]              save the window once to a BMP (for docs and checks)
-//   --settings                                     open the settings panel at start
+//   --page home|files|settings [--tab N]           open that page (and Settings tab, 0 Display .. 5 Launcher) at start
+//   --settings                                     the same as --page settings --tab 5 (the Launcher tab)
+//   --preview-install [STEP]                       show made-up install progress from STEP (1-8); nothing runs
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
 #include "launcher.h"
 #include "../../runtime/settings_ini.h"
@@ -17,182 +20,122 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define W 1100
-#define H 680
+#define W 1280
+#define H 720
 
 static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
 static SDL_Texture *g_bg;
-static const char *g_bg_note;   // a line at the foot of the window when the built-in art is not the one shown
-static float g_mx, g_my;
-static int g_click;
+static int g_bg_file;   // the background is background.png from the launcher's folder
 static const char *g_shot;
 static Uint64 g_shot_at;
 
-// ---- background: background.png next to the launcher, else the art built in (art.c), else a pattern drawn here.
-// The image is stretched over the 1100 x 680 window, so it should have that shape; a larger one (the built-in art is
-// 2000 x 1236) stays sharp on a high-DPI screen, where the fixed-size window has more pixels.
+// ---- colours: deep leaf-green glass over the garden, a sunny yellow for what to press, the flowers' colours for
+// the file kinds.
+static const SDL_Color C_TEXT = {246, 250, 238, 255}, C_DIM = {184, 214, 190, 255}, C_FAINT = {128, 166, 140, 255},
+                       C_LEAF = {146, 222, 82, 255}, C_LEAF_DARK = {18, 46, 24, 255}, C_GOLD = {255, 210, 63, 255},
+                       C_GOLD_TOP = {255, 224, 110, 255}, C_GOLD_BOT = {248, 184, 34, 255},
+                       C_GOLD_INK = {52, 36, 4, 255}, C_RED = {238, 84, 70, 255}, C_BLUE = {86, 146, 240, 255},
+                       C_AMBER = {255, 196, 92, 255}, C_LINE = {255, 255, 255, 26};
 
-static uint32_t rng_state = 0x9E3779B9u;
-static float rnd(void) {
-    rng_state ^= rng_state << 13;
-    rng_state ^= rng_state >> 17;
-    rng_state ^= rng_state << 5;
-    return (float)(rng_state & 0xFFFFFF) / (float)0x1000000;
+static SDL_Color alpha(SDL_Color c, int a) { return (SDL_Color){c.r, c.g, c.b, (Uint8)a}; }
+
+// ---- input: the mouse, and the keyboard and gamepad as moves between focusable controls
+
+static float g_mx = -1, g_my = -1;
+static int g_click, g_rclick, g_moved;
+enum { NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_OK, NAV_BACK, NAV_TAB_PREV, NAV_TAB_NEXT };
+static int g_nav[16], g_nav_n;
+static int g_kb;             // the last input was the keyboard or a gamepad: draw the focus ring
+static int g_focus;          // the focused control, by its order this frame
+static int g_fcount, g_fcount_last;
+static int g_activate, g_step;   // this frame: OK on the focused control; Left / Right on it
+static int g_digit = -2;         // a digit typed this frame (-1 Backspace), for the frame limit
+
+static int hit(SDL_FRect r) { return g_mx >= r.x && g_mx < r.x + r.w && g_my >= r.y && g_my < r.y + r.h; }
+
+// A focusable control's number this frame; the mouse moving over it focuses it.
+static int focus_id(SDL_FRect r) {
+    int id = g_fcount++;
+    if (g_moved && hit(r)) g_focus = id, g_kb = 0;
+    return id;
 }
 
-static void fill_poly(const SDL_FPoint *pts, int n, SDL_FColor c) {
-    SDL_Vertex v[130];
-    int idx[390], k = 0;
-    if (n > 128) n = 128;
-    float cx = 0, cy = 0;
-    for (int i = 0; i < n; i++) cx += pts[i].x, cy += pts[i].y;
-    v[0] = (SDL_Vertex){{cx / (float)n, cy / (float)n}, c, {0, 0}};
-    for (int i = 0; i < n; i++) v[i + 1] = (SDL_Vertex){pts[i], c, {0, 0}};
-    for (int i = 0; i < n; i++) idx[k++] = 0, idx[k++] = 1 + i, idx[k++] = 1 + (i + 1) % n;
-    SDL_RenderGeometry(g_ren, NULL, v, n + 1, idx, k);
+// ---- modal dialogs, drawn in the window
+
+enum { MODAL_NONE, MODAL_DLSS, MODAL_RESET, MODAL_LEAVE, MODAL_QUIT, MODAL_RESULT };
+static struct {
+    int what;
+    char title[96], text[700];
+    const char *btn[3];
+    int n, primary, cancel, focus;
+} g_modal;
+static int g_quit;
+
+static void modal(int what, const char *title, const char *text, const char *b0, const char *b1, const char *b2,
+                  int primary, int cancel) {
+    g_modal.what = what;
+    str_copy(g_modal.title, sizeof g_modal.title, title);
+    str_copy(g_modal.text, sizeof g_modal.text, text);
+    g_modal.btn[0] = b0, g_modal.btn[1] = b1, g_modal.btn[2] = b2;
+    g_modal.n = b2 ? 3 : b1 ? 2 : 1;
+    g_modal.primary = primary, g_modal.cancel = cancel, g_modal.focus = primary;
 }
 
-static void leaf(float x, float y, float len, float wid, float ang, SDL_FColor c) {
-    SDL_FPoint p[64];
-    int n = 0;
-    float ca = cosf(ang), sa = sinf(ang);
-    for (int side = 0; side < 2; side++)
-        for (int i = 0; i < 32; i++) {
-            float t = side ? 1.0f - (float)i / 31.0f : (float)i / 31.0f;
-            float lx = (t - 0.5f) * len, ly = (side ? -1.0f : 1.0f) * wid * sinf((float)M_PI * t) * (1.0f - 0.35f * t);
-            p[n++] = (SDL_FPoint){x + lx * ca - ly * sa, y + lx * sa + ly * ca};
-        }
-    fill_poly(p, n, c);
-    SDL_SetRenderDrawColorFloat(g_ren, c.r * 0.7f, c.g * 0.8f, c.b * 0.7f, c.a * 1.2f);
-    SDL_RenderLine(g_ren, x - 0.5f * len * ca, y - 0.5f * len * sa, x + 0.45f * len * ca, y + 0.45f * len * sa);
+// ---- toast: a short line that says what just happened
+
+static char g_toast[160];
+static Uint64 g_toast_until;
+static int g_toast_bad;
+static void toast(int bad, const char *msg) {
+    str_copy(g_toast, sizeof g_toast, msg);
+    g_toast_until = SDL_GetTicks() + 3500;
+    g_toast_bad = bad;
 }
 
-static void disc(float x, float y, float r, SDL_FColor c) {
-    SDL_FPoint p[40];
-    for (int i = 0; i < 40; i++) p[i] = (SDL_FPoint){x + r * cosf((float)i * 6.2832f / 40), y + r * sinf((float)i * 6.2832f / 40)};
-    fill_poly(p, 40, c);
+// ---- widgets
+
+enum { BTN_PRIMARY, BTN_GLASS, BTN_GHOST, BTN_DANGER };
+
+static void card(SDL_FRect r, float radius) {
+    draw_shadow(r, radius, 26, 10, (SDL_Color){0, 12, 6, 110});
+    draw_rrect_grad(r, radius, (SDL_Color){18, 48, 40, 222}, (SDL_Color){10, 30, 26, 234});
+    draw_rrect_line(r, radius, 1, (SDL_Color){255, 255, 255, 24});
 }
 
-static void make_background(void) {
-    char art[PATH_CAP];
-    path_join(art, sizeof art, g_dir, "background.png");
-    for (int from_file = file_exists(art); from_file >= 0; from_file--) {
-        SDL_Surface *s = from_file ? SDL_LoadPNG(art)
-                                   : SDL_LoadPNG_IO(SDL_IOFromConstMem(art_background_png, art_background_png_size), true);
-        if (!s) {
-            launcher_log("background: %s: %s", from_file ? art : "built-in art", SDL_GetError());
-            continue;
-        }
-        g_bg = SDL_CreateTextureFromSurface(g_ren, s);
-        SDL_DestroySurface(s);
-        if (g_bg) {
-            SDL_SetTextureScaleMode(g_bg, SDL_SCALEMODE_LINEAR);
-            g_bg_note = from_file ? "Background: background.png" : NULL;
-            return;
-        }
-    }
-    g_bg_note = "Background: a pattern drawn by the launcher (the built-in art did not load)";
-    g_bg = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, W, H);
-    SDL_SetRenderTarget(g_ren, g_bg);
-    SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
-    // Dusk over a meadow: deep teal above, moss green below.
-    SDL_Vertex sky[4] = {{{0, 0}, {0.05f, 0.16f, 0.20f, 1}, {0, 0}}, {{W, 0}, {0.08f, 0.20f, 0.28f, 1}, {0, 0}},
-                         {{W, H}, {0.10f, 0.26f, 0.12f, 1}, {0, 0}}, {{0, H}, {0.07f, 0.22f, 0.10f, 1}, {0, 0}}};
-    int quad[6] = {0, 1, 2, 0, 2, 3};
-    SDL_RenderGeometry(g_ren, NULL, sky, 4, quad, 6);
-    for (int i = 0; i < 70; i++)   // far, faint pollen
-        disc(rnd() * W, rnd() * H * 0.7f, 1 + rnd() * 2.5f, (SDL_FColor){1.0f, 0.95f, 0.7f, 0.10f + 0.15f * rnd()});
-    for (int i = 0; i < 150; i++) {   // leaves, larger and brighter towards the bottom
-        float y = H * (0.25f + 0.85f * rnd()), depth = y / H;
-        float len = 30 + 120 * depth * rnd() + 20 * depth, g = 0.35f + 0.45f * rnd();
-        SDL_FColor c = {0.15f + 0.35f * rnd() * depth, g, 0.10f + 0.12f * rnd(), 0.18f + 0.45f * depth};
-        leaf(rnd() * W, y, len, len * (0.18f + 0.12f * rnd()), -1.9f + 0.9f * rnd() + (rnd() < 0.5f ? 0 : 0.6f), c);
-    }
-    const SDL_FColor buds[3] = {{0.92f, 0.30f, 0.25f, 0.75f}, {0.98f, 0.82f, 0.25f, 0.75f}, {0.35f, 0.55f, 0.95f, 0.75f}};
-    for (int i = 0; i < 26; i++) {   // little round buds on stalks
-        float x = rnd() * W, y = H * (0.55f + 0.45f * rnd()), r = 4 + 6 * rnd();
-        SDL_FColor c = buds[i % 3];
-        SDL_SetRenderDrawColorFloat(g_ren, 0.25f, 0.45f, 0.18f, 0.7f);
-        SDL_RenderLine(g_ren, x, y, x + 3 - 6 * rnd(), y + 20 + 30 * rnd());
-        disc(x, y, r, c);
-        disc(x - r * 0.3f, y - r * 0.3f, r * 0.35f, (SDL_FColor){1, 1, 1, 0.35f});
-    }
-    SDL_SetRenderTarget(g_ren, NULL);
+static void focus_ring(SDL_FRect r, float radius) {
+    draw_rrect_line((SDL_FRect){r.x - 4, r.y - 4, r.w + 8, r.h + 8}, radius + 4, 2.5f, C_GOLD);
 }
 
-// ---- drawing helpers (SDL's 8x8 debug font, scaled)
-
-static void text(float x, float y, float scale, SDL_Color c, const char *s) {
-    SDL_SetRenderScale(g_ren, scale, scale);
-    SDL_SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
-    SDL_RenderDebugText(g_ren, x / scale, y / scale, s);
-    SDL_SetRenderScale(g_ren, 1, 1);
-}
-
-// Text straight on the background art (the title): a dark copy beneath, offset down-right, keeps it readable on the
-// bright sky.
-static void text_shadow(float x, float y, float scale, SDL_Color c, const char *s) {
-    float d = scale > 3 ? 4 : 2;
-    text(x + d, y + d, scale, (SDL_Color){15, 35, 25, 190}, s);
-    text(x, y, scale, c, s);
-}
-
-static void text_fit(float x, float y, float scale, SDL_Color c, const char *s, int max_chars) {
-    char tmp[512];
-    size_t n = strlen(s);
-    if ((int)n <= max_chars || max_chars < 4) {
-        text(x, y, scale, c, s);
-        return;
-    }
-    // Keep the end of a long path: the file name matters more than the drive.
-    snprintf(tmp, sizeof tmp, "...%s", s + n - (size_t)(max_chars - 3));
-    text(x, y, scale, c, tmp);
-}
-
-static void rect(float x, float y, float w, float h, SDL_Color c) {
-    SDL_SetRenderDrawColor(g_ren, c.r, c.g, c.b, c.a);
-    SDL_RenderFillRect(g_ren, &(SDL_FRect){x, y, w, h});
-}
-
-static int button(float x, float y, float w, float h, const char *label, int enabled, int primary) {
-    int hover = enabled && g_mx >= x && g_mx < x + w && g_my >= y && g_my < y + h;
-    SDL_Color fill = !enabled ? (SDL_Color){60, 70, 64, 200}
-                     : primary ? (hover ? (SDL_Color){250, 205, 70, 255} : (SDL_Color){235, 185, 45, 255})
-                               : (hover ? (SDL_Color){90, 150, 100, 255} : (SDL_Color){62, 118, 76, 240});
-    rect(x, y, w, h, fill);
-    rect(x, y + h - 3, w, 3, (SDL_Color){0, 0, 0, 60});
-    float tw = (float)strlen(label) * 16;
-    SDL_Color tc = !enabled ? (SDL_Color){150, 160, 150, 255} : primary ? (SDL_Color){40, 30, 10, 255} : (SDL_Color){240, 250, 240, 255};
-    text(x + (w - tw) / 2, y + (h - 16) / 2, 2, tc, label);
-    return hover && g_click;
-}
-
-// Draws s wrapped at cols characters from (x, y), or only measures it when draw is 0; returns the number of lines.
-static int wrapped(float x, float y, float scale, SDL_Color c, const char *s, int cols, int max_lines, int draw) {
-    char line[256];
-    int lines = 0;
-    while (*s && lines < max_lines) {
-        const char *nl = strchr(s, '\n');
-        int n = (int)(nl ? nl - s : (long)strlen(s));
-        if (n > cols) {
-            n = cols;
-            for (int k = cols; k > cols / 2; k--)
-                if (s[k] == ' ') {
-                    n = k;
-                    break;
-                }
-        }
-        if (draw) {
-            snprintf(line, sizeof line, "%.*s", n, s);
-            text(x, y, scale, c, line);
-        }
-        y += 12 * scale;   // the 8 px glyphs and 4 px between lines
-        lines++;
-        s += n;
-        while (*s == ' ' || *s == '\n') s++;
-    }
-    return lines;
+// A button; returns 1 when pressed (a click, or OK while focused).
+static int button(SDL_FRect r, const char *label, int icon, int style, int enabled) {
+    int id = focus_id(r);
+    int focused = id == g_focus, hover = enabled && hit(r);
+    float rad = r.h / 2 < 14 ? r.h / 2 : 14;
+    if (style == BTN_PRIMARY) {
+        if (enabled) {
+            draw_shadow(r, rad, 10, 4, (SDL_Color){60, 40, 0, hover ? 120 : 80});
+            SDL_Color top = hover ? (SDL_Color){255, 234, 140, 255} : C_GOLD_TOP;
+            draw_rrect_grad(r, rad, top, C_GOLD_BOT);
+            draw_rrect_line(r, rad, 1, (SDL_Color){255, 248, 210, 120});
+        } else draw_rrect(r, rad, (SDL_Color){255, 255, 255, 22});
+    } else if (style == BTN_GLASS || style == BTN_DANGER) {
+        SDL_Color fill = style == BTN_DANGER ? (SDL_Color){238, 84, 70, (Uint8)(hover ? 70 : 38)}
+                                             : (SDL_Color){255, 255, 255, (Uint8)(hover ? 40 : 20)};
+        if (!enabled) fill = (SDL_Color){255, 255, 255, 10};
+        draw_rrect(r, rad, fill);
+        draw_rrect_line(r, rad, 1, (SDL_Color){255, 255, 255, (Uint8)(enabled ? 34 : 14)});
+    } else if (hover) draw_rrect(r, rad, (SDL_Color){255, 255, 255, 26});
+    if (focused && g_kb && enabled) focus_ring(r, rad);
+    SDL_Color ink = !enabled ? alpha(C_FAINT, 200) : style == BTN_PRIMARY ? C_GOLD_INK
+                    : style == BTN_DANGER ? (SDL_Color){255, 200, 190, 255} : C_TEXT;
+    float size = r.h >= 50 ? 20 : 17, tw = text_width(size, label), iw = icon >= 0 ? size + 8 : 0;
+    float x = r.x + (r.w - tw - iw) / 2;
+    if (icon >= 0) draw_icon(icon, x + size / 2, r.y + r.h / 2, size, ink);
+    text_draw(x + iw, text_base(r.y + r.h / 2, size), size, ink, label);
+    int pressed = enabled && ((g_click && hover) || (focused && g_activate));
+    if (pressed && focused) g_activate = 0;
+    return pressed;
 }
 
 // ---- file choices
@@ -222,10 +165,9 @@ static void choose(Pick what) {
     SDL_ShowOpenFileDialog(picked, (void *)(intptr_t)what, g_win, f, 2, NULL, what == PICK_UPDATE);
 }
 
-// ---- settings: the panel the Settings button opens, for now NVIDIA DLSS
+// ---- launcher settings: NVIDIA DLSS, Safe display, Reset
 
-static int g_ngx;             // the driver has NVIDIA's NGX core: DLSS can run on this PC
-static int g_settings_open;   // the settings panel is shown over the window
+static int g_ngx;   // the driver has NVIDIA's NGX core: DLSS can run on this PC
 
 static void set_dlss(const char *v) {
     SDL_LockMutex(g_status.mu);
@@ -235,105 +177,143 @@ static void set_dlss(const char *v) {
     launcher_log("DLSS: %s", v);
 }
 
-// The panel's Download button: says what will be fetched, from where and under whose license, and downloads only on
-// a yes (tasks.c do_dlss). The yes is kept in launcher.toml, so an install or update that finds the DLL gone fetches it
+// The Download button asks first: what will be fetched, from where and under whose license; it downloads only on a
+// yes (tasks.c do_dlss). The yes is kept in launcher.toml, so an install or update that finds the DLL gone fetches it
 // again (tasks.c ensure_dlss).
 static void ask_dlss(void) {
-    static const char msg[] =
-        "Download NVIDIA DLSS? The launcher fetches nvngx_dlss.dll " DLSS_VERSION " (56 MB) from NVIDIA's own "
-        "repository, github.com/NVIDIA/DLSS, checks its SHA-256 and puts it in game/. Pluckomp does not ship it; "
-        "NVIDIA's RTX SDK license applies to it.";
-    const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Download"},
-                                                {0, 2, "Read the license"},
-                                                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}};
-    SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, g_win, "Pluckomp: NVIDIA DLSS", msg, 3, buttons, NULL};
-    for (;;) {
-        int hit = 0;
-        if (!SDL_ShowMessageBox(&box, &hit)) {
-            launcher_log("DLSS question: %s", SDL_GetError());
-            return;
-        }
-        if (hit == 2) {
-            SDL_OpenURL(DLSS_LICENSE_URL);
-            continue;
-        }
-        if (hit == 1) {
-            set_dlss("yes");
-            task_start(TASK_DLSS);
-        }
-        return;
-    }
+    modal(MODAL_DLSS, "Download NVIDIA DLSS?",
+          "The launcher fetches nvngx_dlss.dll " DLSS_VERSION " (56 MB) from NVIDIA's own repository, "
+          "github.com/NVIDIA/DLSS, checks its SHA-256 and puts it in game/. Pluckomp does not ship it; NVIDIA's RTX "
+          "SDK license applies to it.",
+          "Download", "Read the license", "Cancel", 0, 2);
 }
 
-// Drawn over the window, which takes no clicks while it is open (frame).
-// A prelaunch edit changes only the fields the player chose. Other profile items, including custom
-// bindings and comments, survive. Read again at save time in case the game was running earlier.
-static const char *const modes[] = {"windowed", "borderless", "fullscreen"};
-static const char *const sizes[] = {"1280x720", "1280x800", "1600x900", "1920x1080", "2560x1440",
-                                     "3840x2160", "2560x1080", "3440x1440", "5120x1440"};
-static int launch_mode = -1, launch_size = -1, launch_fps;
-static const char *launch_note = "Only changed fields are saved. Safe display restores 720p.";
+// Safe display: a 1280x720 window at 30 FPS with the plainest graphics, for when the game shows nothing. Turning it
+// on keeps the values it replaces in profile/safe-display.ini; turning it off puts back each of those whose setting
+// still has its safe value, so a setting changed in the meantime keeps its new value. It is on while that file is
+// there. Other profile lines, bindings and comments stay (runtime/settings_ini.h ini_edit).
+static const CfgEdit SAFE[] = {
+    {"PLUCKOMP_WINDOW_MODE", "windowed"}, {"PLUCKOMP_WINDOW_SIZE", "1280x720"}, {"PLUCKOMP_FPS_LIMIT", "30"},
+    {"PLUCKOMP_VK_PRESENT", "fifo"},      {"PLUCKOMP_GAME_ASPECT", "16:9"},     {"PLUCKOMP_ASPECT", "fit"},
+    {"PLUCKOMP_SCENE_SCALE", "100"},      {"PLUCKOMP_UPSCALER", "game"},        {"PLUCKOMP_DYNAMIC_RES", "0"},
+    {"PLUCKOMP_BRIGHTNESS", "100"},       {"PLUCKOMP_SATURATION", "100"},
+};
+#define SAFE_N (int)(sizeof SAFE / sizeof *SAFE)
 
-static void reset_launch_form(void) {
-    launch_mode = launch_size = -1;
-    launch_fps = 0;
+static void safe_backup_path(char *out, size_t cap) { path_join(out, cap, g_dir, "profile/safe-display.ini"); }
+
+static int safe_display_on(void) {
+    char path[PATH_CAP];
+    safe_backup_path(path, sizeof path);
+    return file_exists(path);
 }
 
-static int save_launch_settings(int safe) {
-    char folder[PATH_CAP], path[PATH_CAP], fps[16];
+// Writes edits into profile/settings.ini; 1 when it did.
+static int edit_settings(const CfgEdit *edits, int n) {
+    char folder[PATH_CAP], path[PATH_CAP];
     path_join(folder, sizeof folder, g_dir, "profile");
     path_join(path, sizeof path, folder, "settings.ini");
     if (mkdirs(folder)) return 0;
     size_t len = 0;
     char *old = read_file(path, &len);
-    if ((!old && file_exists(path)) || (old && memchr(old, 0, len))) { free(old); return 0; }
-    CfgEdit changes[12];
-    int n = 0;
-    if (safe) {
-        changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_MODE", "windowed"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_SIZE", "1280x720"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_FPS_LIMIT", "30"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_VK_PRESENT", "fifo"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_GAME_ASPECT", "16:9"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_ASPECT", "fit"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_SCENE_SCALE", "100"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_UPSCALER", "game"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_DYNAMIC_RES", "0"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_BRIGHTNESS", "100"};
-        changes[n++] = (CfgEdit){"PLUCKOMP_SATURATION", "100"};
-    } else {
-        if (launch_mode >= 0) changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_MODE", modes[launch_mode]};
-        if (launch_size >= 0) changes[n++] = (CfgEdit){"PLUCKOMP_WINDOW_SIZE", sizes[launch_size]};
-        if (launch_fps) {
-            snprintf(fps, sizeof fps, "%d", launch_fps);
-            changes[n++] = (CfgEdit){"PLUCKOMP_FPS_LIMIT", fps};
-        }
+    if ((!old && file_exists(path)) || (old && memchr(old, 0, len))) {
+        free(old);
+        return 0;
     }
-    char *out = ini_edit(old, len, changes, n, &len);
+    char *out = ini_edit(old, len, edits, n, &len);
     int ok = out && !write_file_atomic(path, out, len);
     free(out);
     free(old);
     return ok;
 }
 
-// Reset game settings: asks first, then removes every setting from profile/settings.ini (the PC Settings page's, the
-// launcher's and bindings) and keeps comments and other lines (runtime/settings_ini.h ini_reset). 1 when it reset,
-// 0 when the player cancelled, -1 when the file could not be read or written; *count is the number removed.
+// 1 when Safe display is now as asked.
+static int set_safe_display(int on) {
+    char backup[PATH_CAP];
+    safe_backup_path(backup, sizeof backup);
+    prefs_load();
+    if (on) {
+        // The backup holds one `PLUCKOMP_NAME = value` line per safe setting; an empty value means it was not set.
+        char text[2048];
+        size_t len = (size_t)snprintf(text, sizeof text, "# Settings Safe display replaced; the launcher puts them back when it is turned off.\n");
+        for (int i = 0; i < SAFE_N; i++) {
+            const char *v = prefs_file_value(SAFE[i].name);
+            len += (size_t)snprintf(text + len, sizeof text - len, "%s = %s\n", SAFE[i].name, v ? v : "");
+        }
+        if (write_file_atomic(backup, text, len)) return 0;
+        if (!edit_settings(SAFE, SAFE_N)) {
+            SDL_RemovePath(backup);
+            return 0;
+        }
+        return 1;
+    }
+    size_t len = 0;
+    char *text = read_file(backup, &len);
+    static char vals[SAFE_N][64];
+    CfgEdit edits[SAFE_N];
+    int n = 0;
+    for (char *line = text, *next; line && *line; line = next) {
+        next = line + strcspn(line, "\n");
+        if (*next) *next++ = 0;
+        char *eq = strstr(line, " = ");
+        if (line[0] == '#' || !eq) continue;
+        *eq = 0;
+        for (int i = 0; i < SAFE_N; i++) {
+            if (strcmp(line, SAFE[i].name)) continue;
+            const char *now = prefs_file_value(SAFE[i].name);
+            if (!now || strcmp(now, SAFE[i].value)) break;   // changed since: the new value stays
+            str_copy(vals[n], sizeof vals[n], eq + 3);
+            vals[n][strcspn(vals[n], "\r")] = 0;
+            edits[n] = (CfgEdit){SAFE[i].name, vals[n]};
+            n++;
+            break;
+        }
+    }
+    free(text);
+    if (n && !edit_settings(edits, n)) return 0;
+    SDL_RemovePath(backup);
+    return 1;
+}
+
+// A switch, as on a phone: returns 1 when flipped (a click, OK, or left / right towards the other side).
+static int toggle(SDL_FRect r, int on, int enabled) {
+    int id = focus_id(r);
+    int focused = id == g_focus, hover = enabled && hit(r);
+    static float knob_at[64];   // eases the knob to its side; indexed by focus id
+    float *k = &knob_at[id & 63], want = on ? 1.f : 0.f;
+    *k += (want - *k) * 0.3f;
+    if (SDL_fabsf(want - *k) < 0.01f) *k = want;
+    SDL_Color off_c = {255, 255, 255, (Uint8)(hover ? 46 : 30)};
+    SDL_Color on_top = {176, 236, 104, 255}, on_bot = {112, 196, 60, 255};
+    if (!enabled) off_c.a = 14, on_top.a = on_bot.a = 90;
+    if (*k > 0.5f) draw_rrect_grad(r, r.h / 2, on_top, on_bot);
+    else draw_rrect(r, r.h / 2, off_c);
+    draw_rrect_line(r, r.h / 2, 1, (SDL_Color){255, 255, 255, (Uint8)(enabled ? 40 : 16)});
+    float rad = r.h / 2 - 4, cx = r.x + 4 + rad + *k * (r.w - 8 - 2 * rad), cy = r.y + r.h / 2;
+    draw_shadow((SDL_FRect){cx - rad, cy - rad, rad * 2, rad * 2}, rad, 6, 2, (SDL_Color){0, 20, 0, 90});
+    draw_circle(cx, cy, rad, enabled ? (SDL_Color){255, 255, 255, 255} : (SDL_Color){200, 210, 200, 160});
+    if (*k > 0.5f) draw_icon(ICON_CHECK, cx, cy, rad * 0.95f, C_LEAF_DARK);
+    if (focused && g_kb && enabled) focus_ring(r, r.h / 2);
+    int flip = enabled && ((g_click && hover) || (focused && g_activate) ||
+                           (focused && ((g_step > 0 && !on) || (g_step < 0 && on))));
+    if (focused && flip) g_activate = 0, g_step = 0;
+    return flip;
+}
+
+// Reset game settings (after the dialog's yes): removes every setting from profile/settings.ini (the PC Settings
+// page's, the launcher's and bindings) and keeps comments and other lines (runtime/settings_ini.h ini_reset). 1 when
+// it reset, -1 when the file could not be read or written; *count is the number removed.
 static int reset_game_settings(int *count) {
-    const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
-                                                {0, 1, "Reset"}};
-    SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, g_win, "Reset game settings",
-                              "Set every PC setting back to its default, including window, graphics, audio and control "
-                              "bindings? Your saves are not touched. This cannot be undone.", 2, buttons, NULL};
-    int hit = 0;
-    *count = 0;
-    if (!SDL_ShowMessageBox(&box, &hit) || hit != 1) return 0;
     char path[PATH_CAP];
+    *count = 0;
     path_join(path, sizeof path, g_dir, "profile/settings.ini");
     if (!file_exists(path)) return 1;
     size_t len = 0;
     char *old = read_file(path, &len);
-    if (!old || memchr(old, 0, len)) { free(old); return -1; }
+    if (!old || memchr(old, 0, len)) {
+        free(old);
+        return -1;
+    }
     char *out = ini_reset(old, len, count, &len);
     int ok = out && (!*count || !write_file_atomic(path, out, len));
     free(out);
@@ -341,65 +321,395 @@ static int reset_game_settings(int *count) {
     return ok ? 1 : -1;
 }
 
-static void launch_controls(float x, float y, int enabled, SDL_Color dim) {
-    text(x, y, 1.5f, dim, "Window mode       Resolution       FPS (type 30-240)");
-    y += 23;
-    if (button(x, y, 200, 38, launch_mode < 0 ? "Unchanged" : modes[launch_mode], enabled, 0))
-        launch_mode = launch_mode == 2 ? -1 : launch_mode + 1;
-    if (button(x + 216, y, 190, 38, launch_size < 0 ? "Unchanged" : sizes[launch_size], enabled, 0))
-        launch_size = launch_size + 1 == (int)(sizeof sizes / sizeof *sizes) ? -1 : launch_size + 1;
-    char fps[16] = "Unchanged";
-    if (launch_fps) snprintf(fps, sizeof fps, "%d", launch_fps);
-    if (button(x + 420, y, 45, 38, "-", enabled, 0))
-        launch_fps = launch_fps > 30 ? launch_fps - 1 : 0;
-    if (button(x + 471, y, 176, 38, fps, enabled, 0)) launch_fps = 0;
-    if (button(x + 653, y, 45, 38, "+", enabled, 0))
-        launch_fps = launch_fps < 30 ? 30 : launch_fps < 240 ? launch_fps + 1 : 240;
-    y += 50;
-    int valid = (!launch_fps || (launch_fps >= 30 && launch_fps <= 240)) &&
-                (launch_mode >= 0 || launch_size >= 0 || launch_fps);
-    int save = button(x, y, 220, 42, "Save display", enabled && valid, 1);
-    int safe = button(x + 236, y, 220, 42, "Safe display", enabled, 0);
-    if (save || safe) {
-        if (save_launch_settings(safe)) {
-            reset_launch_form();
-            launch_note = safe ? "Saved 720p windowed, 30 FPS and safe graphics." : "Display choices saved for the next start.";
-        } else launch_note = "Save failed. Check profile/settings.ini permissions.";
+// ---- pages
+
+enum { PAGE_HOME, PAGE_FILES, PAGE_SETTINGS };
+static int g_page = PAGE_HOME, g_leave_to = -1;
+static int g_tab;   // the Settings tab: 0 .. prefs_tabs() - 1, then the Launcher tab
+#define TAB_LAUNCHER prefs_tabs()
+#define SIDEBAR_FOCUS 6   // Play and the five sidebar items come first in the focus order
+
+static void go(int page) {
+    if (page == g_page) return;
+    if (g_page == PAGE_SETTINGS && prefs_pending_count()) {
+        g_leave_to = page;
+        char msg[200];
+        snprintf(msg, sizeof msg, "You changed %d setting%s. Apply saves them for the next time you play.",
+                 prefs_pending_count(), prefs_pending_count() == 1 ? "" : "s");
+        modal(MODAL_LEAVE, "Apply your changes?", msg, "Apply", "Discard", "Keep editing", 0, 2);
+        return;
     }
-    if (button(x + 472, y, 240, 42, "Reset settings", enabled, 0)) {
-        int count, r = reset_game_settings(&count);
-        if (r > 0) reset_launch_form();
-        if (r > 0) launch_note = count ? "Every game setting is back to its default." : "No settings were saved: all are at their defaults.";
-        else if (r < 0) launch_note = "Reset failed. Check profile/settings.ini permissions.";
-    }
-    text(x, y + 55, 1.5f, dim, enabled ? launch_note : "Close the game and wait for tasks to finish to edit.");
+    if (page == PAGE_SETTINGS) prefs_load();
+    prefs_typing_done();
+    g_page = page;
+    g_focus = page != PAGE_HOME ? SIDEBAR_FOCUS : g_focus < SIDEBAR_FOCUS ? g_focus : 0;
 }
 
-static void settings_panel(const Status *st) {
-    const float px = 170, py = 36, pw = W - 340, ph = 608;
-    const SDL_Color white = {240, 248, 240, 255}, dim = {175, 200, 180, 255}, gold = {250, 210, 90, 255};
-    rect(0, 0, W, H, (SDL_Color){0, 0, 0, 150});
-    rect(px, py, pw, ph, (SDL_Color){10, 28, 20, 245});
-    rect(px, py, pw, 4, gold);
-    text_shadow(px + 24, py + 22, 3, gold, "Launcher settings");
-    if (button(px + pw - 24 - 120, py + 18, 120, 36, "Close", 1, 0)) { g_settings_open = 0; reset_launch_form(); }
+static void set_tab(int t) {
+    int n = prefs_tabs() + 1;
+    g_tab = (t + n) % n;
+    prefs_typing_done();
+    g_focus = SIDEBAR_FOCUS;
+}
 
-    text(px + 24, py + 60, 1.5f, dim, "In game: Options, PC Settings, on the title screen or in the field.");
-    launch_controls(px + 24, py + 90, st->running == TASK_NONE, dim);
-    float y = py + 253;
-    text(px + 24, y, 2, white, "NVIDIA DLSS (experimental)");
-    y += 32;
-    const int cols = (int)((pw - 48) / 12);
-    y += 18 * (float)wrapped(px + 24, y, 1.5f, dim,
-                             "Upscales the game's 3D on NVIDIA RTX graphics cards. The game needs NVIDIA's "
-                             "nvngx_dlss.dll for it, which Pluckomp does not ship: Download fetches it (56 MB) from "
-                             "NVIDIA's GitHub repository and puts it in game/. Without it the game upscales with AMD "
-                             "FSR, which is built in. Pick the upscaler in the game: Options, PC Settings, Graphics.",
-                             cols, 8, 1);
-    y += 14;
-    // Any nvngx_dlss.dll in game/ counts, the launcher's or one the player put there.
+// ---- the sidebar
+
+static void logo(float x, float y) {
+    draw_shadow((SDL_FRect){x, y, 56, 56}, 28, 10, 3, (SDL_Color){0, 20, 0, 90});
+    draw_rrect_grad((SDL_FRect){x, y, 56, 56}, 28, (SDL_Color){176, 236, 104, 255}, (SDL_Color){78, 166, 52, 255});
+    draw_icon(ICON_SPROUT, x + 28, y + 27, 36, (SDL_Color){255, 255, 250, 255});
+    text_draw(x + 72, text_base(y + 22, 40), 40, C_TEXT, "Pluckomp");
+    text_draw(x + 73, text_base(y + 50, 15), 15, C_DIM, "Pikmin 4 on PC, recompiled");
+}
+
+// A sidebar item: a page or an action. Returns 1 when chosen.
+static int nav_item(float y, float h, const char *label, int icon, int selected, int enabled, const char *badge) {
+    SDL_FRect r = {44, y, 320, h};
+    int id = focus_id(r), focused = id == g_focus, hover = enabled && hit(r);
+    if (selected) {
+        draw_rrect(r, 14, (SDL_Color){146, 222, 82, 42});
+        draw_rrect((SDL_FRect){r.x + 6, r.y + 12, 4, r.h - 24}, 2, C_LEAF);
+    } else if (hover) draw_rrect(r, 14, (SDL_Color){255, 255, 255, 22});
+    if (focused && g_kb && enabled) focus_ring(r, 14);
+    SDL_Color ink = !enabled ? C_FAINT : selected ? C_TEXT : (SDL_Color){224, 238, 226, 255};
+    draw_icon(icon, r.x + 36, r.y + h / 2, 22, selected ? C_LEAF : ink);
+    text_draw(r.x + 62, text_base(r.y + h / 2, 18), 18, ink, label);
+    if (badge) {
+        float bw = text_width(13, badge) + 18;
+        SDL_FRect b = {r.x + r.w - bw - 14, r.y + (h - 24) / 2, bw, 24};
+        draw_rrect(b, 12, C_GOLD);
+        text_center(b.x + bw / 2, b.y + 12, 13, C_GOLD_INK, badge);
+    }
+    int chosen = enabled && ((g_click && hover) || (focused && g_activate));
+    if (chosen && focused) g_activate = 0;
+    return chosen;
+}
+
+static int files_chosen(const Settings *se) { return se->base[0] && se->keys[0]; }
+
+static void sidebar(const Status *st, const Settings *se) {
+    SDL_FRect p = {24, 24, 360, 672};
+    card(p, 26);
+    logo(48, 50);
+    char ver[96];
+    snprintf(ver, sizeof ver, "Version %s", g_version);
+    float vw = text_width(13, ver) + 22;
+    draw_rrect((SDL_FRect){48, 128, vw, 26}, 13, (SDL_Color){255, 255, 255, 18});
+    text_center(48 + vw / 2, 141, 13, C_DIM, ver);
+    draw_rect((SDL_FRect){48, 172, 312, 1}, C_LINE);
+
+    int busy = st->running != TASK_NONE, installed = tasks_installed();
+    // Play: the main button. Before an install it installs (or leads to the file choices).
+    SDL_FRect pr = {44, 192, 320, 64};
+    const char *label = st->running == TASK_PLAY ? "Playing" : busy ? "Working..." : installed ? "Play"
+                        : files_chosen(se) ? "Install" : "Set up the game";
+    int icon = installed || busy ? ICON_PLAY : files_chosen(se) ? ICON_DOWNLOAD : ICON_SPROUT;
+    if (button(pr, label, icon, BTN_PRIMARY, !busy)) {
+        if (installed) task_start(TASK_PLAY);
+        else if (files_chosen(se)) task_start(TASK_INSTALL);
+        else go(PAGE_FILES);
+    }
+    if (st->running == TASK_PLAY) {   // a slow pulse while the game runs
+        float t = 0.5f + 0.5f * sinf((float)SDL_GetTicks() / 400.0f);
+        draw_rrect_line((SDL_FRect){pr.x - 3, pr.y - 3, pr.w + 6, pr.h + 6}, 17, 2, alpha(C_LEAF, (int)(80 + 120 * t)));
+    }
+
+    float y = 276;
+    if (nav_item(y, 50, "Home", ICON_SPROUT, g_page == PAGE_HOME, 1, NULL)) go(PAGE_HOME);
+    y += 56;
+    if (nav_item(y, 50, "Game files", ICON_CART, g_page == PAGE_FILES, 1, files_chosen(se) || installed ? NULL : "Start here"))
+        go(PAGE_FILES);
+    y += 56;
+    if (nav_item(y, 50, "Settings", ICON_GEAR, g_page == PAGE_SETTINGS, 1, NULL)) go(PAGE_SETTINGS);
+    y += 56;
+    char ul[64];
+    snprintf(ul, sizeof ul, "%s", st->update_available ? "Update" : st->running == TASK_CHECK ? "Checking..." : "Check for updates");
+    if (nav_item(y, 50, ul, st->update_available ? ICON_DOWNLOAD : ICON_REFRESH, 0, !busy,
+                 st->update_available ? st->latest : NULL))
+        task_start(st->update_available ? TASK_UPDATE : TASK_CHECK);
+    y += 56;
+    if (nav_item(y, 50, "Open folder", ICON_FOLDER, 0, 1, NULL)) plat_open_folder(g_dir);
+
+    text_wrap(48, 650, 312, 13, 18, C_FAINT,
+              "A fan-made recompilation. It builds from your own copy of Pikmin 4, and nothing leaves this PC.", 2, 1);
+}
+
+// ---- the task's state: ready, progress and log, an error, a notice
+
+static void dismiss_error(void) {
+    SDL_LockMutex(g_status.mu);
+    g_status.failed = 0;
+    g_status.error[0] = 0;
+    SDL_UnlockMutex(g_status.mu);
+}
+
+// Draws the running task's progress (and the end of its log) or its error in r; returns the height used.
+static float status_block(SDL_FRect r, const Status *st, int measure_only, int show_log) {
+    int busy = st->running != TASK_NONE;
+    float y = r.y;
+    if (st->failed) {
+        int n = text_wrap(0, 0, r.w - 70, 15, 21, C_TEXT, st->error, 7, 0);
+        float h = 64 + 21.0f * (float)n + 52;
+        if (measure_only) return h;
+        SDL_FRect b = {r.x, y, r.w, h};
+        draw_rrect(b, 18, (SDL_Color){120, 30, 24, 150});
+        draw_rrect_line(b, 18, 1, (SDL_Color){255, 140, 120, 70});
+        draw_circle(b.x + 30, b.y + 30, 16, C_RED);
+        draw_icon(ICON_ALERT, b.x + 30, b.y + 30, 22, (SDL_Color){255, 240, 236, 255});
+        text_draw(b.x + 56, text_base(b.y + 30, 20), 20, C_TEXT, "Something went wrong");
+        text_wrap(b.x + 56, b.y + 66, r.w - 70, 15, 21, (SDL_Color){255, 226, 218, 255}, st->error, 7, 1);
+        float by = b.y + h - 46;
+        if (button((SDL_FRect){b.x + 56, by, 170, 36}, "Open logs", ICON_FOLDER, BTN_GLASS, 1)) {
+            char logs[PATH_CAP];
+            path_join(logs, sizeof logs, g_dir, "logs");
+            plat_open_folder(logs);
+        }
+        if (button((SDL_FRect){b.x + 236, by, 120, 36}, "Dismiss", -1, BTN_GHOST, 1)) dismiss_error();
+        return h;
+    }
+    if (!busy) return 0;
+    int lines = show_log ? 5 : 0;
+    float h = 92 + (lines ? 14.0f + 19.0f * (float)lines : 0);
+    if (measure_only) return h;
+    char head[220];
+    if (st->step_n > 1) snprintf(head, sizeof head, "Step %d of %d", st->step_i, st->step_n);
+    else snprintf(head, sizeof head, "%s", st->running == TASK_PLAY ? "The game is running" : "Working");
+    text_draw(r.x, text_base(y + 12, 14), 14, C_LEAF, head);
+    char fit[256];
+    text_draw(r.x, text_base(y + 38, 22), 22, C_TEXT, text_fit(22, st->step, r.w - 80, 0, fit, sizeof fit));
+    if (st->frac >= 0) {
+        char pc[16];
+        snprintf(pc, sizeof pc, "%d%%", (int)(st->frac * 100 + 0.5f));
+        text_right(r.x + r.w, y + 38, 20, C_GOLD, pc);
+    }
+    SDL_FRect bar = {r.x, y + 62, r.w, 12};
+    draw_rrect(bar, 6, (SDL_Color){0, 0, 0, 90});
+    if (st->frac < 0) {   // unknown: a sliding segment
+        float t = (float)(SDL_GetTicks() % 1600) / 1600.0f, sw = 160;
+        draw_rrect_grad((SDL_FRect){bar.x + t * (bar.w - sw), bar.y, sw, bar.h}, 6, (SDL_Color){190, 240, 120, 255},
+                        (SDL_Color){96, 186, 60, 255});
+    } else if (st->frac > 0)
+        draw_rrect_grad((SDL_FRect){bar.x, bar.y, fmaxf(bar.w * st->frac, 12), bar.h}, 6, (SDL_Color){190, 240, 120, 255},
+                        (SDL_Color){96, 186, 60, 255});
+    if (lines) {
+        SDL_FRect lg = {r.x, y + 88, r.w, 14 + 19.0f * (float)lines};
+        draw_rrect(lg, 12, (SDL_Color){0, 0, 0, 70});
+        float ly = lg.y + 22;
+        for (int i = st->line_count - lines; i < st->line_count; i++, ly += 19) {
+            if (i < 0) continue;
+            text_draw(lg.x + 14, ly, 13, C_FAINT,
+                      text_fit(13, st->lines[(st->line_head + i) % LOG_LINES], lg.w - 28, 0, fit, sizeof fit));
+        }
+    }
+    return h;
+}
+
+static void page_home(const Status *st, const Settings *se) {
+    int busy = st->running != TASK_NONE, installed = tasks_installed();
+    // A card at the foot of the page, sized to what it says.
+    const float x = 408, w = 848, pad = 28;
+    SDL_FRect inner = {x + pad, 0, w - 2 * pad, 0};
+    float body = busy || st->failed ? status_block(inner, st, 1, 1) : 72;
+    float notice = st->notice[0] && !st->failed ? 34 : 0;
+    float h = body + notice + 2 * pad;
+    SDL_FRect c = {x, 696 - h, w, h};
+    card(c, 26);
+    inner.y = c.y + pad;
+    if (busy || st->failed) status_block(inner, st, 0, 1);
+    else {
+        float cy = inner.y + 36;
+        int ready = installed;
+        draw_circle(inner.x + 30, cy, 30, ready ? alpha(C_LEAF, 50) : alpha(C_GOLD, 46));
+        draw_icon(ready ? ICON_CHECK : ICON_SPROUT, inner.x + 30, cy, 30, ready ? C_LEAF : C_GOLD);
+        text_draw(inner.x + 78, text_base(cy - 13, 26), 26, C_TEXT, ready ? "Ready to play" : "Let's get you set up");
+        char sub[200];
+        if (ready) snprintf(sub, sizeof sub, "Version %s is installed. Your saves are kept in profile/.", g_version);
+        else snprintf(sub, sizeof sub, "%s", files_chosen(se) ? "Your files are chosen: Install builds the game (20 to 30 minutes the first time)."
+                                                              : "Choose your Pikmin 4 files and your console's keys, then install.");
+        text_draw(inner.x + 78, text_base(cy + 16, 15), 15, C_DIM, text_fit(15, sub, inner.w - 300, 0, (char[256]){0}, 256));
+        SDL_FRect b = {inner.x + inner.w - 200, cy - 24, 200, 48};
+        if (!ready && button(b, files_chosen(se) ? "Review files" : "Choose files", ICON_CART, BTN_GLASS, 1)) go(PAGE_FILES);
+        if (ready && button(b, "Settings", ICON_GEAR, BTN_GLASS, 1)) go(PAGE_SETTINGS);
+    }
+    if (notice) {
+        float ny = c.y + c.h - pad - 12;
+        draw_icon(ICON_CHECK, inner.x + 10, ny, 18, C_LEAF);
+        char fit[600];
+        text_draw(inner.x + 28, text_base(ny, 15), 15, C_LEAF, text_fit(15, st->notice, inner.w - 30, 0, fit, sizeof fit));
+    }
+}
+
+static void page_files(const Status *st, const Settings *se) {
+    SDL_FRect c = {408, 24, 848, 672};
+    card(c, 26);
+    int busy = st->running != TASK_NONE, installed = tasks_installed();
+    float x = c.x + 32, w = c.w - 64;
+    text_draw(x, text_base(c.y + 46, 30), 30, C_TEXT, "Game files");
+    text_draw(x, text_base(c.y + 80, 15), 15, C_DIM,
+              "Pluckomp builds the game from your own dump. Your files and keys never leave this PC.");
+
+    char upd[PATH_CAP * 2] = "";
+    for (int i = 0; i < se->update_count; i++) {
+        size_t k = strlen(upd);
+        snprintf(upd + k, sizeof upd - k, "%s%s", i ? " + " : "", se->updates[i]);
+    }
+    static const char *const labels[3] = {"Base game", "Update 2.0.0", "Keys"};
+    static const char *const hints[3] = {"NSP or XCI, from your cartridge or the eShop",
+                                         "NSP, not needed if merged into the base game",
+                                         "prod.keys, dumped from your own console"};
+    static const int icons[3] = {ICON_CART, ICON_LAYERS, ICON_KEY};
+    const SDL_Color tints[3] = {C_RED, C_BLUE, C_GOLD};
+    const char *vals[3] = {se->base, upd, se->keys};
+    float y = c.y + 110;
+    for (int i = 0; i < 3; i++, y += 92) {
+        SDL_FRect row = {x, y, w, 80};
+        draw_rrect(row, 18, (SDL_Color){255, 255, 255, 12});
+        draw_rrect_line(row, 18, 1, (SDL_Color){255, 255, 255, 16});
+        float cy = y + 40;
+        draw_circle(x + 40, cy, 24, alpha(tints[i], 60));
+        draw_icon(icons[i], x + 40, cy, 26, tints[i]);
+        if (vals[i][0]) {
+            draw_circle(x + 58, cy + 17, 10, C_LEAF);
+            draw_icon(ICON_CHECK, x + 58, cy + 17, 13, C_LEAF_DARK);
+        }
+        text_draw(x + 80, text_base(y + 22, 18), 18, C_TEXT, labels[i]);
+        float lw = text_width(18, labels[i]);
+        char fit[PATH_CAP];
+        text_draw(x + 92 + lw, text_base(y + 22, 13), 13, C_FAINT, text_fit(13, hints[i], w - 320 - lw, 0, fit, sizeof fit));
+        const char *v = vals[i][0] ? vals[i] : i == PICK_UPDATE ? "Not chosen (optional)" : "Not chosen";
+        text_draw(x + 80, text_base(y + 52, 15), 15, vals[i][0] ? C_DIM : alpha(C_FAINT, 220),
+                  text_fit(15, v, w - 260, 1, fit, sizeof fit));
+        if (button((SDL_FRect){x + w - 136, cy - 21, 120, 42}, "Choose", -1, BTN_GLASS, !busy)) choose((Pick)i);
+    }
+
+    // What the install needs, as three small facts.
+    static const char *const facts[3] = {"About 20 GB free disk space", "4 GB free memory (8 GB builds faster)",
+                                         "20 to 30 minutes the first time"};
+    float fx = x;
+    for (int i = 0; i < 3; i++) {
+        draw_icon(ICON_INFO, fx + 9, y + 12, 16, C_FAINT);
+        text_draw(fx + 24, text_base(y + 12, 14), 14, C_FAINT, facts[i]);
+        fx += text_width(14, facts[i]) + 52;
+    }
+
+    // The running task or its error; when there is none, the three steps from here to playing.
+    SDL_FRect sb = {x, y + 44, w, 0};
+    float need = status_block(sb, st, 1, 0);
+    if (need > 0 && sb.y + need < c.y + c.h - 92) status_block(sb, st, 0, 0);
+    else if (need <= 0) {
+        static const char *const steps[3][2] = {{"Choose your files", "Your dump and your keys"},
+                                                {"Install", "Builds a native PC game"},
+                                                {"Play", "Saves stay in profile/"}};
+        const SDL_Color dots[3] = {C_RED, C_GOLD, C_BLUE};
+        int done[3] = {files_chosen(se), installed, 0};
+        float sw = (w - 32) / 3, sy = y + 60;
+        for (int i = 0; i < 3; i++) {
+            float sx = x + (sw + 16) * (float)i;
+            SDL_FRect s = {sx, sy, sw, 76};
+            draw_rrect(s, 18, (SDL_Color){0, 0, 0, 50});
+            draw_circle(sx + 38, sy + 38, 20, done[i] ? C_LEAF : dots[i]);
+            if (done[i]) draw_icon(ICON_CHECK, sx + 38, sy + 38, 20, C_LEAF_DARK);
+            else {
+                char num[4];
+                snprintf(num, sizeof num, "%d", i + 1);
+                text_center(sx + 38, sy + 38, 20, i == 1 ? C_GOLD_INK : (SDL_Color){255, 255, 255, 255}, num);
+            }
+            text_draw(sx + 72, text_base(sy + 28, 18), 18, C_TEXT, steps[i][0]);
+            text_draw(sx + 72, text_base(sy + 52, 14), 14, C_FAINT, steps[i][1]);
+        }
+    }
+    SDL_FRect ib = {x + w - 260, c.y + c.h - 84, 260, 56};
+    int ready = files_chosen(se);
+    if (button(ib, installed ? "Rebuild" : "Install", installed ? ICON_REFRESH : ICON_DOWNLOAD,
+               installed ? BTN_GLASS : BTN_PRIMARY, !busy && ready))
+        task_start(TASK_INSTALL);
+    text_wrap(x, text_base(ib.y + 28, 14) - 9, w - 300, 14, 19, C_FAINT,
+              installed ? "Rebuild makes the game again from these files, keeping your saves and the shader cache."
+              : ready   ? "Install downloads the build tools (about 190 MB), unpacks your game and compiles it."
+                        : "Choose the base game and the keys to install. The update is needed unless merged in.",
+              2, 1);
+}
+
+// ---- Settings
+
+static void value_control(SDL_FRect r, int t, int k, int enabled, int focused) {
+    char buf[96];
+    const char *v = prefs_value(t, k, buf, sizeof buf);
+    int pending = prefs_pending(t, k), typing = prefs_typing(t, k);
+    SDL_FRect lb = {r.x, r.y + (r.h - 32) / 2, 32, 32}, rb = {r.x + r.w - 32, lb.y, 32, 32};
+    int i, n;
+    prefs_position(t, k, &i, &n);
+    for (int side = 0; side < 2; side++) {
+        SDL_FRect b = side ? rb : lb;
+        int can = enabled && (side ? i < n - 1 || i < 0 : i > 0 || i < 0);
+        int hv = can && hit(b);
+        draw_circle(b.x + 16, b.y + 16, 16, (SDL_Color){255, 255, 255, (Uint8)(hv ? 46 : focused && can ? 26 : 14)});
+        draw_icon(side ? ICON_RIGHT : ICON_LEFT, b.x + 16, b.y + 16, 16, can ? C_TEXT : alpha(C_FAINT, 120));
+        if (hv && g_click) prefs_step(t, k, side ? 1 : -1, 0);
+    }
+    SDL_Color ink = !enabled ? C_FAINT : typing ? C_GOLD : pending ? C_GOLD : C_TEXT;
+    char fit[96];
+    text_center(r.x + r.w / 2, r.y + r.h / 2 - 3, 17, ink, text_fit(17, v, r.w - 84, 0, fit, sizeof fit));
+    // Where the value sits in its list: a dot per choice, or a bar for long lists.
+    float tw = r.w - 110, tx = r.x + 55, ty = r.y + r.h - 7;
+    if (i >= 0 && n > 1) {
+        if (n <= 14) {
+            float gap = tw / (float)(n - 1);
+            if (gap > 14) gap = 14, tx = r.x + (r.w - gap * (float)(n - 1)) / 2;
+            for (int d = 0; d < n; d++)
+                draw_circle(tx + gap * (float)d, ty, d == i ? 3.0f : 2.0f,
+                            d == i ? (enabled ? (pending ? C_GOLD : C_LEAF) : C_FAINT) : (SDL_Color){255, 255, 255, 40});
+        } else {
+            draw_rrect((SDL_FRect){tx, ty - 2, tw, 4}, 2, (SDL_Color){255, 255, 255, 34});
+            draw_rrect((SDL_FRect){tx, ty - 2, fmaxf(tw * (float)i / (float)(n - 1), 4), 4}, 2,
+                       enabled ? (pending ? C_GOLD : C_LEAF) : C_FAINT);
+        }
+    }
+    // A click on the value steps forward and goes round.
+    SDL_FRect mid = {lb.x + 36, r.y, r.w - 72, r.h};
+    if (enabled && g_click && hit(mid)) prefs_step(t, k, 1, 1);
+}
+
+static void settings_rows(SDL_FRect area, int locked, char *help, size_t help_cap, int *help_warn) {
+    int t = g_tab;
+    // Rows 46 units apart, closer when the tab has more than fit (Controls).
+    float info = t == 3 ? 28 : 0, pitch = (area.h - info) / (float)(prefs_rows(t) ? prefs_rows(t) : 1);
+    if (pitch > 46) pitch = 46;
+    float y = area.y;
+    for (int k = 0; k < prefs_rows(t); k++, y += pitch) {
+        SDL_FRect r = {area.x, y, area.w, pitch - 4};
+        int id = focus_id(r), focused = id == g_focus;
+        const char *unused = prefs_unused(t, k);
+        int enabled = !locked && !unused, hover = hit(r);
+        if (focused || hover) draw_rrect(r, 12, (SDL_Color){255, 255, 255, (Uint8)(focused ? 22 : 14)});
+        if (focused && g_kb) draw_rrect_line(r, 12, 1.5f, alpha(C_GOLD, 200));
+        int pending = prefs_pending(t, k);
+        if (pending) draw_circle(r.x + 12, r.y + r.h / 2, 4, C_GOLD);
+        text_draw(r.x + 26, text_base(r.y + r.h / 2, 18), 18, unused ? C_FAINT : pending ? (SDL_Color){255, 236, 170, 255} : C_TEXT,
+                  prefs_label(t, k));
+        value_control((SDL_FRect){r.x + r.w - 360, r.y, 350, r.h}, t, k, enabled, focused);
+        if (focused && enabled) {
+            if (g_step) prefs_step(t, k, g_step, 0), g_step = 0;
+            if (g_activate) prefs_step(t, k, 1, 1), g_activate = 0;
+            if (g_digit > -2) prefs_type(t, k, g_digit), g_digit = -2;
+        }
+        if (focused || (hover && !g_kb)) {
+            if (unused) str_copy(help, help_cap, unused), *help_warn = 1;
+            else prefs_help(t, k, help, help_cap), *help_warn = 0;
+        }
+    }
+    if (t == 3) {   // Controls: the bindings are mapped in the game, which captures the inputs
+        y += 2;
+        draw_icon(ICON_INFO, area.x + 16, y + 12, 16, C_FAINT);
+        text_draw(area.x + 32, text_base(y + 12, 14), 14, C_FAINT,
+                  "Key and button mapping is in the game: Options, PC Settings, Controls, Map controls.");
+    }
+}
+
+// The Launcher tab: things the launcher does at once rather than settings to apply.
+static void launcher_rows(SDL_FRect area, const Status *st, int locked, char *help, size_t help_cap) {
     char dll[PATH_CAP];
-    path_join(dll, sizeof dll, g_dir, "game/nvngx_dlss.dll");
+    path_join(dll, sizeof dll, g_dir, "game/nvngx_dlss.dll");   // any nvngx_dlss.dll counts, ours or the player's
     int have = file_exists(dll), busy = st->running != TASK_NONE;
     char progress[64] = "Downloading...";
     if (st->running == TASK_DLSS && st->frac >= 0)
@@ -409,122 +719,337 @@ static void settings_panel(const Status *st) {
 #else
     const char *no_ngx = "Not offered on Linux yet: the game upscales with FSR.";
 #endif
-    const char *status = have      ? "Installed: game/nvngx_dlss.dll is there."
-                         : !g_ngx  ? no_ngx
-                         : st->running == TASK_DLSS ? progress
-                         : st->failed ? "Download failed: close this to see why."
-                                   : "Not downloaded.";
-    text(px + 24, y, 2, have ? (SDL_Color){170, 240, 160, 255} : dim, status);
-    y += 36;
-    int ok = g_ngx && !have && !busy;
-    float bx = px + 24, bw = 300, bh = 48;
-    if (have) {   // blacked out: there is nothing to download
-        rect(bx, y, bw, bh, (SDL_Color){0, 0, 0, 235});
-        text(bx + (bw - 14 * 16) / 2, y + (bh - 16) / 2, 2, (SDL_Color){110, 115, 110, 255}, "DLSS installed");
-    } else if (button(bx, y, bw, bh, "Download DLSS", ok, 1)) ask_dlss();
-    if (button(bx + bw + 16, y, 200, bh, "License", 1, 0)) SDL_OpenURL(DLSS_LICENSE_URL);
+    const char *dlss_state = have ? "Installed: game/nvngx_dlss.dll is in place."
+                             : !g_ngx ? no_ngx
+                             : st->running == TASK_DLSS ? progress
+                                                        : "Not downloaded. The game uses AMD FSR, which is built in.";
+    struct { const char *title, *desc; int icon; SDL_Color tint; } rows[] = {
+        {"NVIDIA DLSS (experimental)", dlss_state, ICON_DOWNLOAD, C_LEAF},
+        {"Safe display", safe_display_on()
+                             ? "On: a 1280 x 720 window at 30 FPS with VSync and plain graphics. Off puts your own display settings back."
+                             : "A 1280 x 720 window at 30 FPS with VSync and plain graphics, for when the game shows nothing.",
+         ICON_CHECK, C_BLUE},
+        {"Reset all settings", "Every PC setting back to its default, key bindings included. Your saves are kept.",
+         ICON_REFRESH, C_RED},
+        {"Profile folder", "Your saves and settings.ini.", ICON_FOLDER, C_GOLD},
+    };
+    float y = area.y;
+    for (int i = 0; i < 4; i++, y += 92) {
+        SDL_FRect r = {area.x, y, area.w, 80};
+        draw_rrect(r, 18, (SDL_Color){255, 255, 255, 12});
+        draw_rrect_line(r, 18, 1, (SDL_Color){255, 255, 255, 16});
+        draw_circle(r.x + 38, r.y + 40, 22, alpha(rows[i].tint, 56));
+        draw_icon(rows[i].icon, r.x + 38, r.y + 40, 22, rows[i].tint);
+        text_draw(r.x + 74, text_base(r.y + 26, 18), 18, C_TEXT, rows[i].title);
+        text_wrap(r.x + 74, r.y + 52, area.w - 360, 14, 18, i == 0 && have ? C_LEAF : C_DIM, rows[i].desc, 2, 1);
+        float bx = r.x + r.w - 16, by = r.y + 19;
+        if (i == 0) {
+            if (button((SDL_FRect){bx - 110, by, 110, 42}, "License", -1, BTN_GHOST, 1)) SDL_OpenURL(DLSS_LICENSE_URL);
+            if (have) {
+                SDL_FRect b = {bx - 270, by, 150, 42};
+                draw_rrect(b, 14, (SDL_Color){0, 0, 0, 120});
+                draw_icon(ICON_CHECK, b.x + 30, b.y + 21, 16, C_FAINT);
+                text_draw(b.x + 44, text_base(b.y + 21, 16), 16, C_FAINT, "Installed");
+            } else if (button((SDL_FRect){bx - 270, by, 150, 42}, "Download", ICON_DOWNLOAD, BTN_PRIMARY, g_ngx && !busy))
+                ask_dlss();
+        } else if (i == 1) {
+            int on = safe_display_on();
+            text_right(bx - 90, by + 21, 16, on ? C_LEAF : C_FAINT, on ? "On" : "Off");
+            if (toggle((SDL_FRect){bx - 76, by + 3, 76, 36}, on, !locked)) {
+                if (!set_safe_display(!on)) toast(1, "Could not write profile/settings.ini.");
+                else if (!on) toast(0, "Safe display is on: a 720p window at 30 FPS the next time you play.");
+                else toast(0, "Safe display is off: your own display settings are back.");
+                prefs_load();
+            }
+        } else if (i == 2) {
+            if (button((SDL_FRect){bx - 200, by, 200, 42}, "Reset...", -1, BTN_DANGER, !locked))
+                modal(MODAL_RESET, "Reset every setting?",
+                      "Every PC setting goes back to its default, including window, graphics, audio and key bindings. "
+                      "Your saves are not touched. This cannot be undone.",
+                      "Reset", "Cancel", NULL, 1, 1);
+        } else if (button((SDL_FRect){bx - 200, by, 200, 42}, "Open", ICON_FOLDER, BTN_GLASS, 1)) {
+            char prof[PATH_CAP];
+            path_join(prof, sizeof prof, g_dir, "profile");
+            mkdirs(prof);
+            plat_open_folder(prof);
+        }
+        if (hit(r)) str_copy(help, help_cap, rows[i].desc);
+    }
+}
+
+static void page_settings(const Status *st) {
+    SDL_FRect c = {408, 24, 848, 672};
+    card(c, 26);
+    int locked = st->running != TASK_NONE;
+    float x = c.x + 24, w = c.w - 48;
+    text_draw(x + 8, text_base(c.y + 46, 30), 30, C_TEXT, "Settings");
+    const char *state = locked ? (st->running == TASK_PLAY ? "Close the game to change settings here" : "Wait for the task to finish")
+                               : "Changes apply the next time you play";
+    float sw = text_width(14, state) + 40;
+    SDL_FRect chip = {x + w - sw, c.y + 30, sw, 30};
+    draw_rrect(chip, 15, locked ? (SDL_Color){255, 196, 92, 40} : (SDL_Color){255, 255, 255, 16});
+    draw_icon(locked ? ICON_ALERT : ICON_INFO, chip.x + 17, chip.y + 15, 15, locked ? C_AMBER : C_DIM);
+    text_draw(chip.x + 30, text_base(chip.y + 15, 14), 14, locked ? C_AMBER : C_DIM, state);
+
+    // The tabs: Q and E, or the shoulder buttons, go through them too.
+    float tx = x + 4, ty = c.y + 80;
+    for (int t = 0; t <= TAB_LAUNCHER; t++) {
+        const char *name = t == TAB_LAUNCHER ? "Launcher" : prefs_tab_name(t);
+        float tw = text_width(16, name) + 32;
+        SDL_FRect r = {tx, ty, tw, 38};
+        int on = t == g_tab, hv = hit(r);
+        if (on) draw_rrect_grad(r, 19, (SDL_Color){176, 236, 104, 255}, (SDL_Color){120, 200, 64, 255});
+        else if (hv) draw_rrect(r, 19, (SDL_Color){255, 255, 255, 26});
+        text_center(r.x + tw / 2, r.y + 19, 16, on ? C_LEAF_DARK : C_DIM, name);
+        if (hv && g_click && !on) set_tab(t);
+        tx += tw + 6;
+    }
+    if (g_kb) {
+        text_right(x + w - 4, ty + 19, 13, C_FAINT, "Q / E  or  LB / RB  switch tabs");
+    }
+    draw_rect((SDL_FRect){x, ty + 52, w, 1}, C_LINE);
+
+    char help[600] = "";
+    int warn = 0;
+    SDL_FRect area = {x, ty + 64, w, c.y + c.h - 128 - 8 - (ty + 64)};
+    if (g_tab == TAB_LAUNCHER) launcher_rows(area, st, locked, help, sizeof help);
+    else settings_rows(area, locked, help, sizeof help, &warn);
+
+    // The help for the row under the pointer or focus.
+    SDL_FRect hb = {x, c.y + c.h - 128, w, 56};
+    if (help[0]) {
+        draw_rrect(hb, 16, warn ? (SDL_Color){255, 196, 92, 26} : (SDL_Color){0, 0, 0, 60});
+        draw_icon(warn ? ICON_ALERT : ICON_INFO, hb.x + 24, hb.y + 18, 18, warn ? C_AMBER : C_LEAF);
+        text_wrap(hb.x + 44, hb.y + 23, hb.w - 60, 15, 20, warn ? (SDL_Color){255, 226, 170, 255} : C_DIM, help, 2, 1);
+    }
+
+    // Restore defaults, Discard, Apply.
+    float by = c.y + c.h - 64;
+    if (g_tab != TAB_LAUNCHER) {
+        if (button((SDL_FRect){x, by, 210, 44}, "Restore defaults", ICON_REFRESH, BTN_GHOST, !locked)) {
+            prefs_reset_tab(g_tab);
+            toast(0, "This tab's defaults are staged: Apply saves them.");
+        }
+        int pend = prefs_pending_count();
+        char al[48];
+        if (pend) snprintf(al, sizeof al, "Apply %d change%s", pend, pend == 1 ? "" : "s");
+        else snprintf(al, sizeof al, "All saved");
+        if (button((SDL_FRect){x + w - 230, by, 230, 44}, al, pend ? ICON_CHECK : -1, BTN_PRIMARY, pend && !locked)) {
+            if (prefs_apply()) toast(0, "Saved. Your settings apply the next time you play.");
+            else toast(1, "Could not write profile/settings.ini. Check that the folder is writable.");
+        }
+        if (pend && button((SDL_FRect){x + w - 360, by, 120, 44}, "Discard", -1, BTN_GHOST, 1)) prefs_discard();
+    } else
+        text_draw(x + 8, text_base(by + 22, 14), 14, C_FAINT, "These act at once. In the game: Options, PC Settings.");
+}
+
+// ---- the dialog and the toast over everything
+
+static void modal_answer(int b) {
+    int what = g_modal.what;
+    g_modal.what = MODAL_NONE;
+    if (what == MODAL_DLSS) {
+        if (b == 1) {
+            SDL_OpenURL(DLSS_LICENSE_URL);
+            g_modal.what = MODAL_DLSS;   // stays open, as before
+        } else if (b == 0) {
+            set_dlss("yes");
+            task_start(TASK_DLSS);
+        }
+    } else if (what == MODAL_RESET && b == 0) {
+        int count, r = reset_game_settings(&count);
+        if (r > 0) {   // with every setting at its default there is nothing for Safe display to put back
+            char backup[PATH_CAP];
+            safe_backup_path(backup, sizeof backup);
+            SDL_RemovePath(backup);
+        }
+        prefs_discard();
+        prefs_load();
+        if (r > 0) toast(0, count ? "Every setting is back to its default." : "Nothing to reset: every setting is at its default.");
+        else toast(1, "Reset failed. Check profile/settings.ini permissions.");
+    } else if (what == MODAL_LEAVE) {
+        int to = g_leave_to;
+        g_leave_to = -1;
+        if (b == 0 && !prefs_apply()) {
+            toast(1, "Could not write profile/settings.ini; your changes are kept.");
+            return;
+        }
+        if (b == 0) toast(0, "Saved. Your settings apply the next time you play.");
+        if (b == 1) prefs_discard();
+        if (b <= 1 && to >= 0) go(to);
+    } else if (what == MODAL_QUIT && b == 0) g_quit = 1;
+}
+
+static void draw_modal(void) {
+    draw_rect((SDL_FRect){0, 0, W, H}, (SDL_Color){0, 10, 4, 150});
+    float w = 560;
+    int lines = text_wrap(0, 0, w - 64, 16, 23, C_TEXT, g_modal.text, 8, 0);
+    float h = 150 + 23.0f * (float)lines;
+    SDL_FRect r = {(W - w) / 2, (H - h) / 2, w, h};
+    draw_shadow(r, 24, 40, 14, (SDL_Color){0, 0, 0, 160});
+    draw_rrect_grad(r, 24, (SDL_Color){24, 60, 48, 252}, (SDL_Color){14, 38, 32, 252});
+    draw_rrect_line(r, 24, 1, (SDL_Color){255, 255, 255, 34});
+    text_draw(r.x + 32, text_base(r.y + 42, 24), 24, C_TEXT, g_modal.title);
+    text_wrap(r.x + 32, r.y + 82, w - 64, 16, 23, C_DIM, g_modal.text, 8, 1);
+    float bx = r.x + r.w - 28;
+    for (int i = g_modal.n - 1; i >= 0; i--) {
+        float bw = text_width(17, g_modal.btn[i]) + 44;
+        SDL_FRect b = {bx - bw, r.y + r.h - 66, bw, 44};
+        int style = i == g_modal.primary ? (g_modal.what == MODAL_RESET || g_modal.what == MODAL_QUIT ? BTN_DANGER : BTN_PRIMARY)
+                                         : BTN_GHOST;
+        int hv = hit(b);
+        if (g_moved && hv) g_modal.focus = i, g_kb = 0;
+        // Drawn as a button, answered here: the dialog keeps its own focus.
+        int save_focus = g_focus, save_act = g_activate, save_click = g_click;
+        g_focus = -100, g_activate = 0, g_click = 0;
+        button(b, g_modal.btn[i], -1, style, 1);
+        g_focus = save_focus, g_activate = save_act, g_click = save_click;
+        if (g_kb && g_modal.focus == i) focus_ring(b, 14);
+        if (g_click && hv) {
+            g_click = 0;
+            modal_answer(i);
+            return;
+        }
+        bx -= bw + 10;
+    }
+    if (g_activate) {
+        g_activate = 0;
+        modal_answer(g_modal.focus);
+    }
+}
+
+static void draw_toast(void) {
+    if (!g_toast[0] || SDL_GetTicks() > g_toast_until) return;
+    float left = (float)(g_toast_until - SDL_GetTicks()), a = left < 400 ? left / 400 : 1;
+    float w = text_width(16, g_toast) + 64;
+    SDL_FRect r = {408 + (848 - w) / 2, 30, w, 44};
+    draw_shadow(r, 22, 16, 6, (SDL_Color){0, 0, 0, (Uint8)(120 * a)});
+    draw_rrect(r, 22, g_toast_bad ? (SDL_Color){120, 34, 28, (Uint8)(245 * a)} : (SDL_Color){24, 70, 40, (Uint8)(245 * a)});
+    draw_rrect_line(r, 22, 1, (SDL_Color){255, 255, 255, (Uint8)(40 * a)});
+    draw_icon(g_toast_bad ? ICON_ALERT : ICON_CHECK, r.x + 26, r.y + 22, 18, alpha(g_toast_bad ? C_RED : C_LEAF, (int)(255 * a)));
+    text_draw(r.x + 44, text_base(r.y + 22, 16), 16, alpha(C_TEXT, (int)(255 * a)), g_toast);
+}
+
+// ---- drifting pollen over the art
+
+static void pollen(void) {
+    float t = (float)SDL_GetTicks() / 1000.0f;
+    for (int i = 0; i < 34; i++) {
+        float ph = (float)i * 2.39996f, speed = 6 + (float)(i % 5) * 3;
+        float y = fmodf(700 - t * speed + (float)(i * 97 % 640), 700) + 10;
+        float x = 400 + fmodf((float)(i * 211 % 900) + sinf(t * 0.4f + ph) * 30, 880);
+        float r = 1.2f + (float)(i % 3) * 0.7f, tw = 0.6f + 0.4f * sinf(t * 1.3f + ph);
+        draw_circle(x, y, r * 4, (SDL_Color){255, 246, 200, (Uint8)(22 * tw)});
+        draw_circle(x, y, r, (SDL_Color){255, 250, 225, (Uint8)(190 * tw)});
+    }
 }
 
 // ---- the frame
 
+static void handle_nav(void) {
+    for (int i = 0; i < g_nav_n; i++) {
+        int n = g_nav[i];
+        g_kb = 1;
+        if (g_modal.what) {
+            if (n == NAV_LEFT || n == NAV_UP) g_modal.focus = (g_modal.focus + g_modal.n - 1) % g_modal.n;
+            else if (n == NAV_RIGHT || n == NAV_DOWN) g_modal.focus = (g_modal.focus + 1) % g_modal.n;
+            else if (n == NAV_OK) g_activate = 1;
+            else if (n == NAV_BACK) modal_answer(g_modal.cancel);
+            continue;
+        }
+        if (n == NAV_UP && g_focus > 0) g_focus--;
+        else if (n == NAV_DOWN && g_focus < g_fcount_last - 1) g_focus++;
+        else if (n == NAV_LEFT) g_step = -1;
+        else if (n == NAV_RIGHT) g_step = 1;
+        else if (n == NAV_OK) g_activate = 1;
+        else if (n == NAV_BACK && g_page != PAGE_HOME) go(PAGE_HOME);
+        else if (g_page == PAGE_SETTINGS && (n == NAV_TAB_PREV || n == NAV_TAB_NEXT))
+            set_tab(g_tab + (n == NAV_TAB_NEXT ? 1 : -1));
+    }
+    g_nav_n = 0;
+}
+
+// --preview-install: the window as it looks during a first install, going round the real steps (tasks.c
+// build_and_install) with made-up progress and log lines, to check the look. Nothing runs and nothing is written.
+static int g_preview;   // 0, or the step the preview starts at
+static Uint64 g_preview_t0;
+static void preview_install(Status *st) {
+    enum { PLAIN, FILES, CHUNKS, NINJA };
+    static const struct { const char *step; float secs; int kind; const char *lines[4]; } steps[] = {
+        {"Checking settings and space", 3, PLAIN, {"free disk 212.4 GB (need 60), memory 21.3 of 31.9 GB free"}},
+        {"Toolchain", 3, PLAIN, {"toolchain 3f9a1c2e7b4d8a10 is there", "work/src synced from versions/" PLUCKOMP_VERSION ": 0 files changed"}},
+        {"Checking the game files", 4, PLAIN, {"checking the update's version", "the base game and update 2.0.0 match"}},
+        {"Extracting the game data", 7, FILES, {0}},
+        {"Generating C from the game code", 8, CHUNKS, {0}},
+        {"Compiling the game", 14, NINJA, {0}},
+        {"Shader translator", 2, PLAIN, {"translator from versions/" PLUCKOMP_VERSION "/xlate"}},
+        {"Installing", 3, PLAIN, {"copying the game into game/", "committed version " PLUCKOMP_VERSION}},
+    };
+    enum { N = (int)(sizeof steps / sizeof *steps) };
+    float total = 0;
+    for (int i = 0; i < N; i++) total += steps[i].secs;
+    float t = 0;
+    for (int i = 0; i < g_preview - 1 && i < N; i++) t += steps[i].secs;   // --preview-install STEP starts there
+    t = fmodf(t + (float)(SDL_GetTicks() - g_preview_t0) / 1000.0f, total);
+    int i = 0;
+    while (i < N - 1 && t >= steps[i].secs) t -= steps[i++].secs;
+    float u = t / steps[i].secs;
+    st->running = TASK_INSTALL, st->failed = 0, st->notice[0] = 0;
+    st->step_i = i + 1, st->step_n = N;
+    str_copy(st->step, sizeof st->step, steps[i].step);
+    st->frac = steps[i].kind == PLAIN ? -1 : u;
+    st->line_head = 0, st->line_count = 0;
+    // The log holds the steps before this one too, as a real install's does.
+#define LINE(...) snprintf(st->lines[st->line_count++], sizeof st->lines[0], __VA_ARGS__)
+    for (int j = 0; j <= i; j++) {
+        float uj = j < i ? 1 : u;
+        LINE("== %s", steps[j].step);
+        if (steps[j].kind == PLAIN) {
+            for (int k = 0; k < 4 && steps[j].lines[k] && uj * 3 >= k; k++) LINE("%s", steps[j].lines[k]);
+            continue;
+        }
+        for (int k = 3; k >= 0; k--) {
+            float f = uj - (float)k * 0.012f;
+            if (f <= 0) continue;
+            if (steps[j].kind == FILES) LINE(" %d files, %.2f GiB", (int)(f * 41230), f * 11.84f);
+            else if (steps[j].kind == CHUNKS) LINE("emitted %d/%d chunks", (int)(f * 1536), 1536);
+            else LINE("[%d/%d] CC generated/chunk_%04d.c", (int)(f * 1612), 1612, (int)(f * 1536));
+        }
+    }
+#undef LINE
+}
+
 static void frame(void) {
-    SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
+    SDL_SetRenderDrawColor(g_ren, 10, 30, 20, 255);
     SDL_RenderClear(g_ren);
-    SDL_RenderTexture(g_ren, g_bg, NULL, &(SDL_FRect){0, 0, W, H});
     SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
+    if (g_bg) SDL_RenderTexture(g_ren, g_bg, NULL, &(SDL_FRect){0, 0, W, H});
+    if (!g_bg_file) pollen();
 
     SDL_LockMutex(g_status.mu);
     Status st = g_status;   // a copy to draw from
     Settings se = g_settings;
     SDL_UnlockMutex(g_status.mu);
-    int busy = st.running != TASK_NONE, installed = tasks_installed();
-    const SDL_Color white = {240, 248, 240, 255}, dim = {175, 200, 180, 255}, gold = {250, 210, 90, 255};
+    if (g_preview) preview_install(&st);
 
-    // While the settings panel is open, the window under it takes no clicks and shows no hover.
-    int click = g_click;
+    handle_nav();
+    // While a dialog is open, the window under it takes no clicks and shows no hover.
+    int click = g_click, moved = g_moved, act = g_activate;
     float mx = g_mx, my = g_my;
-    if (g_settings_open) g_click = 0, g_mx = g_my = -1;
-    if (button(W - 30 - 170, 30, 170, 44, "Settings", 1, 0)) g_settings_open = 1;
-
-    text_shadow(40, 34, 6, gold, "PLUCKOMP");
-    char sub[160];
-    snprintf(sub, sizeof sub, "Pikmin 4 on PC, built from your own game files.   v%s", g_version);
-    text_shadow(42, 92, 2, white, sub);
-
-    rect(30, 128, W - 60, 190, (SDL_Color){8, 22, 16, 185});
-    const char *labels[3] = {"Base game", "Update", "Keys file"};
-    char upd[PATH_CAP * 2] = "";
-    for (int i = 0; i < se.update_count; i++) {
-        size_t k = strlen(upd);
-        snprintf(upd + k, sizeof upd - k, "%s%s", i ? " + " : "", se.updates[i]);
+    if (g_modal.what) g_click = 0, g_moved = 0, g_activate = 0, g_mx = g_my = -1;
+    g_fcount = 0;
+    sidebar(&st, &se);
+    if (g_page == PAGE_HOME) page_home(&st, &se);
+    else if (g_page == PAGE_FILES) page_files(&st, &se);
+    else page_settings(&st);
+    g_fcount_last = g_fcount;
+    if (g_focus >= g_fcount) g_focus = g_fcount - 1;
+    draw_toast();
+    if (g_modal.what) {
+        g_click = click, g_moved = moved, g_activate = act, g_mx = mx, g_my = my;
+        draw_modal();
     }
-    const char *vals[3] = {se.base, upd, se.keys};
-    for (int i = 0; i < 3; i++) {
-        float y = 146 + 56.0f * (float)i;
-        text(50, y + 10, 2, dim, labels[i]);
-        rect(220, y, 680, 38, (SDL_Color){0, 0, 0, 90});
-        text_fit(232, y + 11, 2, vals[i][0] ? white : dim, vals[i][0] ? vals[i] : "not chosen", 41);
-        if (button(916, y, 150, 38, "Choose", !busy, 0)) choose((Pick)i);
-    }
-
-    float by = 336;
-    if (button(30, by, 230, 56, "Play", installed && !busy, 1)) task_start(TASK_PLAY);
-    if (button(276, by, 250, 56, installed ? "Rebuild" : "Install", !busy, 0)) task_start(TASK_INSTALL);
-    char ulabel[64];
-    if (st.update_available) snprintf(ulabel, sizeof ulabel, "Update to %s", st.latest);
-    else snprintf(ulabel, sizeof ulabel, "Check updates");
-    if (button(542, by, 300, 56, ulabel, !busy, 0)) task_start(st.update_available ? TASK_UPDATE : TASK_CHECK);
-    if (button(858, by, 212, 56, "Folder", 1, 0)) plat_open_folder(g_dir);
-
-    rect(30, 410, W - 60, 232, (SDL_Color){8, 22, 16, 200});
-    float y = 424;
-    if (st.step[0]) {
-        char head[220];
-        if (st.step_n > 1) snprintf(head, sizeof head, "Step %d of %d: %s", st.step_i, st.step_n, st.step);
-        else snprintf(head, sizeof head, "%s", st.step);
-        text(46, y, 2, busy ? gold : white, head);
-        y += 26;
-        if (busy) {
-            rect(46, y, W - 92, 12, (SDL_Color){0, 0, 0, 120});
-            float f = st.frac;
-            if (f < 0) {   // unknown: a sliding block
-                float t = (float)(SDL_GetTicks() % 1600) / 1600.0f;
-                rect(46 + t * (W - 92 - 120), y, 120, 12, (SDL_Color){120, 200, 110, 255});
-            } else rect(46, y, (W - 92) * f, 12, (SDL_Color){120, 200, 110, 255});
-            y += 22;
-        }
-    } else {
-        text(46, y, 2, white, installed ? "Ready." : "Choose your files, then press Install.");
-        y += 30;
-    }
-    if (st.failed) {
-        // A box sized to the message: a bright bar on the left, even padding round the text. The debug font's glyphs
-        // are 16 px at scale 2 on a 24 px line, so n lines of text are 24 * n - 8 px tall.
-        const float bx = 40, bw = W - 80, bar = 4, padx = 14, pady = 12;
-        const int cols = (int)((bw - bar - 2 * padx) / 16);
-        int n = wrapped(0, 0, 2, white, st.error, cols, 6, 0);
-        if (n < 1) n = 1;
-        float bh = 2 * pady + 24.0f * (float)n - 8;
-        rect(bx, y, bw, bh, (SDL_Color){110, 28, 28, 200});
-        rect(bx, y, bar, bh, (SDL_Color){235, 85, 70, 255});
-        wrapped(bx + bar + padx, y + pady, 2, (SDL_Color){255, 228, 220, 255}, st.error, cols, 6, 1);
-        y += bh + 10;
-    } else if (st.notice[0]) {
-        text(46, y, 2, (SDL_Color){170, 240, 160, 255}, st.notice);
-        y += 26;
-    }
-    // The end of the task's log, small.
-    int room = (int)((636 - y) / 12);
-    for (int i = st.line_count - room; i < st.line_count && room > 0; i++) {
-        if (i < 0) continue;
-        text_fit(46, y, 1.5f, dim, st.lines[(st.line_head + i) % LOG_LINES], 85);
-        y += 12;
-    }
-    if (g_settings_open) {
-        g_click = click, g_mx = mx, g_my = my;
-        settings_panel(&st);
-    }
-    if (g_bg_note) text(30, H - 22, 1, (SDL_Color){200, 215, 200, 160}, g_bg_note);
+    if (g_bg_file) text_draw(420, 712, 12, (SDL_Color){230, 240, 230, 160}, "Background: background.png");
     if (g_shot && SDL_GetTicks() >= g_shot_at) {
         SDL_Surface *shot = SDL_RenderReadPixels(g_ren, NULL);
         if (!shot || !SDL_SaveBMP(shot, g_shot)) launcher_log("--shot %s: %s", g_shot, SDL_GetError());
@@ -533,18 +1058,43 @@ static void frame(void) {
         g_shot = NULL;
     }
     SDL_RenderPresent(g_ren);
-    g_click = 0;
+    g_click = g_rclick = g_moved = g_activate = g_step = 0;
+    g_digit = -2;
 }
 
-static int confirm_quit(void) {
-    const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Keep going"},
-                                                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 1, "Stop and quit"}};
-    SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, g_win, "Pluckomp",
-                              "A task is running. Quitting stops it; the game you had before stays as it was.", 2,
-                              buttons, NULL};
-    int hit = 0;
-    SDL_ShowMessageBox(&box, &hit);
-    return hit == 1;
+// ---- the art, at the window's pixel size
+
+static void make_background(void) {
+    float px = draw_scale();
+    if (g_bg) SDL_DestroyTexture(g_bg);
+    g_bg = NULL;
+    char art[PATH_CAP];
+    path_join(art, sizeof art, g_dir, "background.png");
+    if (file_exists(art)) {   // the player's own picture, stretched over the window
+        SDL_Surface *s = SDL_LoadPNG(art);
+        if (s) {
+            g_bg = SDL_CreateTextureFromSurface(g_ren, s);
+            SDL_DestroySurface(s);
+        }
+        if (g_bg) {
+            SDL_SetTextureScaleMode(g_bg, SDL_SCALEMODE_LINEAR);
+            g_bg_file = 1;
+            return;
+        }
+        launcher_log("background: %s: %s", art, SDL_GetError());
+    }
+    g_bg_file = 0;
+    g_bg = art_background(g_ren, (int)(W * px + 0.5f), (int)(H * px + 0.5f), px);
+}
+
+static void update_scale(int remake) {
+    int ow = W, oh = H;
+    SDL_GetCurrentRenderOutputSize(g_ren, &ow, &oh);
+    float px = fminf((float)ow / W, (float)oh / H);
+    if (px < 0.5f) px = 0.5f;
+    if (fabsf(px - draw_scale()) < 0.001f && !remake) return;
+    draw_set_scale(px);
+    make_background();
 }
 
 static TaskKind parse_task(const char *s) {
@@ -552,8 +1102,44 @@ static TaskKind parse_task(const char *s) {
            : !strcmp(s, "play")  ? TASK_PLAY : !strcmp(s, "dlss") ? TASK_DLSS : TASK_NONE;
 }
 
+static void nav(int n) {
+    if (g_nav_n < (int)(sizeof g_nav / sizeof *g_nav)) g_nav[g_nav_n++] = n;
+}
+
+static void key(SDL_Keycode k) {
+    switch (k) {
+    case SDLK_UP: nav(NAV_UP); break;
+    case SDLK_DOWN: nav(NAV_DOWN); break;
+    case SDLK_LEFT: nav(NAV_LEFT); break;
+    case SDLK_RIGHT: nav(NAV_RIGHT); break;
+    case SDLK_TAB: nav((SDL_GetModState() & SDL_KMOD_SHIFT) ? NAV_UP : NAV_DOWN); break;
+    case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: nav(NAV_OK); break;
+    case SDLK_ESCAPE: nav(NAV_BACK); break;
+    case SDLK_Q: case SDLK_PAGEUP: nav(NAV_TAB_PREV); break;
+    case SDLK_E: case SDLK_PAGEDOWN: nav(NAV_TAB_NEXT); break;
+    case SDLK_BACKSPACE: g_digit = -1; break;
+    default:
+        if (k >= SDLK_0 && k <= SDLK_9) g_digit = (int)(k - SDLK_0);
+        else if (k >= SDLK_KP_1 && k <= SDLK_KP_0) g_digit = k == SDLK_KP_0 ? 0 : (int)(k - SDLK_KP_1) + 1;
+    }
+}
+
+static void pad_button(Uint8 b) {
+    switch (b) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: nav(NAV_UP); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: nav(NAV_DOWN); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: nav(NAV_LEFT); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: nav(NAV_RIGHT); break;
+    case SDL_GAMEPAD_BUTTON_SOUTH: nav(NAV_OK); break;
+    case SDL_GAMEPAD_BUTTON_EAST: nav(NAV_BACK); break;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: nav(NAV_TAB_PREV); break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: nav(NAV_TAB_NEXT); break;
+    default: break;
+    }
+}
+
 int main(int argc, char **argv) {
-    int headless = 0;
+    int headless = 0, page = PAGE_HOME, tab = 0;
     unsigned long after = 0;
     TaskKind first = TASK_NONE;
     for (int i = 1, n = 0; i < argc; i++) {
@@ -565,7 +1151,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--do") && i + 1 < argc) first = parse_task(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) g_shot = argv[++i];
         else if (!strcmp(argv[i], "--shot-after") && i + 1 < argc) g_shot_at = (Uint64)atoll(argv[++i]);
-        else if (!strcmp(argv[i], "--settings")) g_settings_open = 1;
+        else if (!strcmp(argv[i], "--settings")) page = PAGE_SETTINGS, tab = 5;
+        else if (!strcmp(argv[i], "--preview-install")) {
+            g_preview = 1;
+            if (i + 1 < argc && argv[i + 1][0] >= '1' && argv[i + 1][0] <= '9') g_preview = atoi(argv[++i]);
+        }
+        else if (!strcmp(argv[i], "--page") && i + 1 < argc) {
+            const char *p = argv[++i];
+            page = !strcmp(p, "files") ? PAGE_FILES : !strcmp(p, "settings") ? PAGE_SETTINGS : PAGE_HOME;
+        } else if (!strcmp(argv[i], "--tab") && i + 1 < argc) tab = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--after") && i + 1 < argc) after = strtoul(argv[++i], NULL, 10);
     }
     // Started by relaunch: let the launcher that started us end first, so its log and files are free.
@@ -587,49 +1181,75 @@ int main(int argc, char **argv) {
     g_status.restart = 0;
     if (headless) return first == TASK_NONE ? 2 : task_run(first) ? 1 : 0;
 
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    // The gamepad drives the window; the audio subsystem only names the output devices on the Settings page.
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         launcher_log("SDL_Init: %s", SDL_GetError());
         return 1;
     }
-    if (!SDL_CreateWindowAndRenderer("Pluckomp", W, H, SDL_WINDOW_HIGH_PIXEL_DENSITY, &g_win,
-                                     &g_ren)) {
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) launcher_log("SDL audio (device names only): %s", SDL_GetError());
+    if (!SDL_CreateWindowAndRenderer("Pluckomp", W, H, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN, &g_win, &g_ren)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Pluckomp", SDL_GetError(), NULL);
         return 1;
     }
     SDL_SetRenderLogicalPresentation(g_ren, W, H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderVSync(g_ren, 1);
-    make_background();
+    draw_init(g_ren);
+    update_scale(1);
+    prefs_load();
     g_ngx = plat_ngx_core();
     launcher_log("NVIDIA NGX core: %s", g_ngx ? "found, DLSS is offered" : "not found");
+    g_page = page;
+    if (page == PAGE_SETTINGS) set_tab(tab);
+    SDL_ShowWindow(g_win);
+    g_preview_t0 = SDL_GetTicks();
     if (first != TASK_NONE) task_start(first);
-    for (int quit = 0; !quit;) {
+    TaskKind was_running = TASK_NONE;
+    float stick[2] = {0, 0};
+    while (!g_quit) {
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 33)) {
             do {
                 SDL_ConvertEventToRenderCoordinates(g_ren, &e);
                 if (e.type == SDL_EVENT_QUIT) {
-                    if (!g_status.running || g_status.running == TASK_PLAY || confirm_quit()) quit = 1;
-                } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) {
-                    g_settings_open = 0;
-                    reset_launch_form();
-                } else if (g_settings_open && !g_status.running && e.type == SDL_EVENT_KEY_DOWN) {
-                    if (e.key.key >= SDLK_0 && e.key.key <= SDLK_9)
-                        launch_fps = (launch_fps >= 100 ? 0 : launch_fps * 10) + (int)(e.key.key - SDLK_0);
-                    if (e.key.key == SDLK_BACKSPACE) launch_fps /= 10;
+                    if (!g_status.running || g_status.running == TASK_PLAY) g_quit = 1;
+                    else
+                        modal(MODAL_QUIT, "Stop and quit?",
+                              "A task is running. Quitting stops it; the game you had before stays as it was.",
+                              "Stop and quit", "Keep going", NULL, 0, 1);
+                } else if (e.type == SDL_EVENT_KEY_DOWN) {
+                    key(e.key.key);
                 } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
-                    g_mx = e.motion.x, g_my = e.motion.y;
-                } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-                    g_mx = e.button.x, g_my = e.button.y;
-                    g_click = 1;
+                    g_mx = e.motion.x, g_my = e.motion.y, g_moved = 1;
+                } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                    g_mx = e.button.x, g_my = e.button.y, g_moved = 1;
+                    if (e.button.button == SDL_BUTTON_LEFT) g_click = 1;
+                    if (e.button.button == SDL_BUTTON_RIGHT) g_rclick = 1;
+                } else if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
+                    SDL_OpenGamepad(e.gdevice.which);
+                } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                    pad_button(e.gbutton.button);
+                } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                           (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
+                    // The left stick as the d-pad: one move each time it is pushed past the middle.
+                    int ax = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY;
+                    float v = (float)e.gaxis.value / 32767.0f;
+                    if (fabsf(v) > 0.6f && fabsf(stick[ax]) <= 0.6f)
+                        nav(ax ? (v < 0 ? NAV_UP : NAV_DOWN) : (v < 0 ? NAV_LEFT : NAV_RIGHT));
+                    stick[ax] = v;
+                } else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
+                    update_scale(0);
                 }
             } while (SDL_PollEvent(&e));
         }
+        // The game or a task ended: settings.ini may have changed under the Settings page.
+        if (was_running && !g_status.running) prefs_load();
+        was_running = g_status.running;
         if (g_status.restart && !g_status.running) {
             task_wait();
             frame();
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Pluckomp", g_status.notice, g_win);
             relaunch();
-            quit = 1;
+            g_quit = 1;
         }
         frame();
     }

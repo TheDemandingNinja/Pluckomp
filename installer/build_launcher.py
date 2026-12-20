@@ -2,7 +2,8 @@
 
     python installer/build_launcher.py [--out DIR] [--version X.Y.Z] [--repo OWNER/NAME]
 
-Compiles installer/src/*.c (plat_win.c or plat_linux.c) with the same clang and libraries as tools/build_game.py:
+Compiles installer/src/*.c (plat_win.c or plat_linux.c), and runtime/settings_schema.c for the Settings page's rows
+(with SETTINGS_TABLE_ONLY: the table alone, installer/src/schema_stubs.c gives its hooks), with the same clang and libraries as tools/build_game.py:
 on Windows the CLANG64 ones (PLUCKOMP_TOOLCHAIN when set, else MSYS2), on Linux those of the player's toolchain
 (installer/toolchain_linux.py, PLUCKOMP_TOOLCHAIN) or else the system's, as tools/setup_linux.sh installs them. The Linux launcher looks for libraries in its own folder first (an RPATH of $ORIGIN), where SDL3 and its
 licence are copied, and loads libcurl at run time (installer/src/plat_linux.c). The version (default: VERSION) and the
@@ -22,6 +23,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from build_game import CLANG64, ROOTFS, SYSROOT, system_so, tool  # noqa: E402
 
 SRC = ROOT / "installer" / "src"
+# The game's settings table, which the launcher's Settings page shows (installer/src/prefs.c).
+SCHEMA = ROOT / "runtime" / "settings_schema.c"
 WIN = os.name == "nt"
 DLLS = ["SDL3.dll", "libiconv-2.dll"]
 # Linux: SDL3 beside the launcher, as tools/build_game.py bundles it with the game, with its licence as
@@ -32,7 +35,7 @@ SDL_LICENSE = ROOTFS / "usr" / "local" / "share" / "licenses" / "SDL3" / "LICENS
 
 def sources() -> list[str]:
     other = "plat_linux.c" if WIN else "plat_win.c"
-    return [str(p) for p in sorted(SRC.glob("*.c")) if p.name != other]
+    return [str(p) for p in sorted(SRC.glob("*.c")) if p.name != other] + [str(SCHEMA)]
 
 
 def build_linux(a, out: Path) -> None:
@@ -42,7 +45,7 @@ def build_linux(a, out: Path) -> None:
     where = [f"--sysroot={SYSROOT}", f"-L{SYSROOT / 'usr' / 'local' / 'lib'}"] if SYSROOT else \
         ["-I/usr/local/include", "-L/usr/local/lib"]
     cmd = [cc, "-std=gnu11", "-O2", "-g0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
-           f'-DPLUCKOMP_VERSION="{a.version}"', f'-DPLUCKOMP_REPO="{a.repo}"', *where,
+           f'-DPLUCKOMP_VERSION="{a.version}"', f'-DPLUCKOMP_REPO="{a.repo}"', "-DSETTINGS_TABLE_ONLY", *where,
            "-fuse-ld=lld", *sources(), "-o", str(exe),
            "-lSDL3", "-lz", "-ldl", "-lm", "-pthread", "-Wl,-rpath,$ORIGIN", "-Wl,--disable-new-dtags"]
     print(" ".join(cmd), flush=True)
@@ -75,6 +78,7 @@ def main() -> None:
     cc = tool("clang")
     cmd = [cc, "-std=gnu11", "-O2", "-g0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
            "-D_WIN32_WINNT=0x0A00", "-DUNICODE", f'-DPLUCKOMP_VERSION="{a.version}"', f'-DPLUCKOMP_REPO="{a.repo}"',
+           "-DSETTINGS_TABLE_ONLY",
            "-idirafter", str(CLANG64 / "include"), "-fuse-ld=lld", "-L", str(CLANG64 / "lib"),
            *sources(), "-o", str(out / "Pluckomp.exe"),
            "-lSDL3", "-l:libz.a", "-lwinhttp", "-ladvapi32", "-lshell32", "-lole32", "-luser32", "-l:libwinpthread.a",

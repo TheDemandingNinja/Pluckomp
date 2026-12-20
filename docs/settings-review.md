@@ -2,8 +2,8 @@
 
 Open the game's **Options** (- or + on the title screen, or the pause menu in the field) and choose **PC Settings**.
 F1 or **Start + Back** on a controller opens a small panel to resume, quit or open the same settings on the runtime's
-own page, with tabs. Launcher Settings can save
-display choices before startup, restore a safe display, reset every setting and manage the optional DLSS download. See the
+own page, with tabs. The launcher's Settings page edits the same settings before the game starts, by tab, and can
+restore a safe display, reset every setting and manage the optional DLSS download. See the
 [settings reference](building.md#input) for every choice, its profile name and when it takes effect.
 
 ## What changed
@@ -53,8 +53,8 @@ The comparison uses public project documentation. Features differ by game and ve
 
 ## Using the new settings
 
-- **Display recovery.** In launcher Settings choose Safe display to save a conservative 720p windowed profile, or
-  Reset settings (after a confirmation) to put every setting back to its default.
+- **Display recovery.** In the launcher's Settings, Launcher tab, turn on Safe display for a conservative 720p windowed profile (turning it
+  off puts the player's own display settings back), or Reset settings (after a confirmation) to put every setting back to its default.
   In game, Apply asks within 15 seconds whether to keep a window mode or size change. Keep saves all staged changes
   together. Revert, B or the timeout restores the previous display. The pending values can still be edited or discarded.
 - **Mouse camera.** Turn on Mouse camera and hold the right mouse button to turn. It feeds the right stick and
