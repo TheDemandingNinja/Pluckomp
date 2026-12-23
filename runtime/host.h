@@ -304,6 +304,11 @@ void game_state_install(void);                             // game_state.c: the 
 void frame_rate_install(void);                             // after hostfn_seal: finds the engine for the frame limit
 int frame_display_limit(void);                           // effective FPS when Display is selected
 double frame_limit_hz(void);                               // PLUCKOMP_FPS_LIMIT in Hz; 0 for the game's own 30 fps
+int64_t frame_exact_us(void);                              // PLUCKOMP_FPS_EXACT: game time since its start, else -1
+void measure_install(void);                                // measure.c: PLUCKOMP_MEASURE's trace; after game_state_install
+uint64_t measure_age(int level);                           // presents since that level (or a later one) began, or 0
+int measure_level(void);                                   // how many levels with a traced actor have begun
+void measure_started(void);                                // frame_rate.c: the exact rate starts
 void frame_rate_present(void);                             // each present: the engine's fixed rate follows the limit
 // Modes of pluckomp.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the

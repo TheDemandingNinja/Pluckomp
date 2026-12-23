@@ -24,6 +24,17 @@ at it, so the 30 fps game is unchanged.
 - main+0xd9e760, called from the Pikmin's AI (main+0x136e500 and others): puts a Pikmin's move target at most
   speed * 1/30 along the way, one frame of travel.
 
+The jump onto Oatchi (issue 26) is a state of the Pikmin and the captain (vtable main+0x89c1c18) that adds its own
+gravity: its enter and each of its updates call main+0x16d5020, which only this state uses. The launch comes from a
+solver that works in seconds (main+0x177f870), so at 60 fps, with the gravity of two 30 fps frames in the time of one,
+the jump was half as high and a third as long. Onto a standing Oatchi it still ended on his back, where the state puts
+the jumper in one frame from wherever it is; onto a running one it often fell short and had to be tried again.
+- main+0x16d5134 loads -980 / 30, one frame of gravity: it takes -980 * the frame's step, at most 1/30 s as in PhysX
+  (runtime/frame_rate.c rt_physics_step_bits).
+- main+0x16d50d8 loads 30, which makes a speed of the way Oatchi went in the last frame, for the jump to follow: it
+  takes 1 / that frame's step (runtime/frame_rate.c rt_frame_rate_bits).
+The winged Pikmin's version of the state (main+0x16d6d50) does both with the frame's delta already.
+
 Game aspect ratio (issue 12): Unreal sets the game's resolution through the cvar r.SetRes ("1920x1080w" docked,
 "1280x720w" handheld, set by the engine's Switch code). Its sink, main+0x5b5d010, parses the cvar, compares the
 result with GSystemResolution (ResX, ResY, WindowMode, bForceRefresh at main+0xa041980), and on a change stores it
@@ -81,6 +92,10 @@ PATCHES = {
         0xd9ea6c: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
         # main+0xd9e760: movk w8, #0x3d08, lsl #16 after movz w8, #0x8889, the step itself
         0xd9ea80: (0x72a7a108, set_reg(0, 8, step())),
+        # main+0x16d5020: mov w11, #0x41efffff, frames per second, for Oatchi's speed
+        0x16d50d8: (0x12b7c20b, '{ uint32_t rt_frame_rate_bits(void); ' + set_reg(0, 11, 'rt_frame_rate_bits()') + ' }'),
+        # main+0x16d5020: ldr s3, [x11, #0x878], one frame of gravity
+        0x16d5134: (0xbd487963, '{ uint32_t rt_physics_step_bits(float scale); VSET(3, (uint32_t)rt_physics_step_bits(-980.0f)); }'),
         # main+0x5b5d010, the sink of r.SetRes: ldr w20, [sp, #0xc], the width parsed from the cvar ([sp, #8] the
         # height)
         0x5b5d098: (0xb9400ff4, '{ uint32_t rt_game_width(uint32_t w, uint32_t h); '

@@ -426,6 +426,8 @@ An input script (`--input-script FILE`) holds buttons on given presents. One ent
 320-325 A
 380-385 A
 400-460 LS=0,1        # left stick up; x and y in -1..1
+@4-4.2 Y              # from 4 to 4.2 s of game time, in a run with PLUCKOMP_FPS_EXACT (see below)
+1+318-408 LS=0,1      # frames 318 to 408 of the first level with a traced actor, with PLUCKOMP_MEASURE
 ```
 
 NAMEs: `A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP DOWN LEFT RIGHT`, and `LS=x,y` / `RS=x,y`. Each entry is logged
@@ -446,6 +448,32 @@ of each group, Map controls and the leave prompt, and leaves without applying (i
 set PLUCKOMP_SHOTS_DIR=..\runs
 pluckomp.exe --frames 3000 --profile ..\empty --input-script ..\..\tests\input\pc_settings.txt
 ```
+
+### Measuring at another frame rate
+
+The game's logic was written for 30 fps, so some of it goes wrong above that. To put numbers on it, run the same input
+at two rates and compare what the actors do. Three variables, read at the start:
+
+- `PLUCKOMP_MEASURE=FILE` writes a CSV trace: one `ai` line per frame for each chosen actor (game time, present, class,
+  address, position, velocity, state) and a `jump-*` line for each call of the state in which a Pikmin or the captain
+  jumps onto Oatchi.
+- `PLUCKOMP_MEASURE_CLASSES=GHappy,GPikmin` chooses the actors by the start of their class name; `*` is all of them.
+- `PLUCKOMP_FPS_EXACT=N@K/S` makes every frame exactly 1/N s of game time, however long it takes to draw. The game runs
+  at 30 until K frames after the first class of the list first ran in the Sth level that has it (1 without `/S`), then
+  at N. Times in the trace and the `@` lines of an input script count from there. It needs the other two variables, and
+  `PLUCKOMP_FPS_LIMIT` is ignored. With `:clock` at the end, N (above 30) becomes a
+  frame limit as players set it instead: the game steps by the clock, and times are real ones.
+
+```
+set PLUCKOMP_MEASURE=..\runs\60.csv
+set PLUCKOMP_MEASURE_CLASSES=GHappy,GAvatar,GPikmin
+set PLUCKOMP_FPS_EXACT=60@30/2
+pluckomp.exe --null-gfx --frames 3400 --profile ..\saves --input-script ..\runs\jump.txt
+```
+
+`python tools/compare_trace.py 30.csv 60.csv` shows the jumps side by side, `--actors` how far each actor is from where
+it was in the first trace, `--jumps` every jump. Run 30 fps twice first: two runs are not identical, and their spread is
+what a difference has to exceed. Give each run its own copy of the profile, since the game writes to it.
 
 ## Saves
 

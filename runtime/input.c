@@ -698,6 +698,8 @@ void input_release(int resync) {
 // ---- the input script
 typedef struct {
     uint64_t first, last, buttons;
+    int timed, on;           // first and last are microseconds of frame_exact_us, not presents; on: under way
+    int level;               // or, when not 0, presents since this level began (measure_age)
     int has_stick[2], key;   // key: KEY='s scancode, 0 for none
     int32_t stick[2][2];
     char *text, *shot;       // shot: SHOT='s name
@@ -711,6 +713,17 @@ static const struct { const char *name; uint64_t bit; } script_names[] = {
     {"ZR", NPAD_ZR}, {"PLUS", NPAD_PLUS}, {"MINUS", NPAD_MINUS}, {"LSTICK", NPAD_STICK_L}, {"RSTICK", NPAD_STICK_R},
     {"UP", NPAD_UP}, {"DOWN", NPAD_DOWN}, {"LEFT", NPAD_LEFT}, {"RIGHT", NPAD_RIGHT},
 };
+
+// n is the present, us the game time of a run with PLUCKOMP_FPS_EXACT (frame_rate.c), -1 before it starts. The lines of
+// a level need PLUCKOMP_MEASURE (measure.c).
+static int script_active(const ScriptLine *l, uint64_t n, int64_t us) {
+    if (l->level) {
+        uint64_t age = measure_level() == l->level ? measure_age(l->level) : 0;
+        return age >= l->first && age <= l->last;
+    }
+    if (l->timed) return us >= 0 && (uint64_t)us >= l->first && (uint64_t)us < l->last;
+    return n >= l->first && n <= l->last;
+}
 
 static int32_t script_axis(double v) {
     if (v < -1) v = -1;
@@ -760,13 +773,26 @@ void input_script_load(const char *path) {
         if (!*p) continue;
         ScriptLine l = {0};
         char *end;
-        l.first = strtoull(p, &end, 10);
-        if (end == p || !l.first) rt_fatal("input: %s line %d: expected a present number from 1", path, ln);
-        l.last = l.first;
-        if (*end == '-') {
-            p = end + 1;
-            l.last = strtoull(p, &end, 10);
-            if (end == p || l.last < l.first) rt_fatal("input: %s line %d: bad present range", path, ln);
+        if (*p == '@') {   // @FROM-TO: seconds of game time
+            l.timed = 1;
+            double from = strtod(p + 1, &end), to = *end == '-' ? strtod(end + 1, &end) : -1;
+            if (from < 0 || to <= from) rt_fatal("input: %s line %d: expected @FROM-TO in seconds", path, ln);
+            l.first = (uint64_t)llrint(from * 1e6), l.last = (uint64_t)llrint(to * 1e6);
+        } else {
+            l.first = strtoull(p, &end, 10);
+            if (end == p || !l.first) rt_fatal("input: %s line %d: expected a present number from 1", path, ln);
+            if (*end == '+') {   // LEVEL+FIRST[-LAST]: frames since a level began
+                l.level = (int)l.first;
+                p = end + 1;
+                l.first = strtoull(p, &end, 10);
+                if (end == p || !l.first) rt_fatal("input: %s line %d: expected a frame from 1", path, ln);
+            }
+            l.last = l.first;
+            if (*end == '-') {
+                p = end + 1;
+                l.last = strtoull(p, &end, 10);
+                if (end == p || l.last < l.first) rt_fatal("input: %s line %d: bad present range", path, ln);
+            }
         }
         if (*end != ' ' && *end != '\t') rt_fatal("input: %s line %d: expected inputs after the presents", path, ln);
         l.text = strdup(end + strspn(end, " \t"));
@@ -797,21 +823,34 @@ static void script_key(int scancode, int down) {
     if (!SDL_PushEvent(&e)) rt_log("input: script key %s not queued: %s", SDL_GetScancodeName(e.key.scancode), SDL_GetError());
 }
 
+static void script_shot(const ScriptLine *l) {
+    const char *dir = cfg_get("PLUCKOMP_SHOTS_DIR");
+    char path[1024];
+    snprintf(path, sizeof path, "%s%s%s.png", dir ? dir : "", dir ? "/" : "", l->shot);
+    if (gfx_present_shot_pending()) rt_log("input: script shot %s skipped: the last one is not saved yet", path);
+    else gfx_present_shot(path);
+}
+
 void input_frame(uint64_t n) {
     if (__atomic_load_n(&motion_enabled, __ATOMIC_RELAXED)) camera_frame(plat_now_ns());
     __atomic_store_n(&frame, n, __ATOMIC_RELAXED);
     for (int i = 0; i < script_n; i++) {
-        const ScriptLine *l = &script[i];
+        ScriptLine *l = &script[i];
+        if (l->timed || l->level) {
+            int on = script_active(l, n, frame_exact_us()), was = l->on;
+            l->on = on;
+            if (on && !was) {
+                if (l->timed) rt_log("input: script at %.3f s, present %llu: %s", (double)frame_exact_us() / 1e6, (unsigned long long)n, l->text);
+                else rt_log("input: script level %d frame %llu, present %llu: %s", l->level, (unsigned long long)measure_age(l->level), (unsigned long long)n, l->text);
+                if (l->shot) script_shot(l);
+            }
+            if (l->key && on != was) script_key(l->key, on);
+            continue;
+        }
         if (l->first == n) rt_log("input: script present %llu: %s", (unsigned long long)n, l->text);
         if (l->key && l->first == n) script_key(l->key, 1);
         if (l->key && l->last + 1 == n) script_key(l->key, 0);
-        if (l->shot && l->first == n) {
-            const char *dir = cfg_get("PLUCKOMP_SHOTS_DIR");
-            char path[1024];
-            snprintf(path, sizeof path, "%s%s%s.png", dir ? dir : "", dir ? "/" : "", l->shot);
-            if (gfx_present_shot_pending()) rt_log("input: script shot %s skipped: the last one is not saved yet", path);
-            else gfx_present_shot(path);
-        }
+        if (l->shot && l->first == n) script_shot(l);
     }
 }
 
@@ -874,9 +913,10 @@ void input_poll(InputState *out) {
     if (axes & 1) s[1][0] = -s[1][0];
     if (axes & 2) s[1][1] = -s[1][1];
     uint64_t n = __atomic_load_n(&frame, __ATOMIC_RELAXED);
+    int64_t us = frame_exact_us();
     for (int i = 0; i < script_n; i++) {
         const ScriptLine *l = &script[i];
-        if (n < l->first || n > l->last) continue;
+        if (!script_active(l, n, us)) continue;
         b |= l->buttons;
         for (int k = 0; k < 2; k++)
             if (l->has_stick[k]) s[k][0] = l->stick[k][0], s[k][1] = l->stick[k][1];

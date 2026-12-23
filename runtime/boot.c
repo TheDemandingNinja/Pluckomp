@@ -288,6 +288,7 @@ void rt_boot(void) {
     hostfn_seal();
     game_state_install();
     frame_rate_install();
+    measure_install();
     uint64_t held = plat_now_ms();
     if (warm) plat_thread_join(warm);
     else if (!cfg->null_gfx) vk_pipeline_prewarm();
