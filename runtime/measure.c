@@ -12,6 +12,10 @@
 //   so an input script can press its way through one.
 // - the enter, update, contact and exit functions of the state in which a Pikmin jumps onto Oatchi (vtable
 //   main+0x89c1c18): one line per call, for every Pikmin.
+// - the player controller's per-frame virtual (main+0x58ce2b0, as in debug_warp.c, which may have it first): a "cam" line
+//   with the view of its camera manager, in the game and in cutscenes: the place, the angles (pitch, yaw, roll) as the
+//   speed, the field of view as the result * 1000. The manager made it at the end of the last frame, whose time it gets.
+// - the tick of a level sequence's actor, main+0x501d9b0: a "seq" line with where its player is, in seconds, as x.
 // A state holds its actor at +0x60, the number of its updates at +0xc8, and this one its parameters at +0x90, with a
 // weak pointer to the actor it jumps to at +0x14 (index, serial number).
 //
@@ -27,6 +31,12 @@
 #include "platform/platform.h"
 
 #define AI_TICK 0xe47800u
+#define PC_TICK 0x58ce2b0u
+#define SEQ_TICK 0x501d9b0u
+#define CAM_MGR 0x2c0u            // APlayerController::PlayerCameraManager
+#define VIEW_TARGET 0xfa0u        // APlayerCameraManager::ViewTarget: the actor, then at +0x10 its FMinimalViewInfo
+#define SEQ_PLAYER 0x250u         // ALevelSequenceActor::SequencePlayer
+#define SEQ_RATE 0x580u           // the player's position: the rate it counts in (two ints), the frame at +0x14, its part
 #define JUMP_ENTER 0x16d47f0u
 #define JUMP_UPDATE 0x16d5400u
 #define JUMP_CONTACT 0x16d6240u
@@ -50,7 +60,7 @@ static int64_t g_flushed;
 static volatile uint64_t g_level_at;     // the present the current level began at
 static volatile int g_level;             // how many have begun
 static uint64_t g_first, g_first_at;     // the actor that marks them and its last present, under g_lock
-static GuestFn ai_tick, jump_enter, jump_update, jump_contact, jump_exit;
+static GuestFn ai_tick, pc_tick, seq_tick, jump_enter, jump_update, jump_contact, jump_exit;
 static struct { uint64_t cls, fname; char name[64]; int wanted, first; } g_class[CLASS_MAX];   // under g_lock
 static int g_nclass;
 
@@ -118,6 +128,44 @@ static void ai_tick_hook(Cpu *c) {
         plat_mutex_unlock(&g_lock);
     }
     __attribute__((musttail)) return ai_tick(c);
+}
+
+static void plain_line(const char *kind, int64_t us, uint64_t obj, const float v[6], int result) {
+    plat_mutex_lock(&g_lock);
+    fprintf(g_out, "%s,%.6f,%llu,%s,%llx,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,0,0,0,%d,0,0,0\n", kind, (double)us / 1e6,
+            (unsigned long long)rt_presents(), g_class[class_of(obj)].name, (unsigned long long)obj, v[0], v[1], v[2], v[3],
+            v[4], v[5], result);
+    plat_mutex_unlock(&g_lock);
+}
+
+static void pc_tick_hook(Cpu *c) {
+    static int64_t last = -1;   // the last frame's time
+    int64_t us = frame_exact_us();
+    frame_exact_tick();
+    uint64_t mgr = rd64(c->x[0] + CAM_MGR);
+    if (last >= 0 && us > last && mgr) {
+        uint64_t target = rd64(mgr + VIEW_TARGET);
+        float v[7];
+        memcpy(v, (const void *)(uintptr_t)(mgr + VIEW_TARGET + 0x10), sizeof v);
+        if (target) plain_line("cam", last, target, v, (int)(v[6] * 1000));
+    }
+    last = us;
+    __attribute__((musttail)) return pc_tick(c);
+}
+
+static void seq_tick_hook(Cpu *c) {
+    uint64_t actor = c->x[0];
+    seq_tick(c);
+    uint64_t p = rd64(actor + SEQ_PLAYER);
+    int64_t us = frame_exact_us();
+    if (!p || us < 0) return;
+    int32_t at[6];   // rate (numerator, denominator), three fields, the frame
+    float part;
+    memcpy(at, (const void *)(uintptr_t)(p + SEQ_RATE), sizeof at);
+    memcpy(&part, (const void *)(uintptr_t)(p + SEQ_RATE + 0x18), 4);
+    if (!at[0]) return;
+    float v[6] = {(float)((at[5] + (double)part) * at[1] / at[0])};
+    plain_line("seq", us, actor, v, 0);
 }
 
 // The actor the jump goes to, or 0 when it is gone
@@ -197,6 +245,8 @@ void measure_install(void) {
     plat_mutex_init(&g_lock);
     fprintf(g_out, "kind,time,present,class,actor,x,y,z,vx,vy,vz,state,ticks,air,result,tx,ty,tz\n");
     if (*g_want) hook(AI_TICK, ai_tick_hook, &ai_tick);
+    hook(PC_TICK, pc_tick_hook, &pc_tick);
+    hook(SEQ_TICK, seq_tick_hook, &seq_tick);
     hook(JUMP_ENTER, jump_enter_hook, &jump_enter);
     hook(JUMP_UPDATE, jump_update_hook, &jump_update);
     hook(JUMP_CONTACT, jump_contact_hook, &jump_contact);

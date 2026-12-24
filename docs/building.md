@@ -389,9 +389,9 @@ The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances it
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the
 game counts in frames rather than time runs faster then (the title's logo wait ends sooner); input scripts count
 presents and expect the default 30. Cutscenes keep their speed: the game's sequence players step by
-`FApp::FixedDeltaTime`, which follows the frame's real delta above 30. The Pikmin keep up with the captain: where
-their movement takes 1/30 s for a frame (its stuck checks, the move target), the lifted code takes the frame's delta
-(`recomp/patches.py`, issue 9).
+`FApp::FixedDeltaTime`, and the lifted code gives them the frame's real delta above 30 instead. The Pikmin keep up with
+the captain: where their movement takes 1/30 s for a frame (its stuck checks, the move target), the lifted code takes the
+frame's delta (`recomp/patches.py`, issue 9).
 
 After building, run `python tests/settings_test.py build/<title>-v<version>` to test settings with a temporary
 profile, virtual controllers and SDL dummy audio and video. This uses the compiled objects and requires no game window.
@@ -459,13 +459,15 @@ at two rates and compare what the actors do. Three variables, read at the start:
 
 - `PLUCKOMP_MEASURE=FILE` writes a CSV trace: one `ai` line per frame for each chosen actor (game time, present, class,
   address, position, velocity, state) and a `jump-*` line for each call of the state in which a Pikmin or the captain
-  jumps onto Oatchi.
+  jumps onto Oatchi. A `cam` line per frame has the camera's place, angles and field of view (times 1000, in the `result`
+  column), and a `seq` line per frame and level sequence how many seconds into it the sequence is.
 - `PLUCKOMP_MEASURE_CLASSES=GHappy,GPikmin` chooses the actors by the start of their class name; `*` is all of them.
 - `PLUCKOMP_FPS_EXACT=N@K/S` makes every frame exactly 1/N s of game time, however long it takes to draw. The game runs
   at 30 until K frames after the first class of the list first ran in the Sth level that has it (1 without `/S`), then
   at N. Times in the trace and the `@` lines of an input script count from there. It needs the other two variables, and
-  `PLUCKOMP_FPS_LIMIT` is ignored. With `:clock` at the end, N (above 30) becomes a
-  frame limit as players set it instead: the game steps by the clock, and times are real ones.
+  `PLUCKOMP_FPS_LIMIT` is ignored. `N~M@K/S` takes turns between frames of 1/N and 1/M s, which shows code that mixes up
+  the last frame's length with this one's. With `:clock` at the end, N (above 30) becomes a frame limit as players set it
+  instead: the game steps by the clock, and times are real ones.
 
 ```
 set PLUCKOMP_MEASURE=..\runs\60.csv
@@ -480,8 +482,10 @@ often it was entered, how long it lasted and how fast the actor moved, and marks
 traces (two runs at 30) by more than they do from each other; `--all` shows the unmarked states too and `--to` ends the
 comparison at a time. `--counters` shows how fast the game's frame counters run: at every
 rate an AI state should count 30 updates per second, and an actor that leaves the ground should count as airborne within
-0.1 s. Run 30 fps twice first: two runs are not identical, and their spread is what a difference has to exceed. Give each
-run its own copy of the profile, since the game writes to it.
+0.1 s. `--camera` shows for each second how far the view is from the first trace's in place, angle and field of view, and
+`--sequences` how fast each cutscene ran and how far its place is off. Run 30 fps twice first: two runs are not
+identical, and their spread is what a difference has to exceed. Give each run its own copy of the profile, since the game
+writes to it.
 
 ## Saves
 

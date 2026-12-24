@@ -5,6 +5,8 @@
     python tools/compare_trace.py --jumps TRACE...             # every jump
     python tools/compare_trace.py --counters TRACE...          # how fast the game's frame counters run
     python tools/compare_trace.py --states 30A 30B OTHER...    # every AI state against two runs at 30 fps
+    python tools/compare_trace.py --camera REFERENCE OTHER...  # the view, second by second
+    python tools/compare_trace.py --sequences REFERENCE OTHER...   # how fast cutscenes run
 
 A jump runs from the state's enter to its exit (main+0x89c1c18). Distances are in Unreal units (cm), times in seconds
 of game time. "vertical pull" is the change of the vertical velocity between the first and the last update by the
@@ -23,6 +25,12 @@ seconds all of them took, how long one lasts, and how fast the actor moves and c
 1/30 s apart. The first two traces are two runs at 30 fps. A "!" marks a value further from theirs than they are from
 each other, than twice its standard error and than a tenth. Actors that go another way for once can cause one too:
 repeat the run before looking for the code. --all lists the states without a mark as well.
+
+--camera shows for each second how far the view is from the reference's at the same time, at most: its place, its
+direction in degrees and its field of view. The other trace is read between its frames, so the rates need no common ones.
+
+--sequences shows for each level sequence that ran how many seconds of it went by per second of game time (its play rate, so
+1 for most), how long it ran and the most its place is off the reference's at the same time after its start.
 """
 import argparse
 import bisect
@@ -207,12 +215,86 @@ def state_table(names, sets, everything):
     print(f'{marks} marked')
 
 
+def view(rows):
+    return [r for r in rows if r['kind'] == 'cam']
+
+
+def turn(a, b):
+    return (b - a + 180) % 360 - 180
+
+
+def view_at(rows, times, t):
+    """The view at time t, between the frames around it: place, angles, field of view"""
+    i = min(max(bisect.bisect_left(times, t), 1), len(rows) - 1)
+    a, b = rows[i - 1], rows[i]
+    f = min(max((t - a['time']) / (b['time'] - a['time']), 0), 1)
+    return ([a[k] + (b[k] - a[k]) * f for k in 'xyz'] + [a[k] + turn(a[k], b[k]) * f for k in ('vx', 'vy', 'vz')]
+            + [(a['result'] + (b['result'] - a['result']) * f) / 1000])
+
+
+def camera_table(names, sets):
+    ref, rest = sets[0], sets[1:]
+    print(f'{"second":8}' + ''.join(f'{n[-24:]:>28}' for n in names[1:]))
+    print(f'{"":8}' + f'{"place  angle    fov":>28}' * len(rest))
+    worst = [[defaultdict(float) for _ in range(3)] for _ in rest]
+    for w, rows in zip(worst, rest):
+        times = [r['time'] for r in rows]
+        for r in ref:
+            if len(rows) < 2 or r['time'] > times[-1]:
+                break
+            v, sec = view_at(rows, times, r['time']), int(r['time'])
+            gap = (math.dist(v[:3], (r['x'], r['y'], r['z'])),
+                   max(abs(turn(r['vx'], v[3])), abs(turn(r['vy'], v[4])) * math.cos(math.radians(r['vx'])), abs(turn(r['vz'], v[5]))),
+                   abs(v[6] - r['result'] / 1000))
+            for k, g in zip(w, gap):
+                k[sec] = max(k[sec], g)
+    for sec in sorted(set().union(*(w[0].keys() for w in worst))):
+        print(f'{sec:<8}' + ''.join(f'{w[0][sec]:14.1f} {w[1][sec]:6.2f} {w[2][sec]:6.2f}' for w in worst))
+    print(f'{"mean":8}' + ''.join(f'{st.mean(w[0].values()):14.1f} {st.mean(w[1].values()):6.2f} {st.mean(w[2].values()):6.2f}'
+                                  if w[0] else f'{"-":>28}' for w in worst))
+
+
+def sequences(rows):
+    """[(class, [(seconds since its start, seconds of the sequence)])] in the order they began, still ones left out"""
+    runs = defaultdict(list)
+    for r in rows:
+        if r['kind'] == 'seq':
+            runs[r['class'], r['actor']].append((r['time'], r['x']))
+    out = []
+    for (cls, _), v in runs.items():
+        i = next((i for i in range(1, len(v)) if v[i][1] != v[i - 1][1]), None)
+        j = next((j for j in range(len(v) - 1, 0, -1) if v[j][1] != v[j - 1][1]), None)
+        if i is not None and v[j][0] - v[i - 1][0] >= 0.5:
+            out.append((v[i - 1][0], cls, [(t - v[i - 1][0], x) for t, x in v[i - 1:j + 1]]))
+    return [(c, v) for _, c, v in sorted(out)]
+
+
+def sequence_table(names, sets):
+    for n, s in zip(names, sets):
+        print(n)
+        for i, (cls, v) in enumerate(s):
+            off, r = '', sets[0][i][1] if i < len(sets[0]) else None
+            if r and s is not sets[0] and len(r) > 1:
+                ts, gaps = [t for t, _ in r], []
+                for t, x in v:
+                    k = bisect.bisect_left(ts, t)
+                    if 0 < k < len(r):
+                        (t0, x0), (t1, x1) = r[k - 1], r[k]
+                        gaps.append(abs(x - x0 - (x1 - x0) * (t - t0) / (t1 - t0)))
+                # a jump of the sequence is a large gap for one frame, so the median says more than the largest
+                if gaps:
+                    off = f', {st.median(gaps):.3f} s off in the middle, {max(gaps):.3f} at most'
+            print(f'  {cls[:40]:40} {(v[-1][1] - v[0][1]) / v[-1][0]:7.4f} per s over {v[-1][0]:6.2f} s{off}')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--jumps', action='store_true', help='list every jump')
     p.add_argument('--actors', action='store_true', help='compare positions over time')
     p.add_argument('--counters', action='store_true', help="how fast the game's frame counters run")
     p.add_argument('--states', action='store_true', help='compare every AI state with two runs at 30 fps')
+    p.add_argument('--camera', action='store_true', help='compare the view over time')
+    p.add_argument('--sequences', action='store_true', help='how fast cutscenes run')
     p.add_argument('--all', action='store_true', help='with --states, also the states that match')
     p.add_argument('--from', dest='t0', type=float, default=0, help='only jumps that start from this time on')
     p.add_argument('--to', dest='t1', type=float, default=1e9, help='and before this one')
@@ -222,6 +304,12 @@ def main():
     short = [t.replace('\\', '/').removesuffix('/trace.csv') for t in a.traces]
     if a.counters:
         counter_table(short, [counters([r for r in rows if a.t0 <= r['time'] < a.t1]) for rows in data])
+        return
+    if a.camera:
+        camera_table(short, [view([r for r in rows if a.t0 <= r['time'] < a.t1]) for rows in data])
+        return
+    if a.sequences:
+        sequence_table(short, [sequences(rows) for rows in data])
         return
     if a.states:
         if len(data) < 3:

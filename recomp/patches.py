@@ -71,6 +71,16 @@ Two things all characters share made creatures act sooner than any code of their
 N": the turn in which an actor may look for a target (turn_load, turn_is), and the frame in which the engine moves on the
 animation of a character out of view (out_of_view), whose end many AI states wait for. Both count 30ths now.
 
+Outside the AI:
+- the camera's follow, turn, recentre and zoom, the cursor, the ground's normal under a character, the life gauges and
+  some menu animations are more of the kinds above.
+- level sequences (cutscenes) step by FApp::FixedDeltaTime, 1/30 s: they take the frame's delta (SEQUENCE_STEP,
+  runtime/frame_rate.c rt_sequence_step_bits).
+- root motion: characters that are moved by their animation (most often as they die) turn the way it went into a speed
+  by dividing by this frame's delta. The animation went that way in the last frame, so with uneven frame times the speed
+  was off by as much as the two differ and the character moved in jerks, though as far in all; the last frame's step
+  divides it (root_speed).
+
 Game aspect ratio (issue 12): Unreal sets the game's resolution through the cvar r.SetRes ("1920x1080w" docked,
 "1280x720w" handheld, set by the engine's Switch code). Its sink, main+0x5b5d010, parses the cvar, compares the
 result with GSystemResolution (ResX, ResY, WindowMode, bForceRefresh at main+0xa041980), and on a change stores it
@@ -177,6 +187,7 @@ KEEP = 'rt_frame_keep_bits', 'float k'
 BLEND = 'rt_frame_blend_bits', 'uint32_t k'
 PART = 'rt_frame_part_bits', 'void'
 MIX = 'rt_frame_mix_bits', 'uint32_t damp, uint32_t mix, int want_damp'
+LAST_PART = 'rt_frame_last_part_bits', 'void'
 
 
 def frame(fn, arg, code):
@@ -223,11 +234,24 @@ def both(v, fn, k):
     return frame(fn, k, f'VSET({v}, (uint64_t)B << 32 | B);')
 
 
+def blend_reg(k, code):
+    """C around BLEND of S register k, for a factor the code before computed or smoothed itself."""
+    return frame(BLEND, f'(uint32_t)VGET({k})', code)
+
+
+SEQUENCE_STEP = '{ uint64_t rt_sequence_step_bits(uint64_t fixed); VSET(1, rt_sequence_step_bits(LD64(c->x[9] + 0xfd8))); }'
+
+
 def second_blend(k, k2, code):
     """C around F: k2, the part of the way after a first part k in the same frame, so that BLEND(k) * F is the frame's
     part of k * k2, and exactly k2 at 30 fps."""
     return (f'{{ float K = {k}, K2 = {k2}; uint32_t W = {bits("K * K2")}; '
             + frame(BLEND, 'W', f'float F = B == W ? K2 : N / K; {code}') + ' }')
+
+
+def root_speed(word, d, n):
+    """fdiv s<d>, s<n>, s8 where s8 is this frame's delta, by the last frame's instead"""
+    return word, frame(LAST_PART, '', f'VSET({d}, {bits(f"{sreg(n)} / ({sreg(8)} * N)")});')
 
 
 # {module: {offset: (expected word, C)}}
@@ -556,6 +580,74 @@ PATCHES = {
                                                            ' | (O & (P ^ 1))'))),
         0x537e248: (0x1100058c, out_of_view(set_reg(0, 12, '(uint32_t)c->x[12] + (O ? P : 1)'))),
         0x537e25c: (0x110005ad, out_of_view(set_reg(0, 13, '(uint32_t)c->x[13] + (O ? P : 1)'))),
+        # Camera, main+0x19f9430: what follows its target by a factor of each frame: the distance (+0xa20), the turn (a slerp
+        # and +0xa28, one of four factors in s9), the place looked at (+0x840, +0xa08) and the FOV (+0x958). The factors of
+        # the place are themselves smoothed (+0x87c, +0x880, +0x884), so they become the frame's where they are used and
+        # stay in memory as the game has them.
+        0x19f959c: frame_ldr(BLEND, 0xbd4a5660),
+        0x19f95d8: frame_ldr(BLEND, 0xbd403b09), 0x19f9a38: (0xbd684e69, frame_load(9, BLEND, '(uint32_t)LD32(c->x[19] + 0x284c)')),
+        0x19f9b04: frame_ldr(BLEND, 0xbd403f09), 0x19f9c3c: frame_ldr(BLEND, 0xbd404309),
+        0x19f9784: frame_ldr(BLEND, 0xbd487a61),
+        0x19f97b4: (0x0f819061, blend_reg(1, f'uint64_t T = (uint64_t)VGET(3); VSET(1, (uint64_t){bits(as_float("T >> 32") + " * N")}'
+                                             f' << 32 | {bits(as_float("T") + " * N")});')),
+        0x19f97b8: (0x1e250800, blend_reg(0, f'VSET(0, {bits(f"N * {sreg(5)}")});')),
+        0x19f97f4: frame_ldr(BLEND, 0xbd405d22),
+        0x19f983c: (0x0f809060, blend_reg(0, f'uint64_t T = (uint64_t)VGET(3); VSET(0, (uint64_t){bits(as_float("T >> 32") + " * N")}'
+                                             f' << 32 | {bits(as_float("T") + " * N")});')),
+        0x19f9854: (0x1e220821, blend_reg(1, f'VSET(1, {bits(f"N * {sreg(2)}")});')),
+        0x19f9888: frame_ldr(BLEND, 0xbd497260),
+        # main+0x19fdde0, where the camera goes: ldr s3, 0.2, and movk w8, 0.2 for x and y, of the way to the place it
+        # should be at; +0x2894, how far it is lifted over what is in its way, goes down by +0x2878 in every frame.
+        0x19ff10c: frame_ldr(BLEND, 0xbd49e903),
+        0x19ff114: (0x72a7c988, frame(BLEND, '0x3e4ccccdu', set_reg(0, 8, 'B'))),
+        0x19ff3e8: frame_ldr(THIRTIETHS, 0xbd687a62),
+        # main+0x1b1e9b0, called there: ldr s2, 0.1. main+0x19f84d0: the fade of what is near the camera (+0x91c)
+        0x1b1eac0: frame_ldr(BLEND, 0xbd405d02),
+        0x19f8930: frame_ldr(BLEND, 0xbd685260), 0x19f8b40: frame_ldr(BLEND, 0xbd405d02),
+        # main+0x19f3c10: fmov s2 and s3, #0.5, and movi v3.2s, 0.5; fmul s0, s0, s2, the height of the ground
+        0x19f3c9c: (0x1e2c1002, frame_load(2, BLEND, '0x3f000000u')),
+        0x19f3cfc: (0x1e2c1003, frame_load(3, BLEND, '0x3f000000u')),
+        0x19f3d18: (0x0f0167e3, both(3, BLEND, '0x3f000000u')),
+        0x19f527c: (0x1e220800, blend_reg(2, f'VSET(0, {bits(f"{sreg(0)} * N")});')),
+        # main+0x19ed5c0: ldr s1, a limit for the way of the captain in the last frame (s0), which it takes as his speed and
+        # smooths into +0x2dec by one of two factors, ldr s2, [x8]
+        0x19f1b7c: (0xbd6df261, moved(f'VSET(0, {bits(f"{sreg(0)} * (R / 30)")}); VSET(1, (uint32_t)LD32(c->x[19] + 0x2df0));')),
+        0x19f1ce0: frame_ldr(BLEND, 0xbd400102),
+        # main+0x1cce530, the camera of the first person view: ldr s3 and ldr s1, [x20, x8]
+        0x1cce738: (0xbc686a83, frame_load(3, BLEND, '(uint32_t)LD32(c->x[20] + c->x[8])')),
+        0x1cce7e4: (0xbc686a81, frame_load(1, BLEND, '(uint32_t)LD32(c->x[20] + c->x[8])')),
+        # main+0x1adf910, the size and height of the cursor's ring: ldr s0; main+0x1adfa20: ldr s1, -1/30 onto its timer
+        0x1adf99c: frame_ldr(BLEND, 0xbd424c00),
+        0x1adfc30: (0xbd42e901, f'VSET(1, (uint32_t){step(-1)});'),
+        # main+0x1a7bbc0, the ground's normal under a character: ldr q4, [sp], 0.1
+        0x1a7bd98: (0x3dc003e4, frame_load(4, BLEND, '(uint32_t)LD32(c->sp)')),
+        # main+0x1b05710 and main+0x1b06600, the life gauge: ldr s9, [x19, x8] and ldr s8, [x0, x8]; main+0x2ef9610 and
+        # main+0x32ae130, values and places the UI and effects move to a target: ldr s2, and ldur d3 after s2, 0.01 or 0.02
+        0x1b05a04: (0xbc686a69, frame_load(9, BLEND, '(uint32_t)LD32(c->x[19] + c->x[8])')),
+        0x1b0662c: (0xbc686808, frame_load(8, BLEND, '(uint32_t)LD32(c->x[0] + c->x[8])')),
+        0x2ef9614: frame_ldr(BLEND, 0xbd460802),
+        0x32ae20c: (0xfc4b4263, 'VSET(3, LD64(c->x[19] + 0xb4)); ' + blend_reg(2, 'VSET(2, B);')),
+        # Menus: animations whose place is a count of frames * a rate (main+0x259b2a0, 0x259b4c0, two in 0x25a86b0,
+        # 0x27410e0), and one that goes round by 0.2 in every frame (main+0x260aa80, ldr s1)
+        0x259b2d4: (0x11000508, count(8)), 0x259b4f8: (0x11000508, count(8)),
+        0x25a8870: (0x11000529, count(9)), 0x25a89e8: (0x11000508, count(8)),
+        0x27410e8: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x260ae8c: frame_ldr(THIRTIETHS, 0xbd49e901),
+        # main+0xe15fd0, an AI task that gives up after a number of frames without getting nearer: add w9, w9, #1
+        0xe164e8: (0x11000529, count(9)),
+        # main+0x49a7600 and main+0x501d9b0, the tick of a level sequence and of its player: ldr d1, FApp::FixedDeltaTime,
+        # which the game's cutscenes step by instead of the frame's delta
+        0x49a761c: (0xfd47ed21, SEQUENCE_STEP),
+        0x501d9cc: (0xfd47ed21, SEQUENCE_STEP),
+        # Root motion: fdiv, the way of an animation step as a speed (1 / s8). The step was the last frame's, and s8 is the
+        # delta of this one. main+0x1ba3670 is the shared one, the others are states that do the same themselves
+        # (main+0x163a1b0, 0x1685550 twice, 0x1695020 twice, 0x16e3360) and a component (main+0x1b13200).
+        0x1ba36f0: root_speed(0x1e281842, 2, 2),
+        0x163a20c: root_speed(0x1e281842, 2, 2),
+        0x1685800: root_speed(0x1e281842, 2, 2), 0x1685b3c: root_speed(0x1e281842, 2, 2),
+        0x1695998: root_speed(0x1e281842, 2, 2), 0x1695bf8: root_speed(0x1e281842, 2, 2),
+        0x16e33e4: root_speed(0x1e281962, 2, 11),
+        0x1b132a8: root_speed(0x1e28192e, 14, 9),
         # main+0x5b5d010, the sink of r.SetRes: ldr w20, [sp, #0xc], the width parsed from the cvar ([sp, #8] the
         # height)
         0x5b5d098: (0xb9400ff4, '{ uint32_t rt_game_width(uint32_t w, uint32_t h); '

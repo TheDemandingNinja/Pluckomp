@@ -24,11 +24,10 @@
 // flag. Measured at 144 fps before: the player's position went up one sequence frame (1/30 s) per game frame, so
 // cutscenes ran 4.8 times too fast. The engine reads FixedDeltaTime only when FApp's benchmarking or fixed time step
 // flag is set (the bytes at main+0x987efe8 and main+0x987efea; UEngine::UpdateTimeAndHandleMaxTickRate then takes
-// the frame's delta from it), and neither is in this game. So above 30 each present copies FApp::DeltaTime, the
-// double at main+0x8e27fe0 that the engine sets from the clock each frame, into FixedDeltaTime, and the cutscenes
-// advance by real time. The value lags one frame behind the game's, which only shifts when a frame's time shows up.
-// At 30 FixedDeltaTime goes back to the value it had. If it does not read 1/30 the first time, or either flag is set,
-// it is left alone.
+// the frame's delta from it), and neither is in this game. So those two loads call rt_sequence_step_bits
+// (recomp/patches.py), which above 30 is FApp::DeltaTime, the double at main+0x8e27fe0 that the engine sets from the
+// clock at the start of each frame, and the cutscenes advance by the same time as the rest of the game. If FixedDeltaTime
+// does not read 1/30 the first time, DeltaTime is not trusted either and every step below stays 1/30.
 //
 // Game code that steps by a fixed 1/30 s per frame, which the runtime cannot reach, is lifted to call
 // rt_frame_step_bits instead (recomp/patches.py): the Pikmin's stuck checks and move target, issue 9. While the
@@ -40,8 +39,12 @@
 // more than 1/30 s in a frame, however long the frame was (MaxPhysicsDeltaTime), so rt_physics_step_bits is the step
 // held to that: with the whole of a 0.1 s frame the jump fell three times too fast for the way it went.
 // rt_frame_rate_bits makes a speed of the way an actor went in the last frame, so it is 1 / the last frame's step, not
-// this one's: after a long frame Oatchi's 239 units/s read as 1000. The step of the frame before is only known when
-// the last call was in that frame (GFrameCounter); a jump calls every frame, and its first call takes this frame's.
+// this one's: after a long frame Oatchi's 239 units/s read as 1000. last_step keeps it: the first call of a frame
+// (GFrameCounter) notes the frame's step, and so does the first call of rt_frame_pulse, which comes in every frame of a
+// level. rt_frame_last_part_bits is the last frame's step in parts of this one's, for root motion: the game divides the
+// way an animation went in the last frame by this frame's delta. With uneven frames that keeps the distance but not the
+// speed: a creature went 1.07 units in a frame of 1/60 s and 2.14 in the next of 1/120 s. With the last step it goes at
+// the animation's speed in each, and in all within 2 % as far.
 //
 // The game counts many short waits in frames: how many updates an AI state has run, how many physics frames an actor has
 // been off the ground, countdowns. The code that steps those counters is lifted to add rt_frame_pulse instead of 1
@@ -69,7 +72,8 @@
 // moment of the game: a level takes a varying number of presents to load. PLUCKOMP_FPS_LIMIT is ignored then.
 // frame_exact_us is the game time since that start, which the "@" lines of an input script count in. With ":clock" at
 // the end the game goes to a frame limit of N at that moment instead, stepping by the clock as for players, and
-// frame_exact_us is real time.
+// frame_exact_us is real time. N~M@K/S makes the frames 1/N and 1/M s long in turns, as uneven frame times are where code
+// that uses the last frame's way with this frame's length goes wrong; frame_exact_tick sets the next frame's length.
 //
 // Threads: frame_rate_present runs on the presenting thread; the engine reads the flag on the game thread at the
 // start of its next frame. The limit is read from cfg each present, so a change in the menu applies at once.
@@ -91,13 +95,12 @@
 #define ENGINE_FIXED_RATE 0x7a8u
 #define APP_FIXED_DT 0x8e27fd8u    // main offset of FApp::FixedDeltaTime (double)
 #define APP_DT 0x8e27fe0u          // main offset of FApp::DeltaTime (double)
-#define APP_BENCHMARKING 0x987efe8u // main offset of FApp::bIsBenchmarking
-#define APP_FIXED_STEP 0x987efeau  // main offset of FApp::bUseFixedTimeStep
 #define FRAME_COUNTER 0x98a8550u   // main offset of GFrameCounter
 #define LIMIT_MIN_HZ 20
 #define LIMIT_MAX_HZ 240
 
 static int exact_hz = -1;       // PLUCKOMP_FPS_EXACT's N, 0 when it is unset, -1 before it is read
+static int exact_hz2;           // its M, the rate of every second frame; N without one
 static uint64_t exact_age;      // its K
 static int exact_level = 1;     // its S
 static int exact_clock;         // 1 with its ":clock"
@@ -109,8 +112,7 @@ static int64_t exact_us = -1;   // with ":clock" the time since then, else 0; -1
 static uint64_t engine_slot;   // address of GEngine; 0 for another build
 static int engine_state;       // 0 not looked at yet, 1 the fields matched, -1 left alone
 static uint64_t app_base;      // main's base for FApp's fields; 0 for another build
-static int app_state;          // 0 not looked at yet, 1 FixedDeltaTime read 1/30, -1 left alone
-static double app_fixed_dt;    // FixedDeltaTime as the game set it
+static int app_state;          // 0 not looked at yet, 1 FApp::FixedDeltaTime read 1/30, -1 it did not
 static PlatMutex rate_lock;    // rt_frame_rate_bits, rt_frame_pulse
 
 #define TICK 256               // game_ticks in 1/30 s
@@ -123,17 +125,23 @@ static uint64_t state_starts[STATE_STARTS];   // rt_state_count: a state's addre
 static int exact_on(void) {
     if (exact_hz < 0) {
         const char *v = cfg_get("PLUCKOMP_FPS_EXACT");
-        int hz = 0, end = 0;
+        int hz = 0, hz2 = 0, end = 0;
         unsigned long long at = 0;
         if (v) {
-            int n = sscanf(v, "%d@%llu%n/%d%n", &hz, &at, &end, &exact_level, &end);
-            exact_clock = n >= 2 && !strcmp(v + end, ":clock");
-            if (n < 2 || (v[end] && !exact_clock) || hz < 30 + exact_clock || hz > LIMIT_MAX_HZ || !at || exact_level < 1)
-                rt_fatal("frame rate: PLUCKOMP_FPS_EXACT=%s is not N@FRAMES[/LEVEL][:clock] with N from 30 to %d", v, LIMIT_MAX_HZ);
+            const char *w = v + strcspn(v, "~@");
+            hz = hz2 = atoi(v);
+            if (*w == '~') hz2 = atoi(w + 1), w += strcspn(w, "@");
+            int n = sscanf(w, "@%llu%n/%d%n", &at, &end, &exact_level, &end);
+            exact_clock = n >= 1 && !strcmp(w + end, ":clock");
+            if (n < 1 || (w[end] && !exact_clock) || hz < 30 + exact_clock || hz > LIMIT_MAX_HZ || hz2 < 30 ||
+                hz2 > LIMIT_MAX_HZ || (exact_clock && hz2 != hz) || !at || exact_level < 1)
+                rt_fatal("frame rate: PLUCKOMP_FPS_EXACT=%s is not N[~M]@FRAMES[/LEVEL] or N@FRAMES[/LEVEL]:clock with N and M "
+                         "from 30 to %d", v, LIMIT_MAX_HZ);
             if (!cfg_get("PLUCKOMP_MEASURE") || !cfg_get("PLUCKOMP_MEASURE_CLASSES"))
                 rt_fatal("frame rate: PLUCKOMP_FPS_EXACT needs PLUCKOMP_MEASURE and PLUCKOMP_MEASURE_CLASSES to find the level");
         }
         exact_age = at;
+        exact_hz2 = hz2;
         exact_hz = hz;
     }
     return exact_hz > 0;
@@ -145,25 +153,26 @@ int64_t frame_exact_us(void) {
     int64_t us = __atomic_load_n(&exact_us, __ATOMIC_ACQUIRE);
     if (us < 0 || exact_clock) return us;
     int64_t n = (int64_t)(*(const volatile uint64_t *)(uintptr_t)(app_base + FRAME_COUNTER) - exact_frame);
-    return n > 0 ? n * 1000000 / exact_hz : 0;
+    return n > 0 ? (n + 1) / 2 * 1000000 / exact_hz + n / 2 * 1000000 / exact_hz2 : 0;
 }
 
-// Above 30, FApp::FixedDeltaTime follows FApp::DeltaTime, so sequence players that step by it keep real time. At 30,
-// the game's value.
-static void app_fixed_dt_follow(int fixed) {
-    volatile double *fdt = (volatile double *)(uintptr_t)(app_base + APP_FIXED_DT);
-    if (!app_state) {
-        app_fixed_dt = *fdt;
-        app_state = app_fixed_dt == 1.0 / 30 ? 1 : -1;
-        if (app_state < 0)
-            rt_log("frame rate: FApp::FixedDeltaTime reads %g, not 1/30; cutscenes left at it", app_fixed_dt);
-    }
-    if (app_state < 0) return;
-    if (*(const volatile uint8_t *)(uintptr_t)(app_base + APP_BENCHMARKING) ||
-        *(const volatile uint8_t *)(uintptr_t)(app_base + APP_FIXED_STEP))
-        return;
-    double dt = *(const volatile double *)(uintptr_t)(app_base + APP_DT);
-    *fdt = fixed || !(dt > 0) ? app_fixed_dt : dt;
+// measure.c, on the game thread in every frame: with two rates, the length of the next frame. The engine reads the rate as
+// a frame begins, and its frame number goes up in between.
+void frame_exact_tick(void) {
+    if (exact_hz <= 0 || exact_hz2 == exact_hz || __atomic_load_n(&exact_us, __ATOMIC_ACQUIRE) < 0) return;
+    uint64_t e = *(volatile uint64_t *)(uintptr_t)engine_slot;
+    uint64_t n = *(const volatile uint64_t *)(uintptr_t)(app_base + FRAME_COUNTER) + 1 - exact_frame;
+    float rate = (float)(n & 1 ? exact_hz : exact_hz2);
+    memcpy((void *)(uintptr_t)(e + ENGINE_FIXED_RATE), &rate, 4);
+}
+
+// Looks once whether FApp's times are where this build has them: FixedDeltaTime has to read the game's 1/30.
+static void app_times_check(void) {
+    if (app_state) return;
+    double fixed = *(const volatile double *)(uintptr_t)(app_base + APP_FIXED_DT);
+    app_state = fixed == 1.0 / 30 ? 1 : -1;
+    if (app_state < 0)
+        rt_log("frame rate: FApp::FixedDeltaTime reads %g, not 1/30; cutscenes and frame counts left at 30 fps", fixed);
 }
 
 // The frame's delta in s as the engine took it from the clock, or 0 while the game runs at its fixed 30
@@ -198,18 +207,44 @@ uint32_t rt_frame_step_bits(float scale) { return float_bits(frame_step() * scal
 
 uint32_t rt_physics_step_bits(float scale) { return float_bits(physics_step() * scale); }
 
-// Frames per second for game code that has 30 there; at 30 fps it is the game's own 0x41efffff.
-uint32_t rt_frame_rate_bits(void) {
+// The step of the frame before frame n, which is the current one, or n's own after a frame in which nothing asked; with
+// rate_lock held. The first call in a frame notes the frame's step.
+static float last_step_locked(uint64_t n) {
     static uint64_t frame;
     static float step, last;
-    float now = physics_step();
-    if (!app_base) return float_bits(1.0f / now);
+    float now = frame_step();
+    if (n != frame) last = n == frame + 1 ? step : now, step = now, frame = n;
+    return last;
+}
+
+static float last_step(void) {
+    if (!app_base) return frame_step();
     uint64_t n = *(const volatile uint64_t *)(uintptr_t)(app_base + FRAME_COUNTER);
     plat_mutex_lock(&rate_lock);
-    if (n != frame) last = n == frame + 1 ? step : now, step = now, frame = n;
-    float r = 1.0f / last;
+    float r = last_step_locked(n);
     plat_mutex_unlock(&rate_lock);
-    return float_bits(r);
+    return r;
+}
+
+// Frames per second for game code that has 30 there, from the last frame as PhysX stepped it; at 30 fps it is the game's
+// own 0x41efffff.
+uint32_t rt_frame_rate_bits(void) {
+    float last = last_step();
+    return float_bits(1.0f / (last > 1.0f / 30 ? 1.0f / 30 : last));
+}
+
+// The last frame's step / this one's, for the movement of an animation step that this frame turns into a speed: exactly 1
+// while the steps are equal, as they are at the fixed 30. An animation goes on for all of a long frame, so neither is
+// held to PhysX's 1/30 s.
+uint32_t rt_frame_last_part_bits(void) { return float_bits(last_step() / frame_step()); }
+
+// FApp::FixedDeltaTime for a sequence player, as the bits of a double: above the fixed 30 it is this frame's delta. Those
+// players step by that number and not by the delta the engine hands them, and read it themselves, so the engine's own
+// value stays as it is.
+uint64_t rt_sequence_step_bits(uint64_t fixed) {
+    double dt = frame_delta();
+    if (dt > 0) memcpy(&fixed, &dt, 8);
+    return fixed;
 }
 
 // A frame of dt s (0: the game's fixed 30) in 30ths of a second, at most one
@@ -264,6 +299,7 @@ int rt_frame_pulse(void) {
     a = __atomic_load_n(&answer, __ATOMIC_RELAXED);
     if (a >> 1 != n) {
         double dt = frame_delta();
+        last_step_locked(n);
         a = n << 1 | (uint64_t)frame_pulse_step(&acc, dt);
         if (!(a & 1)) __atomic_fetch_add(&frames_between, 1, __ATOMIC_RELAXED);
         ticks += frame_30ths(dt);
@@ -379,20 +415,20 @@ void frame_rate_present(void) {
             exact_from = n;
             exact_ns = plat_now_ns();
             exact_frame = *(const volatile uint64_t *)(uintptr_t)(app_base + FRAME_COUNTER);
-            app_fixed_dt_follow(1);
+            app_times_check();
             if (!exact_clock) {
                 float rate = (float)exact_hz;
                 memcpy((void *)(uintptr_t)(e + ENGINE_FIXED_RATE), &rate, 4);
-                if (app_state > 0) *(volatile double *)(uintptr_t)(app_base + APP_FIXED_DT) = 1.0 / exact_hz;
             }
             rt_log("frame rate: %s %d fps from present %llu", exact_clock ? "limited to" : "exactly", exact_hz, (unsigned long long)n);
+            if (exact_hz2 != exact_hz) rt_log("frame rate: every second frame at %d", exact_hz2);
             measure_started();
         }
         __atomic_store_n(&exact_us, exact_clock ? (int64_t)((plat_now_ns() - exact_ns) / 1000) : 0, __ATOMIC_RELEASE);
         if (!exact_clock) return;
     }
     int want_fixed = frame_limit_hz() == 0;
-    app_fixed_dt_follow(want_fixed);
+    app_times_check();
     if (!!(*flags & ENGINE_FIXED_BIT) == want_fixed) return;
     *flags = (uint8_t)(want_fixed ? *flags | ENGINE_FIXED_BIT : *flags & ~ENGINE_FIXED_BIT);
     rt_log("frame rate: %s at present %llu", want_fixed ? "the game's fixed 30 fps" : "game time from the clock",
