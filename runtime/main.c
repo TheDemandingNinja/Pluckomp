@@ -583,17 +583,19 @@ static void check_memory(void) {
 
 // frame_rate.c rt_frame_pulse: 30 pulses per second of game time at any rate above 30, one per frame below it
 static void check_frame_pulse(void) {
-    static const int rates[] = {20, 30, 45, 60, 90, 120, 144, 240, 500};
+    static const int rates[] = {20, 30, 45, 60, 90, 120, 144, 240, 300, 360, 500, 1000};
     for (size_t i = 0; i < sizeof rates / sizeof *rates; i++) {
         int hz = rates[i], want = hz < 30 ? hz * 100 : 3000, got = 0, gap = 0, longest = 0;
-        double acc = 0;
+        double acc = 0, time = 0;
         for (int f = 0; f < hz * 100; f++) {
             int p = frame_pulse_step(&acc, 1.0 / hz);
+            time += frame_step_of(1.0 / hz);
             got += p;
             gap = p ? 0 : gap + 1;
             if (gap > longest) longest = gap;
         }
         CHECK(abs(got - want) <= 1 && longest <= hz / 30, "the frame pulse does not come 30 times a second");
+        CHECK(fabs(time - 100) < 0.01, "the steps of 100 s of frames do not add up to 100 s");
     }
     // Uneven frames, two of them longer than 1/30 s, which count as one; then the game's fixed rate (0)
     static const double dts[] = {1.0 / 60, 0.040, 1.0 / 144, 0.030, 0.100, 0.004};
@@ -608,6 +610,10 @@ static void check_frame_pulse(void) {
     int fixed = 0;
     for (int f = 0; f < 10; f++) fixed += frame_pulse_step(&acc, 0);
     CHECK(fixed == 10, "the frame pulse misses frames at the game's fixed 30 fps");
+    // Without a game whose clock is known, as here, an AI state counts its updates as the game does
+    uint32_t rt_state_count(uint64_t state, uint32_t count), n = UINT32_MAX;
+    for (int f = 0; f < 10; f++) n = rt_state_count(0x1000, n);
+    CHECK(n == 9, "an AI state's count stands still without the game's clock");
     // frame_rate.c rt_contact_age: a contact lasts as many frames as a 30th of a second has, one at 30 fps
     for (int hz = 30; hz <= 240; hz += 30) {
         int frames = 0;

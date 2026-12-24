@@ -6,11 +6,11 @@
 // presents alone still gave 29.9 fps.
 //
 // A limit above 30 clears bUseFixedFrameRate: the engine then takes the frame's delta from the clock, as UE4 does on
-// PC, and stops waiting; the present pacer (nvn_api_obj.c present_period) holds each frame to the limit instead of
-// the game's interval. Measured windowed with a 144 limit on the way to the title: 128.6 fps mean (was 29.9), and
-// the intro movie kept its wall-clock speed. Game logic that counts frames instead of time runs faster at a higher
-// limit: the title's logo wait (docs/coverage.md) is 246 frames, so it ends sooner. At 30 the flag is set back and the
-// game is paced as on a console. "unlimited" turns the fixed rate off and paces nothing: frames come as fast as the
+// PC, and stops waiting; the present pacer (nvn_api_obj.c present_period) holds each frame to the limit instead of the
+// game's interval. Measured windowed with a 144 limit on the way to the title: 128.6 fps mean (was 29.9), and the intro
+// movie kept its wall-clock speed. Game logic that counts frames instead of time would run faster at a higher limit, so
+// the lifted code counts 30 of them a second (rt_frame_pulse below, recomp/patches.py). At 30 the flag is set back and
+// the game is paced as on a console. "unlimited" turns the fixed rate off and paces nothing: frames come as fast as the
 // game, the GPU and the present mode allow (fifo still holds them to the monitor). A number is held to 240 at most.
 //
 // The engine object is UE4's GEngine, a pointer at main+0xa0418a0 in v2.0.0; the flags byte at +0x7a4 holds
@@ -192,11 +192,14 @@ static double frame_delta(void) {
     return dt > 0 ? dt : 0;
 }
 
-static float frame_step(void) {
-    double dt = frame_delta();
+// A frame of dt s (0: the game's fixed 30) as a step. The least one is far below any real frame, as "unlimited" goes above
+// LIMIT_MAX_HZ: it only keeps code that divides by the step safe.
+float frame_step_of(double dt) {
     if (!(dt > 0)) return 1.0f / 30;
-    return (float)(dt < 1.0 / LIMIT_MAX_HZ ? 1.0 / LIMIT_MAX_HZ : dt > 0.1 ? 0.1 : dt);
+    return (float)(dt < 1e-4 ? 1e-4 : dt > 0.1 ? 0.1 : dt);
 }
+
+static float frame_step(void) { return frame_step_of(frame_delta()); }
 
 static float physics_step(void) {
     float step = frame_step();
@@ -362,6 +365,7 @@ uint32_t rt_frame_part_bits(void) {
 // An AI state's new count of updates (state+0xc8), from -1 at its start. Two states can share a place in state_starts;
 // the one that lost it goes from 1 to 2 at the next pulse.
 uint32_t rt_state_count(uint64_t state, uint32_t count) {
+    if (!app_base) return count + 1;   // no clock to go by: the game's own step
     uint64_t *start = &state_starts[(state >> 4) * 0x9e3779b97f4a7c15u >> 52 & (STATE_STARTS - 1)];
     int pulse = rt_frame_pulse();
     uint64_t now = __atomic_load_n(&game_ticks, __ATOMIC_RELAXED);

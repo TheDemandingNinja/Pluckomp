@@ -269,10 +269,10 @@ def root_speed(word, d, n):
     return word, frame(LAST_PART, '', f'VSET({d}, {bits(f"{sreg(n)} / ({sreg(8)} * N)")});')
 
 
-# {module: {offset: (expected word, C)}}
 # scvtf s0, w8 of a count that the code after compares for equality: not a number in a frame without the pulse
 ONCE_AT = pulse(f'VSET(0, P ? {bits("(float)(int32_t)c->x[8]")} : 0x7fc00000u);')
 
+# {module: {offset: (expected word, C)}}
 PATCHES = {
     'main': {
         # v2.0.0 CAkVPLSrcCbxNode::ComputeVolumeRays, str s0, [x19, #0x10]. Scale the freshly
@@ -684,6 +684,8 @@ PATCHES = {
         0x27df6c0: (0x5e21d800, place_before(0)), 0x27df710: (0x11000508, count(8)),
         0x27e2c40: (0x11000508, count(8)),
         0x2e5bb60: (0x1e220100, place_before(0, 8)), 0x2e5bb80: (0x11000508, count(8)),
+        # main+0x240ca00 in step 0: ldr w8, [x19, #0x698], a count that starts an animation while it is 0: once
+        0x240cc5c: (0xb9469a68, pulse(set_reg(0, 8, 'P ? LD32(c->x[19] + 0x698) : 1'))),
         # main+0x240ca00 acts at three counts of its time line (+0x698), which it compares as floats: scvtf s0, w8, a
         # NaN in a frame without the pulse, so it acts once at each. scvtf s1, w8 at 0x240cb0c: the count less a start,
         # how far a movement is; +0x69c is that of another
@@ -753,6 +755,10 @@ PATCHES = {
         0x111a180: (0x11000529, count(9)), 0x16a95d8: (0x11000529, count(9)),
         0x186d968: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
         0x27dd3f4: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x27dd4d8: (0x11000508, count(8)),   # the same count in another state
+        # main+0x27d1020, the same waits of another screen: +0x520 and +0x528; main+0x15a6dd0: +0x13d4, up to +0x13d0
+        0x27d1114: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))), 0x27d134c: (0x11000508, count(8)),
+        0x15ab144: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
         0x2e63364: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
         0x14d5218: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
         0x151e3a4: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
@@ -781,6 +787,29 @@ PATCHES = {
         0x2c1e4c8: (0x71000509, countdown(9, 8)), 0x2a896c4: (0x71000509, countdown(9, 8)),
         0x2af5014: (0x71000509, countdown(9, 8)), 0x122864c: (0x71000509, pulse(set_reg(0, 9, 'subs32(c, (uint32_t)c->x[8], P | !(uint32_t)c->x[8])'))),
         0x1e02aec: (0x71000529, countdown(9)), 0x2960768: (0x710005ad, countdown(13)),
+        # More of them, whose store is not after the step but at the other end of its branch, or in another state of the
+        # same screen: +0x5c4 of main+0x2c1dc90
+        0x2c1dd58: (0x71000508, countdown(8)), 0x2c1ddc4: (0x71000508, countdown(8)),
+        0x2c1ded0: (0x71000508, countdown(8)), 0x2c1df0c: (0x71000508, countdown(8)),
+        0x2c1e000: (0x71000508, countdown(8)), 0x2c1e374: (0x71000508, countdown(8)),
+        0x2c1e3f0: (0x71000508, countdown(8)), 0x2c1e408: (0x71000508, countdown(8)),
+        # +0x598 of main+0x2c05350 and 0x2c087f0
+        0x2c0547c: (0x71000508, countdown(8)), 0x2c05654: (0x71000508, countdown(8)),
+        0x2c057c0: (0x71000508, countdown(8)), 0x2c05840: (0x71000508, countdown(8)),
+        0x2c08830: (0x71000508, countdown(8)),
+        # +0x5ac of main+0x2bf4dd0, 0x2bf6800 and 0x2bf6b10; +0x560 of 0x2bf0fb0; +0x558 of 0x2bed220; +0xe8 of 0x1f552b0
+        0x2bf4e00: (0x71000508, countdown(8)), 0x2bf4ea4: (0x71000508, countdown(8)),
+        0x2bf6850: (0x71000508, countdown(8)), 0x2bf6b50: (0x71000508, countdown(8)),
+        0x2bf14cc: (0x71000508, countdown(8)), 0x2bed460: (0x71000508, countdown(8)),
+        0x2bed6d4: (0x71000508, countdown(8)), 0x2bed7f0: (0x71000508, countdown(8)),
+        0x1f554bc: (0x71000508, countdown(8)),
+        # Oatchi, main+0x13e6150: +0x2104, +0x21d8 and +0x3268; +0x794 of main+0x15a6dd0; main+0x21957a0; main+0x1610840
+        0x13e67c0: (0x71000508, countdown(8)), 0x13e71bc: (0x71000508, countdown(8)),
+        0x13e7b40: (0x71000508, countdown(8)), 0x15aac48: (0x71000508, countdown(8)),
+        0x2195ab4: (0x71000508, countdown(8)), 0x1610878: (0x71000528, countdown(8, 9)),
+        # +0x444, which main+0x239a5f0 and 0x27d1020 wait for. The code after goes on in every frame once it is 0
+        0x239a6d0: (0x71000509, pulse(set_reg(0, 9, 'subs32(c, (uint32_t)c->x[8], P | !(uint32_t)c->x[8])'))),
+        0x27d11ac: (0x71000509, pulse(set_reg(0, 9, 'subs32(c, (uint32_t)c->x[8], P | !(uint32_t)c->x[8])'))),
         # Countdowns that act when they reach 0
         0x27e2774: (0x71000508, countdown_once(8)), 0x285fa44: (0x71000508, countdown_once(8)),
         0x285fa98: (0x71000508, countdown_once(8)), 0x2a5bcc0: (0x71000508, countdown_once(8)),
@@ -788,13 +817,17 @@ PATCHES = {
         0x2af17c4: (0x71000508, countdown_once(8)), 0x2860014: (0x71000508, countdown_once(8)),
         0x2d06fb4: (0x71000508, countdown_once(8)), 0x1478880: (0x71000508, countdown_once(8)),
         0x14788d0: (0x71000508, countdown_once(8)), 0x16b9ce8: (0x71000508, countdown_once(8)),
-        0x2b941ec: (0x71000508, countdown_once(8)),
+        0x2b941ec: (0x71000508, countdown_once(8)), 0x2c284e0: (0x71000508, countdown_once(8)),
+        # A thrown Pikmin, main+0x174a780 (+0x50); main+0x16b87f0 (+0xd8); main+0x2077eb0 (+0x50 and +0x54)
+        0x174a7dc: (0x71000508, countdown_once(8)), 0x16b88dc: (0x71000508, countdown_once(8)),
+        0x2077edc: (0x71000508, countdown_once(8)), 0x2077ee8: (0x71000508, countdown_once(8)),
         # Not here, as they count uses and not frames: main+0x1bae8d0, which lets go of a lock (+0x504) that 116 places take,
-        # and main+0x20676a0, whose +0xac goes up and down again around one round of a list
+        # main+0x20676a0, whose +0xac goes up and down again around one round of a list, and main+0x1c46350, which takes one
+        # off a stock (+0x120) that main+0x1c488e0 fills up again to its limit (+0xd8)
         # sub of a count that is tested before it
         0x247d280: (0x51000508, count(8, '-')), 0x1e958c0: (0x51000508, count(8, '-')),
         0x1e99160: (0x51000508, count(8, '-')),
-        0x12de5c0: (0x51000508, count(8, '-')), 0x1c46384: (0x51000529, count(9, '-')),
+        0x12de5c0: (0x51000508, count(8, '-')),
         0x16a77ac: (0x51000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] - P'))),
         0x1cc89f8: (0x5100052a, pulse(set_reg(0, 10, '(uint32_t)c->x[9] - P'))),
         # main+0x1726e40 makes one thing in each frame while its count lasts: subs w8, w8, #1, below 0 in a frame
