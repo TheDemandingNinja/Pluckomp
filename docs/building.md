@@ -640,6 +640,8 @@ python tests/launcher/fake_releases.py --root build/launcher/releases     # buil
 ```
 
 and set `api = 'http://127.0.0.1:8765'` in the test folder's `launcher.toml`. `--rate KIB` slows downloads.
+`python tests/launcher/sync_test.py` checks that the launcher dates the files an update changed as new, so that Ninja
+builds them again.
 
 ## Steam, the Steam Runtime and the Steam Deck (Linux)
 

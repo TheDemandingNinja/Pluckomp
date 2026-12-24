@@ -200,6 +200,21 @@ static int same_content(const char *a, const char *b) {
     return same;
 }
 
+// Copies a file with the time of the copy as its date, with copy_retry's tries. SDL_CopyFile keeps the source's date on
+// Windows, and files that an unzip program took out of a release are dated 1980 (installer/make_release.py): older than
+// the objects of the version before, so Ninja would keep those.
+static bool copy_dated_now(const char *from, const char *to) {
+    for (int i = 0; i < 6; i++) {
+        size_t n;
+        char *data = read_file(from, &n);
+        bool ok = data && !write_file(to, data, n);
+        free(data);
+        if (ok) return true;
+        SDL_Delay(100u << i);
+    }
+    return false;
+}
+
 // Every failure names the path it was on: the message ends up in the launcher's window and logs/task.log.
 static int sync_dir(const char *src, const char *dst, int *changed) {
     if (mkdirs(dst)) return fail_path("cannot create", dst);
@@ -215,8 +230,8 @@ static int sync_dir(const char *src, const char *dst, int *changed) {
         path_join(d, sizeof d, dst, l.names[i]);
         if (dir_exists(s)) rc = sync_dir(s, d, changed);
         else if (!same_content(s, d)) {
-            // A fresh copy (new timestamp), so Ninja sees the change even when the release's file is older.
-            if (!copy_retry(s, d)) rc = fail_path("cannot copy to", d);
+            // Dated now, so Ninja sees the change even when the release's file is older than what was built before.
+            if (!copy_dated_now(s, d)) rc = fail_path("cannot copy to", d);
             (*changed)++;
         }
     }
