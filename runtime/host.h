@@ -308,6 +308,7 @@ int64_t frame_exact_us(void);                              // PLUCKOMP_FPS_EXACT
 void frame_exact_tick(void);                               // measure.c, each frame: the next one's length with two rates
 int frame_pulse_step(double *acc, double dt);              // the arithmetic of rt_frame_pulse, for --selftest
 float frame_keep(float k, double n), frame_blend(float k, double n);   // and of rt_frame_keep_bits, rt_frame_blend_bits
+uint32_t frame_contact_age(uint32_t age, double n);                 // and of rt_contact_age
 float frame_mix(float *damp, float mix, double n);   // of rt_frame_mix_bits
 void measure_install(void);                                // measure.c: PLUCKOMP_MEASURE's trace; after game_state_install
 uint64_t measure_age(int level);                           // presents since that level (or a later one) began, or 0

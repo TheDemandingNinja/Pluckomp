@@ -53,6 +53,12 @@
 // whatever thread it is on. At the game's fixed 30 it is always 1. A frame longer than 1/30 s counts as
 // one of 1/30 s, as the game itself counts one for a frame however long it was.
 //
+// The collision handler main+0x219aca0 clears an actor's note that it stands on something (+0x1840, with the ground's normal
+// at +0x1834) before each physics step, and a contact in the step sets it. In the shorter steps above 30 fps an actor
+// that walks touches the ground less often: in 64 of 100 frames at 120 fps, in all of them at 30. In the others it did not
+// follow the slope and turned back upright. All readers only test the byte against 0, so it holds the contact's age in
+// frames instead (rt_contact_age), and is cleared after a 30th of a second.
+//
 // An AI state's count of updates goes through rt_state_count. A state does things in its first updates, at 0 and at 1,
 // so those two counts come in successive frames as they always did. Above 30 fps that is early, and with the pulse alone
 // every wait of the state would end 1.5 frames of 30 early on average. So the count stays at 1 until the pulse nearest
@@ -275,6 +281,12 @@ uint32_t rt_frame_blend_bits(uint32_t k) {
     memcpy(&f, &k, 4);
     return float_bits(frame_blend(f, frame_30ths(frame_delta())));
 }
+
+// How many frames a contact is old that the game notes for one frame, from what it was in the last one: 1 is the frame of
+// the contact, 0 none any more. It lasts a 30th of a second.
+uint32_t frame_contact_age(uint32_t age, double n) { return age && age < 255 && (age + 0.5) * n < 1 ? age + 1 : 0; }
+
+uint32_t rt_contact_age(uint32_t age) { return frame_contact_age(age, frame_30ths(frame_delta())); }
 
 // One such frame: 1 when it completes a 30th of a second. *acc holds the part of one that is over, which a long frame
 // leaves as it is. The tolerance keeps rounding from putting a pulse off by a frame, as at 60 fps, where every second

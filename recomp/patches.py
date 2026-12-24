@@ -249,12 +249,30 @@ def second_blend(k, k2, code):
             + frame(BLEND, 'W', f'float F = B == W ? K2 : N / K; {code}') + ' }')
 
 
+def place(v, r=None):
+    """scvtf s<v>, w<r> (or s<v>, s<v> without r) of a count of frames that says how far a movement is, after the code has
+    stepped it by the pulse: with the part of a pulse gone since."""
+    n = f'(int32_t)c->x[{r}]' if r is not None else f'(int32_t)VGET({v})'
+    return frame(PART, '', f'int32_t C = {n}; VSET({v}, {bits("(float)C + N")});')
+
+
+def place_before(v, r=None):
+    """place for code that steps the count only after it has used it. The step to come is in the number already, less the
+    one that a frame at 30 fps has not taken yet, so the movement goes on evenly over a pulse. It waits at 0 for the
+    first."""
+    n = f'(int32_t)c->x[{r}]' if r is not None else f'(int32_t)VGET({v})'
+    return pulse(frame(PART, '', f'float A = (float)((int64_t){n} + (int64_t)P - 1) + N; VSET({v}, {bits("A > 0 ? A : 0")});'))
+
+
 def root_speed(word, d, n):
     """fdiv s<d>, s<n>, s8 where s8 is this frame's delta, by the last frame's instead"""
     return word, frame(LAST_PART, '', f'VSET({d}, {bits(f"{sreg(n)} / ({sreg(8)} * N)")});')
 
 
 # {module: {offset: (expected word, C)}}
+# scvtf s0, w8 of a count that the code after compares for equality: not a number in a frame without the pulse
+ONCE_AT = pulse(f'VSET(0, P ? {bits("(float)(int32_t)c->x[8]")} : 0x7fc00000u);')
+
 PATCHES = {
     'main': {
         # v2.0.0 CAkVPLSrcCbxNode::ComputeVolumeRays, str s0, [x19, #0x10]. Scale the freshly
@@ -284,6 +302,9 @@ PATCHES = {
         0x219ad78: (0x11000400, count(0)),
         # main+0x219aca0: add w1, w1, #1, physics frames since any contact
         0x219ad9c: (0x11000421, count(1)),
+        # main+0x219aca0: strb wzr, [x18, x12] with x12 0x1840, the note of a contact with the ground: gone after 1/30 s
+        0x219ada4: (0x382c6a5f, '{ uint32_t rt_contact_age(uint32_t age); uint64_t A = c->x[18] + 0x1840; '
+                                'ST8(A, rt_contact_age(LD8(A))); }'),
         # main+0x219aca0: str w0, [x18, #0x188c] and str w0, [x18, #0x1ce0], two countdowns
         0x219bae0: (0xb9188e40, store_countdown(0, 18, 0x188c)),
         0x219ae70: (0xb91ce240, store_countdown(0, 18, 0x1ce0)),
@@ -348,8 +369,6 @@ PATCHES = {
         0x1ba93f4: (0x71000529, countdown(9)),
         0x1ba9404: (0x71000529, countdown(9)),
         0x1ba9424: (0x11000508, count(8)),
-        # main+0x1bae680: subs w8, w8, #1, a countdown of the same body as main+0x1ba9f20's
-        0x1bae8d4: (0x71000508, countdown(8)),
         # main+0x1ba74a0: subs w9, w9, #1, a countdown that acts at 0
         0x1ba7c10: (0x71000529, countdown_once(9)),
         # main+0x1a72b80, following a path: subs w8, w8, #1, a countdown that acts at 0
@@ -358,7 +377,7 @@ PATCHES = {
         0x1a752dc: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
         # main+0x1ad3b10, the captain: subs w9, w9, #1, how long after moving it counts as moving, of 30 frames (what
         # follows it stops when that is over), and ldr s1, [x8, #0x2e8], a timer
-        0x1ad57c0: (0x71000529, countdown(9)),
+        0x1ad57c0: (0x71000529, countdown_once(9)),
         0x1ad41c4: (0xbd42e901, f'VSET(1, (uint32_t){step(-1)});'),
         # main+0xddfdc0: sub w8, w8, #1, a random wait in frames that starts again when it is over
         0xddfe20: (0x51000508, count(8, '-')),
@@ -533,9 +552,6 @@ PATCHES = {
         0x134b358: (0x71000508, countdown(8)),
         0x153ead4: (0x71000508, countdown(8)),
         0x1a35064: (0x71000508, countdown(8)),
-        # main+0xe91670 and main+0xee3d90, movement baked from an animation: fadd s0, s0, s1 (1), its frame, a float
-        0xe916f0: (0x1e212800, frame_add(0, 0, sreg(1))),
-        0xee3e58: (0x1e212800, frame_add(0, 0, sreg(1))),
         # main+0xd94000: ldr s1, -1/30 of the speed down, where the creature was a frame ago; main+0xf72ac0: ldr s0, 1/30, where
         # it will be in the next, to end at the nearest place; main+0x1ef09e0: ldr s1, -1/30 onto a timer
         0xd940cc: (0xbd42e941, f'VSET(1, (uint32_t){step(-1)});'),
@@ -633,6 +649,185 @@ PATCHES = {
         0x25a8870: (0x11000529, count(9)), 0x25a89e8: (0x11000508, count(8)),
         0x27410e8: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
         0x260ae8c: frame_ldr(THIRTIETHS, 0xbd49e901),
+        # More of them, found by their count being turned into a float: the add of the count by the pulse, and the scvtf
+        # with the part of a pulse. These step the count before they use it: main+0x22c8580 (two and a wait), 0x27461b0
+        # and 0x274ae60 (each after a delay in frames), 0x2984200, 0x2c86720, 0x2caa3f0, 0x2cf0be0, 0x21a8b20 (a number
+        # that counts up); 0x2747350 draws by the count of 0x27461b0
+        0x22c861c: (0x11000508, count(8)), 0x22c8624: (0x1e220100, place(0, 8)),
+        0x22c8670: (0x11000508, count(8)), 0x22c8678: (0x1e220100, place(0, 8)),
+        0x22c86cc: (0x11000508, count(8)),
+        0x27461f0: (0x11000508, count(8)),
+        0x2746208: (0x11000508, count(8)), 0x2746210: (0x1e220100, place(0, 8)),
+        0x27474a8: (0x5e21d800, place(0)),
+        0x274ae9c: (0x11000508, count(8)),
+        0x274aebc: (0x11000508, count(8)), 0x274aec0: (0x1e220100, place(0, 8)),
+        0x2984234: (0x11000508, count(8)), 0x298423c: (0x1e220100, place(0, 8)),
+        0x2c86778: (0x11000508, count(8)), 0x2c86780: (0x1e220100, place(0, 8)),
+        0x2caa420: (0x11000508, count(8)), 0x2caa428: (0x1e220100, place(0, 8)),
+        0x2cf0c08: (0x11000508, count(8)), 0x2cf0c10: (0x1e220100, place(0, 8)),
+        0x21a90b4: (0x11000529, count(9)), 0x21a90b8: (0x1e220120, place(0, 9)),
+        0x28b43d0: (0x1100054a, count(10)), 0x28b43d8: (0x1e220140, place(0, 10)),
+        # These step it after: main+0x221c6f0, 0x22c8700, 0x2315b70 (0x2315f30 its delay, over when the count is the
+        # limit), 0x23b7a40, 0x2469ed0, 0x246bc20, 0x265ab50, 0x273ae10, 0x2740ab0, 0x27df630, 0x27e1ea0 (only a wait),
+        # 0x2e5b9d0
+        0x221c79c: (0x5e21d800, place_before(0)), 0x221c7e8: (0x11000508, count(8)),
+        0x22c8730: (0x5e21d800, place_before(0)), 0x22c87a0: (0x11000508, count(8)),
+        0x2315c80: (0x5e21d808, place_before(0) + ' VSET(8, (uint32_t)VGET(0));'),
+        0x2315d08: (0x5e21d800, place_before(0)), 0x2315cc8: (0x11000508, count(8)),
+        0x2315f74: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x23b7a6c: (0x5e21d800, place_before(0)), 0x23b7ad0: (0x11000508, count(8)),
+        0x2469f94: (0x5e21d800, place_before(0)), 0x246a060: (0x11000508, count(8)),
+        0x246bd1c: (0x5e21d800, place_before(0)), 0x246bde0: (0x11000508, count(8)),
+        0x265ac4c: (0x5e21d800, place_before(0)), 0x265ad10: (0x11000508, count(8)),
+        0x273ae30: (0x1e220100, place_before(0, 8)), 0x273ae50: (0x11000508, count(8)),
+        0x2740ad8: (0x5e21d800, place_before(0)), 0x2740b84: (0x11000508, count(8)),
+        0x27df6c0: (0x5e21d800, place_before(0)), 0x27df710: (0x11000508, count(8)),
+        0x27e2c40: (0x11000508, count(8)),
+        0x2e5bb60: (0x1e220100, place_before(0, 8)), 0x2e5bb80: (0x11000508, count(8)),
+        # main+0x240ca00 acts at three counts of its time line (+0x698), which it compares as floats: scvtf s0, w8, a
+        # NaN in a frame without the pulse, so it acts once at each. scvtf s1, w8 at 0x240cb0c: the count less a start,
+        # how far a movement is; +0x69c is that of another
+        0x240ca88: (0x1e220100, ONCE_AT), 0x240ce24: (0x1e220100, ONCE_AT), 0x240d078: (0x1e220100, ONCE_AT),
+        0x240cab0: (0x11000508, count(8)), 0x240cb0c: (0x1e220101, place_before(1, 8)),
+        0x240d0a8: (0x5e21d821, place_before(1)), 0x240d174: (0x11000508, count(8)),
+        # main+0x298f080, 0x298f490 and 0x298f6f0, counts compared with limits; cmp w8, #1 for what the second does at 1
+        0x298f438: (0x11000508, count(8)), 0x298f6b0: (0x11000508, count(8)), 0x298f8e8: (0x11000508, count(8)),
+        0x298f4b4: (0x7100051f, pulse('subs32(c, P ? (uint32_t)c->x[8] : 0, 1);')),
+        # main+0x21f2120, a list of items that moves by one, and its parts 0x21f8d00, 0x21f8da0 and 0x21f9020. The last
+        # two go from where an item is, not from where it began, so their fmul takes BLEND of how far the count is: s2,
+        # and s1 before cmp w9, #1. main+0x25ad9e0 (w2 the count, s3 before mov w20, w1) and 0x25ae240 for 0x25a86b0 the
+        # same
+        0x21f2184: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x21f2230: (0x5e21d800, place(0)), 0x21f23c0: (0x5e21d800, place(0)), 0x21f24e4: (0x5e21d800, place(0)),
+        0x21f2538: (0x5e21d800, place(0)), 0x21f2630: (0x5e21d800, place(0)), 0x21f2678: (0x1e220120, place(0, 9)),
+        0x21f8d2c: (0x5e21d800, place(0)), 0x21f8de0: (0x5e21d800, place(0)),
+        0x21f8e1c: (0x1e220863, blend_reg(2, f'VSET(3, {bits(f"{sreg(3)} * N")});')),
+        0x21f8e20: (0x1e220824, blend_reg(2, f'VSET(4, {bits(f"{sreg(1)} * N")});')),
+        0x21f8e5c: (0x1e220863, blend_reg(2, f'VSET(3, {bits(f"{sreg(3)} * N")});')),
+        0x21f9048: (0x5e21d801, 'VSET(1, (uint32_t)VGET(0)); ' + place(1)),
+        0x21f906c: (0x7100053f, blend_reg(1, 'VSET(1, B);') + ' subs32(c, (uint32_t)c->x[9], 1);'),
+        0x25a88a8: (0x11000529, count(9)), 0x25a8a90: (0x11000529, count(9)),
+        0x25ada08: (0x1e220041, place(1, 2)), 0x25ae264: (0x1e220041, place(1, 2)),
+        0x25ada70: (0x2a0103f4, blend_reg(3, 'VSET(3, B);') + ' ' + set_reg(0, 20, '(uint32_t)c->x[1]')),
+        # Countdowns in frames: main+0xd4a100, an affordance that gives up on who does not come (three), 0x1a212f0 and
+        # 0x2068a70: subs w8, w8, #1 (w11 in the second), over below 0
+        0xd4b27c: (0x71000508, countdown(8)), 0xd4b3f8: (0x7100056b, countdown(11)), 0xd4bde0: (0x71000508, countdown(8)),
+        0x1a2131c: (0x71000508, countdown_once(8)), 0x2068c5c: (0x71000508, countdown(8)),
+        # main+0x27468a0 and 0x28b4a00 step the count after they have used it, and set it back to 0 at the end: csinc
+        # w8, wzr, w8, ge
+        0x2746be0: (0x5e21d800, place_before(0)),
+        0x2746ca8: (0x1a88a7e8, pulse(set_reg(0, 8, 'COND_GE(c) ? 0 : (uint32_t)c->x[8] + P'))),
+        0x28b4ffc: (0x5e21d800, place_before(0)),
+        0x28b5138: (0x1a88a7e8, pulse(set_reg(0, 8, 'COND_GE(c) ? 0 : (uint32_t)c->x[8] + P'))),
+        # main+0x2323060, 0x2646730 and 0x2870910, counts that go round: the add, and the csel or csinc that takes the
+        # count or 0. The first does something at a count of 0, so its two loads give 1 in a frame without the pulse
+        0x23230cc: (0xb9453269, pulse(set_reg(0, 9, 'P ? LD32(c->x[19] + 0x530) : 1'))),
+        0x23230dc: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x23230e4: (0x1a88a7e8, set_reg(0, 8, 'COND_GE(c) ? 0 : (uint32_t)c->x[9]')),
+        0x232311c: (0xb9453669, pulse(set_reg(0, 9, 'P ? LD32(c->x[19] + 0x534) : 1'))),
+        0x232312c: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x2323134: (0x1a88a7e8, set_reg(0, 8, 'COND_GE(c) ? 0 : (uint32_t)c->x[9]')),
+        0x26467f4: (0x11000508, count(8)), 0x264680c: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x2646814: (0x1a88d7e8, set_reg(0, 8, 'COND_LE(c) ? 0 : (uint32_t)c->x[9]')),
+        0x2870978: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x2870980: (0x1a88a7e8, set_reg(0, 8, 'COND_GE(c) ? 0 : (uint32_t)c->x[9]')), 0x28709cc: (0x11000508, count(8)),
+        # Movements that step a count and then use it: add w8, w9, #1 and scvtf s0, w8. main+0x241a474 and 0x22d4ad0 use it first
+        0x21eb8b4: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x273614c: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x2751d88: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x27b504c: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x23f001c: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))), 0x21eb8c4: (0x1e220100, place(0, 8)),
+        0x273615c: (0x1e220100, place(0, 8)), 0x2751d98: (0x1e220100, place(0, 8)),
+        0x27b505c: (0x1e220100, place(0, 8)), 0x23f002c: (0x1e220100, place(0, 8)),
+        # main+0x22d4ad0, an item of a list: scvtf s2, w8, then the add
+        0x22d4b38: (0x1e220102, place_before(2, 8)), 0x22d4b3c: (0x11000508, count(8)),
+        0x241a474: (0x1e220121, place_before(1, 9)),
+        0x241a488: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        # Waits that count frames up to a limit
+        0x21f1488: (0x11000508, count(8)), 0x24eb830: (0x11000508, count(8)), 0x24e9ce0: (0x11000508, count(8)),
+        0x27cad2c: (0x11000508, count(8)), 0x242d684: (0x11000508, count(8)), 0x2c25d60: (0x11000508, count(8)),
+        0x2d66a7c: (0x11000508, count(8)), 0x23f3d30: (0x11000508, count(8)), 0x1876de4: (0x11000508, count(8)),
+        0x28ad7ec: (0x11000508, count(8)), 0x1873528: (0x11000508, count(8)), 0xef20d0: (0x11000508, count(8)),
+        0x1a6a970: (0x11000508, count(8)), 0x1a6aa70: (0x11000508, count(8)), 0x1269a20: (0x11000508, count(8)),
+        0x1ba3f48: (0x11000508, count(8)), 0x1ba4020: (0x11000508, count(8)), 0x2a78b38: (0x11000529, count(9)),
+        0x111a180: (0x11000529, count(9)), 0x16a95d8: (0x11000529, count(9)),
+        0x186d968: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x27dd3f4: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0x2e63364: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x14d5218: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x151e3a4: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x17368ec: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x1f62d84: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x19f53fc: (0x1100054b, pulse(set_reg(0, 11, '(uint32_t)c->x[10] + P'))),
+        # main+0x2c23000, a list that shows one more item in each frame
+        0x2c23024: (0x11000508, count(8)), 0x2c2307c: (0x11000529, count(9)),
+        # Countdowns in frames, over below 0 or at 0 and below
+        0x239c1f8: (0x71000508, countdown(8)), 0x259b084: (0x71000508, countdown(8)),
+        0x25b5ab4: (0x71000508, countdown(8)), 0x2a88e64: (0x71000508, countdown(8)),
+        0x2a8977c: (0x71000508, countdown(8)), 0x2af4544: (0x71000508, countdown(8)),
+        0x2af50c4: (0x71000508, countdown(8)), 0x2bf1230: (0x71000508, countdown(8)),
+        0x2bf170c: (0x71000508, countdown(8)), 0x2bf1d28: (0x71000508, countdown(8)),
+        0x2bf10b4: (0x71000508, countdown(8)), 0x2bf4f70: (0x71000508, countdown(8)),
+        0x2bf6ac0: (0x71000508, countdown(8)), 0x2c05404: (0x71000508, countdown(8)),
+        0x2c058b0: (0x71000508, countdown(8)), 0x2c09088: (0x71000508, countdown(8)),
+        0x2c1dd84: (0x71000508, countdown(8)), 0x2c289a4: (0x71000508, countdown(8)),
+        0x2bed2e4: (0x71000508, countdown(8)), 0x24daf04: (0x71000508, countdown(8)),
+        0x284af14: (0x71000508, countdown(8)), 0x120ccd4: (0x71000508, countdown_once(8)),
+        0x163b660: (0x71000508, countdown(8)), 0x16de4b8: (0x71000508, countdown(8)),
+        0x16e7708: (0x71000508, countdown(8)), 0x1a9ca64: (0x71000508, countdown_once(8)),
+        0x1a9ca70: (0x71000508, countdown_once(8)), 0x1b284cc: (0x71000508, countdown_once(8)),
+        0x1bd993c: (0x71000508, countdown_once(8)), 0x1e77934: (0x71000508, countdown(8)),
+        0x1f5560c: (0x71000508, countdown_once(8)), 0x28bc594: (0x71000508, countdown_once(8)),
+        0x2c1e4c8: (0x71000509, countdown(9, 8)), 0x2a896c4: (0x71000509, countdown(9, 8)),
+        0x2af5014: (0x71000509, countdown(9, 8)), 0x122864c: (0x71000509, pulse(set_reg(0, 9, 'subs32(c, (uint32_t)c->x[8], P | !(uint32_t)c->x[8])'))),
+        0x1e02aec: (0x71000529, countdown(9)), 0x2960768: (0x710005ad, countdown(13)),
+        # Countdowns that act when they reach 0
+        0x27e2774: (0x71000508, countdown_once(8)), 0x285fa44: (0x71000508, countdown_once(8)),
+        0x285fa98: (0x71000508, countdown_once(8)), 0x2a5bcc0: (0x71000508, countdown_once(8)),
+        0x2a7e068: (0x71000508, countdown_once(8)), 0x2a86be4: (0x71000508, countdown_once(8)),
+        0x2af17c4: (0x71000508, countdown_once(8)), 0x2860014: (0x71000508, countdown_once(8)),
+        0x2d06fb4: (0x71000508, countdown_once(8)), 0x1478880: (0x71000508, countdown_once(8)),
+        0x14788d0: (0x71000508, countdown_once(8)), 0x16b9ce8: (0x71000508, countdown_once(8)),
+        0x2b941ec: (0x71000508, countdown_once(8)),
+        # Not here, as they count uses and not frames: main+0x1bae8d0, which lets go of a lock (+0x504) that 116 places take,
+        # and main+0x20676a0, whose +0xac goes up and down again around one round of a list
+        # sub of a count that is tested before it
+        0x247d280: (0x51000508, count(8, '-')), 0x1e958c0: (0x51000508, count(8, '-')),
+        0x1e99160: (0x51000508, count(8, '-')),
+        0x12de5c0: (0x51000508, count(8, '-')), 0x1c46384: (0x51000529, count(9, '-')),
+        0x16a77ac: (0x51000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] - P'))),
+        0x1cc89f8: (0x5100052a, pulse(set_reg(0, 10, '(uint32_t)c->x[9] - P'))),
+        # main+0x1726e40 makes one thing in each frame while its count lasts: subs w8, w8, #1, below 0 in a frame
+        # without the pulse
+        0x1726f40: (0x71000508, pulse(set_reg(0, 8, 'subs32(c, P ? (uint32_t)c->x[8] : 0, 1)'))),
+        # main+0xe4e1e0: add w8, w9, #1, and str w8, [x20, #0x1fe0] before cbnz w8, which acts at a count of 0: once
+        0xe4f47c: (0x11000528, pulse(set_reg(0, 8, '(uint32_t)c->x[9] + P'))),
+        0xe4f484: (0xb91fe288, pulse('ST32(c->x[20] + 0x1fe0, (uint32_t)c->x[8]); ' + set_reg(0, 8, 'P ? (uint32_t)c->x[8] : 1'))),
+        # main+0xe4a3f0, the same count in another state: add w9, w8, #1; and sub w8, w8, #1, a wait that is over at 0
+        0xe4c388: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0xe4ab90: (0x51000508, count(8, '-')),
+        # main+0x2190ec0 passes the turn of who may search or cast a ray this frame, +0x2d0, +0x2f8 and +0x320 of the
+        # game's context. A creature compares the first and the last with its own number in every frame, so they pass
+        # with the pulse, and in a frame without it bit 30 is set, which makes it nobody's turn. A wait for +0x2f8 ends
+        # at the first match: only the count of frames before it passes, +0x314
+        0x219175c: (0xb942d268, set_reg(0, 8, 'LD32(c->x[19] + 0x2d0) & 0xbfffffff')),
+        0x2191764: (0x11000508, count(8)),
+        0x2191774: (0xb902d268, pulse('ST32(c->x[19] + 0x2d0, (uint32_t)c->x[8] | (P ? 0 : 0x40000000));')),
+        0x21918e0: (0x11000508, count(8)),
+        0x21918e8: (0xb9432268, set_reg(0, 8, 'LD32(c->x[19] + 0x320) & 0xbfffffff')),
+        0x21918f0: (0x11000508, count(8)),
+        0x21918fc: (0xb9032268, pulse('ST32(c->x[19] + 0x320, (uint32_t)c->x[8] | (P ? 0 : 0x40000000));')),
+        # main+0x290c5c0, a screen's steps: fmov s1, #-1, what a wait in frames goes up by, kept as a whole number
+        0x290c840: (0x1e3e1001, pulse('VSET(1, P ? 0xbf800000u : 0);')),
+        # main+0x169ce00: fmov s0, #30, the speed that covers a way in one frame
+        0x169d15c: (0x1e27d000, frame(THIRTIETHS, '1.0f', f'VSET(0, {bits("30 / N")});')),
+        # main+0x1b27c40, one that falls slowly: fmul v9.2s, v9.2s, v1.2s and fmul s0, s8, s0, what each frame leaves of its
+        # velocity, across and down
+        0x1b27ccc: (0x2e21dd29, '{ uint32_t rt_frame_keep_bits(float k); uint64_t V = VGET(9), K = VGET(1), R = 0; '
+                                'for (int i = 0; i < 64; i += 32) { '
+                                f'float k = {as_float("rt_frame_keep_bits(" + as_float("K >> i") + ")")}; '
+                                f'R |= (uint64_t){bits(as_float("V >> i") + " * k")} << i; }} VSET(9, R); }}'),
+        0x1b27cd4: (0x1e200900, frame(KEEP, sreg(0), f'VSET(0, {bits(f"{sreg(8)} * N")});')),
         # main+0xe15fd0, an AI task that gives up after a number of frames without getting nearer: add w9, w9, #1
         0xe164e8: (0x11000529, count(9)),
         # main+0x49a7600 and main+0x501d9b0, the tick of a level sequence and of its player: ldr d1, FApp::FixedDeltaTime,

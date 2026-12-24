@@ -387,8 +387,9 @@ a depth target also writes its vertex and fragment uniform buffers to DIR. Used 
 
 The game runs Unreal Engine's fixed frame rate at 30 fps: each frame advances its clock by 1/30 s. A limit above 30
 turns that off, so the clock follows real time and frames are paced at the limit (`runtime/frame_rate.c`). Logic the
-game counts in frames rather than time runs faster then (the title's logo wait ends sooner); input scripts count
-presents and expect the default 30. Cutscenes keep their speed: the game's sequence players step by
+game counts in frames rather than time would run faster then, so the lifted code counts 30 of them a second at any limit
+(`recomp/patches.py`, `rt_frame_pulse`); counts of uses, such as locks and list lengths, stay as they are. Input scripts
+count presents and expect the default 30. Cutscenes keep their speed: the game's sequence players step by
 `FApp::FixedDeltaTime`, and the lifted code gives them the frame's real delta above 30 instead. The Pikmin keep up with
 the captain: where their movement takes 1/30 s for a frame (its stuck checks, the move target), the lifted code takes the
 frame's delta (`recomp/patches.py`, issue 9).

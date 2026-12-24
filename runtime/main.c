@@ -608,6 +608,12 @@ static void check_frame_pulse(void) {
     int fixed = 0;
     for (int f = 0; f < 10; f++) fixed += frame_pulse_step(&acc, 0);
     CHECK(fixed == 10, "the frame pulse misses frames at the game's fixed 30 fps");
+    // frame_rate.c rt_contact_age: a contact lasts as many frames as a 30th of a second has, one at 30 fps
+    for (int hz = 30; hz <= 240; hz += 30) {
+        int frames = 0;
+        for (uint32_t age = 1; age; age = frame_contact_age(age, 30.0 / hz)) frames++;
+        CHECK(frames == hz / 30, "a contact does not last a 30th of a second");
+    }
 }
 
 // frame_rate.c rt_frame_keep_bits and rt_frame_blend_bits: after a second any frames leave what 30 at 30 fps do

@@ -17,9 +17,9 @@ Below is what comes next, by area. Open items with an issue name it.
 - Game logic counted in frames runs too fast above 30 fps. Cutscenes, the frame counters that all actors share, what
   the Pikmin, the captain and Oatchi do on foot, riding, rushing, jumping and throwing, and the creatures' states,
   timers and movement are fixed, and so are the camera, the cursor, the life gauges and animations that move their
-  character. Swimming, fighting, some menu animations and the creatures that the recorded caves do not have, most bosses
-  among them, are only fixed by reading the code. What the searches missed and a full play-through are left before frame
-  limits above 30 stop being experimental.
+  character. Swimming, fighting, most menu animations and the creatures that the recorded caves do not have, most bosses
+  among them, are only fixed by reading the code. A full play-through, with a look at menus, particles, rumble and sound,
+  is left before frame limits above 30 stop being experimental.
 - A clean run under the Vulkan validation layer, from boot through a level.
 - Update 2.0.1 as the target version. Only v2.0.0 is supported now. Moving to 2.0.1 means its ExeFS hashes in
   `tools/data/exefs_hashes.json`, the extractor and launcher accepting it (`installer/game.json`), the game patches
