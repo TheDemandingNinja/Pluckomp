@@ -580,6 +580,35 @@ static void check_memory(void) {
     printf("memory: heap, physical memory, stack move, QueryMemory, GetInfo: %s\n", failures > before ? "FAIL" : "ok");
 }
 
+// frame_rate.c rt_frame_pulse: 30 pulses per second of game time at any rate above 30, one per frame below it
+static void check_frame_pulse(void) {
+    static const int rates[] = {20, 30, 45, 60, 90, 120, 144, 240, 500};
+    for (size_t i = 0; i < sizeof rates / sizeof *rates; i++) {
+        int hz = rates[i], want = hz < 30 ? hz * 100 : 3000, got = 0, gap = 0, longest = 0;
+        double acc = 0;
+        for (int f = 0; f < hz * 100; f++) {
+            int p = frame_pulse_step(&acc, 1.0 / hz);
+            got += p;
+            gap = p ? 0 : gap + 1;
+            if (gap > longest) longest = gap;
+        }
+        CHECK(abs(got - want) <= 1 && longest <= hz / 30, "the frame pulse does not come 30 times a second");
+    }
+    // Uneven frames, two of them longer than 1/30 s, which count as one; then the game's fixed rate (0)
+    static const double dts[] = {1.0 / 60, 0.040, 1.0 / 144, 0.030, 0.100, 0.004};
+    double acc = 0, t = 0;
+    int got = 0;
+    for (int f = 0; f < 6000; f++) {
+        double dt = dts[f % 6];
+        t += dt * 30 < 1 ? dt * 30 : 1;
+        got += frame_pulse_step(&acc, dt);
+    }
+    CHECK(abs(got - (int)t) <= 1, "the frame pulse drifts with uneven frames");
+    int fixed = 0;
+    for (int f = 0; f < 10; f++) fixed += frame_pulse_step(&acc, 0);
+    CHECK(fixed == 10, "the frame pulse misses frames at the game's fixed 30 fps");
+}
+
 static int selftest(void) {
     static RtModule mods[MAX_MODULES];
     int n = rt_linked_modules(mods, MAX_MODULES);
@@ -617,6 +646,7 @@ static int selftest(void) {
     CHECK(mem_kernel_alloc(0x200, 16) == k1, "a freed kernel-region block is not reused");
     check_memory();
     check_setjmp();
+    check_frame_pulse();
 
     float used, total, proc;
     plat_mem_info(&used, &total, &proc);

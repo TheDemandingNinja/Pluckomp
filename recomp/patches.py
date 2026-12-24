@@ -35,6 +35,21 @@ the jumper in one frame from wherever it is; onto a running one it often fell sh
   takes 1 / that frame's step (runtime/frame_rate.c rt_frame_rate_bits).
 The winged Pikmin's version of the state (main+0x16d6d50) does both with the frame's delta already.
 
+Frame counters: many waits of the game are a number of updates or physics frames, 30 a second as it was written, so at
+60 fps they were half as long. The shared counters step by runtime/frame_rate.c rt_frame_pulse instead of 1; it is 1 in
+30 frames per second of game time, 0 in the others and always 1 at 30 fps.
+- main+0xe391a0 runs an AI state's update and counts the updates in state+0xc8, which starts at -1. The first two always
+  count, as states do things at 0 and at 1, and the later ones take the pulse (runtime/frame_rate.c rt_state_count).
+- main+0x219aca0, after the physics of a frame, counts the frames since an actor touched the ground (+0x1cd8, "on the
+  ground" is less than 3) or anything (+0x1888) and counts +0x188c and +0x1ce0 down. main+0x1ba6380 counts movement
+  steps without a contact (+0x13f4, +0x141c), main+0x1b9da60 counts +0x27ec down, main+0x1ba9f20 +0x500.
+- Three of the countdowns branch on the flags of their subtraction, and store the result where they branch to. The
+  subtraction stays and the store puts the 1 back when there is no pulse, so the branch goes as before.
+- A count now keeps its value for some frames. Nearly all code that reads one asks whether it has reached a number,
+  which is still right. Three functions do something once, at a state count of 10 (main+0x111cb20, 0x1a34db0,
+  0x1861a20), and main+0xfdf810 whenever it is a multiple of a parameter: they see their number only in a frame with
+  the pulse, of which each value has one.
+
 Game aspect ratio (issue 12): Unreal sets the game's resolution through the cvar r.SetRes ("1920x1080w" docked,
 "1280x720w" handheld, set by the engine's Switch code). Its sink, main+0x5b5d010, parses the cvar, compares the
 result with GSystemResolution (ResX, ResY, WindowMode, bForceRefresh at main+0xa041980), and on a change stores it
@@ -73,6 +88,27 @@ def view_load(v, fn):
     return f'{{ uint32_t {fn}(uint64_t view); VSET({v}, (uint32_t){fn}(c->x[20])); }}'
 
 
+def pulse(code):
+    """C around the frame's pulse P, 0 or 1 (runtime/frame_rate.c). It declares the function itself, as a prototype in
+    runtime/cpu.h would recompile every generated chunk."""
+    return f'{{ int rt_frame_pulse(void); uint32_t P = (uint32_t)rt_frame_pulse(); {code} }}'
+
+
+def count(r, op='+'):
+    """add or sub wR, wR, #1 by the pulse."""
+    return pulse(set_reg(0, r, f'(uint32_t)c->x[{r}] {op} P'))
+
+
+def store_countdown(r, base, off):
+    """str wR, [xBASE, #off] of a value the code before took 1 from, whether or not there was a pulse."""
+    return pulse(f'ST32(c->x[{base}] + {off:#x}, (uint32_t)c->x[{r}] + (1 - P));')
+
+
+def count_once(r, state):
+    """ldr wR, [xSTATE, #0xc8] for a test that the state's count equals a number other than 0."""
+    return pulse(set_reg(0, r, f'P ? LD32(c->x[{state}] + 0xc8) : 0'))
+
+
 # {module: {offset: (expected word, C)}}
 PATCHES = {
     'main': {
@@ -96,6 +132,29 @@ PATCHES = {
         0x16d50d8: (0x12b7c20b, '{ uint32_t rt_frame_rate_bits(void); ' + set_reg(0, 11, 'rt_frame_rate_bits()') + ' }'),
         # main+0x16d5020: ldr s3, [x11, #0x878], one frame of gravity
         0x16d5134: (0xbd487963, '{ uint32_t rt_physics_step_bits(float scale); VSET(3, (uint32_t)rt_physics_step_bits(-980.0f)); }'),
+        # main+0xe391a0: add w8, w8, #1, the count of updates of the AI state at x0
+        0xe391c0: (0x11000508, '{ uint32_t rt_state_count(uint64_t state, uint32_t count); '
+                               + set_reg(0, 8, 'rt_state_count(c->x[0], (uint32_t)c->x[8])') + ' }'),
+        # main+0x219aca0: add w0, w0, #1, physics frames since ground contact
+        0x219ad78: (0x11000400, count(0)),
+        # main+0x219aca0: add w1, w1, #1, physics frames since any contact
+        0x219ad9c: (0x11000421, count(1)),
+        # main+0x219aca0: str w0, [x18, #0x188c] and str w0, [x18, #0x1ce0], two countdowns
+        0x219bae0: (0xb9188e40, store_countdown(0, 18, 0x188c)),
+        0x219ae70: (0xb91ce240, store_countdown(0, 18, 0x1ce0)),
+        # main+0x1ba6380: add w8, w8, #1, steps without a contact, twice
+        0x1ba657c: (0x11000508, count(8)),
+        0x1ba6654: (0x11000508, count(8)),
+        # main+0x1b9da60: sub w8, w8, #1, the countdown +0x27ec
+        0x1ba0398: (0x51000508, count(8, '-')),
+        # main+0x1ba9f20: str w8, [x19, #0x500], a countdown
+        0x1baab34: (0xb9050268, store_countdown(8, 19, 0x500)),
+        # main+0x111cb20, 0x1a34db0 and 0x1861a20: the state's count, compared with 10
+        0x111cc28: (0xb940ca68, count_once(8, 19)),
+        0x1a34dc4: (0xb940c808, count_once(8, 0)),
+        0x1861a2c: (0xb940c808, count_once(8, 0)),
+        # main+0xfdf810: msub w8, w10, w9, w8, the state's count modulo a parameter, 0 when it is time
+        0xfdf860: (0x1b09a148, pulse(set_reg(0, 8, '((uint32_t)c->x[8] - (uint32_t)c->x[10] * (uint32_t)c->x[9]) | (P ^ 1)'))),
         # main+0x5b5d010, the sink of r.SetRes: ldr w20, [sp, #0xc], the width parsed from the cvar ([sp, #8] the
         # height)
         0x5b5d098: (0xb9400ff4, '{ uint32_t rt_game_width(uint32_t w, uint32_t h); '

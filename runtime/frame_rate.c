@@ -43,6 +43,18 @@
 // this one's: after a long frame Oatchi's 239 units/s read as 1000. The step of the frame before is only known when
 // the last call was in that frame (GFrameCounter); a jump calls every frame, and its first call takes this frame's.
 //
+// The game counts many short waits in frames: how many updates an AI state has run, how many physics frames an actor has
+// been off the ground, countdowns. The code that steps those counters is lifted to add rt_frame_pulse instead of 1
+// (recomp/patches.py): it is 1 in 30 frames per second of game time and 0 in the others, so a wait of 6 frames lasts
+// 0.2 s at any limit. The answer is made once per engine frame (GFrameCounter) and is the same for every caller in it,
+// whatever thread it is on. At the game's fixed 30 it is always 1. A frame longer than 1/30 s counts as
+// one of 1/30 s, as the game itself counts one for a frame however long it was.
+//
+// An AI state's count of updates goes through rt_state_count. A state does things in its first updates, at 0 and at 1,
+// so those two counts come in successive frames as they always did. Above 30 fps that is early, and with the pulse alone
+// every wait of the state would end 1.5 frames of 30 early on average. So the count stays at 1 until the pulse nearest
+// to two such frames after it was 0; from there a wait is right to about 1/60 s, just above 30 fps to 1/30 s.
+//
 // PLUCKOMP_FPS_EXACT=N@K or N@K/S, for measuring (measure.c, which has to be on): the engine keeps its fixed frame
 // rate, 30 at first and N from K frames after the Sth level with a traced actor began (default 1). So
 // every frame lasts exactly 1/N s of game time whatever the machine does, and runs at two rates start from the same
@@ -83,14 +95,20 @@ static int exact_level = 1;     // its S
 static int exact_clock;         // 1 with its ":clock"
 static uint64_t exact_ns;       // the clock at its start
 static uint64_t exact_from;     // the present the exact rate started at, 0 before
-static int64_t exact_us = -1;   // game time since then, -1 before
+static uint64_t exact_frame;    // GFrameCounter then
+static int64_t exact_us = -1;   // with ":clock" the time since then, else 0; -1 before
 
 static uint64_t engine_slot;   // address of GEngine; 0 for another build
 static int engine_state;       // 0 not looked at yet, 1 the fields matched, -1 left alone
 static uint64_t app_base;      // main's base for FApp's fields; 0 for another build
 static int app_state;          // 0 not looked at yet, 1 FixedDeltaTime read 1/30, -1 left alone
 static double app_fixed_dt;    // FixedDeltaTime as the game set it
-static PlatMutex rate_lock;    // rt_frame_rate_bits
+static PlatMutex rate_lock;    // rt_frame_rate_bits, rt_frame_pulse
+
+#define TICK 256               // game_ticks in 1/30 s
+#define STATE_STARTS 4096      // a power of 2
+static uint64_t game_ticks;                   // game time as rt_frame_pulse has it, one TICK per frame at most
+static uint64_t state_starts[STATE_STARTS];   // rt_state_count: a state's address << 16 | game_ticks when it was at 0
 
 static int exact_on(void) {
     if (exact_hz < 0) {
@@ -111,7 +129,14 @@ static int exact_on(void) {
     return exact_hz > 0;
 }
 
-int64_t frame_exact_us(void) { return __atomic_load_n(&exact_us, __ATOMIC_RELAXED); }
+// The engine's frame number gives the exact mode's time, not the presents: another thread counts those, and on a busy
+// machine that count now and then goes up a frame early or late for the game thread, which reads this.
+int64_t frame_exact_us(void) {
+    int64_t us = __atomic_load_n(&exact_us, __ATOMIC_ACQUIRE);
+    if (us < 0 || exact_clock) return us;
+    int64_t n = (int64_t)(*(const volatile uint64_t *)(uintptr_t)(app_base + FRAME_COUNTER) - exact_frame);
+    return n > 0 ? n * 1000000 / exact_hz : 0;
+}
 
 // Above 30, FApp::FixedDeltaTime follows FApp::DeltaTime, so sequence players that step by it keep real time. At 30,
 // the game's value.
@@ -131,18 +156,21 @@ static void app_fixed_dt_follow(int fixed) {
     *fdt = fixed || !(dt > 0) ? app_fixed_dt : dt;
 }
 
+// The frame's delta in s as the engine took it from the clock, or 0 while the game runs at its fixed 30
+static double frame_delta(void) {
+    if (engine_state <= 0 || app_state <= 0) return 0;
+    uint64_t e = *(volatile uint64_t *)(uintptr_t)engine_slot;
+    if (!e) return 0;
+    int fixed = *(const volatile uint8_t *)(uintptr_t)(e + ENGINE_FLAGS) & ENGINE_FIXED_BIT;
+    if (fixed && frame_exact_us() < 0) return 0;
+    double dt = *(const volatile double *)(uintptr_t)(app_base + APP_DT);
+    return dt > 0 ? dt : 0;
+}
+
 static float frame_step(void) {
-    float step = 1.0f / 30;
-    if (engine_state > 0 && app_state > 0) {
-        uint64_t e = *(volatile uint64_t *)(uintptr_t)engine_slot;
-        int fixed = e && (*(const volatile uint8_t *)(uintptr_t)(e + ENGINE_FLAGS) & ENGINE_FIXED_BIT);
-        if (e && (!fixed || frame_exact_us() >= 0)) {
-            double dt = *(const volatile double *)(uintptr_t)(app_base + APP_DT);
-            if (dt > 0)
-                step = (float)(dt < 1.0 / LIMIT_MAX_HZ ? 1.0 / LIMIT_MAX_HZ : dt > 0.1 ? 0.1 : dt);
-        }
-    }
-    return step;
+    double dt = frame_delta();
+    if (!(dt > 0)) return 1.0f / 30;
+    return (float)(dt < 1.0 / LIMIT_MAX_HZ ? 1.0 / LIMIT_MAX_HZ : dt > 0.1 ? 0.1 : dt);
 }
 
 static float physics_step(void) {
@@ -172,6 +200,58 @@ uint32_t rt_frame_rate_bits(void) {
     float r = 1.0f / last;
     plat_mutex_unlock(&rate_lock);
     return float_bits(r);
+}
+
+// A frame of dt s (0: the game's fixed 30) in 30ths of a second, at most one
+static double frame_30ths(double dt) { return dt > 0 && dt * 30 < 1 - 1e-6 ? dt * 30 : 1; }
+
+// One such frame: 1 when it completes a 30th of a second. *acc holds the part of one that is over, which a long frame
+// leaves as it is. The tolerance keeps rounding from putting a pulse off by a frame, as at 60 fps, where every second
+// frame is due exactly.
+int frame_pulse_step(double *acc, double dt) {
+    *acc += frame_30ths(dt);
+    if (*acc < 1 - 1e-4) return 0;
+    *acc -= 1;
+    return 1;
+}
+
+// What a frame counter of the game goes up by in this frame. Called for every AI state and actor, so all but the first
+// call in a frame only read the answer: the frame's number shifted left by one, with the pulse in bit 0.
+int rt_frame_pulse(void) {
+    static uint64_t answer = UINT64_MAX;
+    static double acc, ticks;
+    if (!app_base) return 1;
+    uint64_t n = *(const volatile uint64_t *)(uintptr_t)(app_base + FRAME_COUNTER);
+    uint64_t a = __atomic_load_n(&answer, __ATOMIC_ACQUIRE);
+    if (a >> 1 == n) return (int)(a & 1);
+    plat_mutex_lock(&rate_lock);
+    a = __atomic_load_n(&answer, __ATOMIC_RELAXED);
+    if (a >> 1 != n) {
+        double dt = frame_delta();
+        a = n << 1 | (uint64_t)frame_pulse_step(&acc, dt);
+        ticks += frame_30ths(dt);
+        __atomic_store_n(&game_ticks, (uint64_t)(ticks * TICK + 0.5), __ATOMIC_RELAXED);
+        __atomic_store_n(&answer, a, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&rate_lock);
+    return (int)(a & 1);
+}
+
+// An AI state's new count of updates (state+0xc8), from -1 at its start. Two states can share a place in state_starts;
+// the one that lost it goes from 1 to 2 at the next pulse.
+uint32_t rt_state_count(uint64_t state, uint32_t count) {
+    uint64_t *start = &state_starts[(state >> 4) * 0x9e3779b97f4a7c15u >> 52 & (STATE_STARTS - 1)];
+    int pulse = rt_frame_pulse();
+    uint64_t now = __atomic_load_n(&game_ticks, __ATOMIC_RELAXED);
+    if ((int32_t)count <= 0) {
+        if (count == UINT32_MAX) __atomic_store_n(start, state << 16 | (now & 0xffff), __ATOMIC_RELAXED);
+        return count + 1;
+    }
+    if (count == 1 && pulse) {
+        uint64_t s = __atomic_load_n(start, __ATOMIC_RELAXED);
+        if (s >> 16 == (state & 0xffffffffffffu) && ((now - s) & 0xffff) < TICK * 3 / 2 - 2) return 1;   // 2: rounding
+    }
+    return count + (uint32_t)pulse;
 }
 
 void frame_rate_install(void) {
@@ -224,6 +304,7 @@ void frame_rate_present(void) {
             if (measure_age(exact_level) < exact_age) return;
             exact_from = n;
             exact_ns = plat_now_ns();
+            exact_frame = *(const volatile uint64_t *)(uintptr_t)(app_base + FRAME_COUNTER);
             app_fixed_dt_follow(1);
             if (!exact_clock) {
                 float rate = (float)exact_hz;
@@ -233,9 +314,7 @@ void frame_rate_present(void) {
             rt_log("frame rate: %s %d fps from present %llu", exact_clock ? "limited to" : "exactly", exact_hz, (unsigned long long)n);
             measure_started();
         }
-        int64_t us = exact_clock ? (int64_t)((plat_now_ns() - exact_ns) / 1000)
-                                 : (int64_t)((n - exact_from) * 1000000 / (uint64_t)exact_hz);
-        __atomic_store_n(&exact_us, us, __ATOMIC_RELAXED);
+        __atomic_store_n(&exact_us, exact_clock ? (int64_t)((plat_now_ns() - exact_ns) / 1000) : 0, __ATOMIC_RELEASE);
         if (!exact_clock) return;
     }
     int want_fixed = frame_limit_hz() == 0;

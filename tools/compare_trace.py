@@ -3,6 +3,7 @@
     python tools/compare_trace.py REFERENCE OTHER...           # the jump onto Oatchi, one column per trace
     python tools/compare_trace.py --actors REFERENCE OTHER...  # where each traced actor is, against the reference
     python tools/compare_trace.py --jumps TRACE...             # every jump
+    python tools/compare_trace.py --counters TRACE...          # how fast the game's frame counters run
 
 A jump runs from the state's enter to its exit (main+0x89c1c18). Distances are in Unreal units (cm), times in seconds
 of game time. "vertical pull" is the change of the vertical velocity between the first and the last update by the
@@ -10,6 +11,11 @@ time between them: -980 when the jump falls as the solver assumes. The state end
 back in one frame, wherever it is: "short before the snap" is the horizontal distance to the target actor's origin one
 update before that, "snap" how far that frame moves the jumper, and "distance covered" leaves it out. "on Oatchi" counts
 the jumps after which the jumper rides him; one that fails is tried again, so more jumps than jumpers means failures.
+
+--counters shows the counters that step by the frame's pulse (recomp/patches.py), which should run alike at every rate:
+"state ticks per s", over the states that lasted a second or more; "contact to airborne", from an actor's last frame on
+the ground to the one in which the game takes it for airborne (3 frames counted); "enter to 6 ticks", the time a jump
+onto Oatchi ignores contacts for.
 """
 import argparse
 import bisect
@@ -95,15 +101,64 @@ def table(names, sets):
         print(f'{k:24}' + ''.join(f'{spread([j[k] for j in s if j[k] is not None]):>22}' for s in sets))
 
 
+AIRBORNE = 3         # frames without ground contact from which the game takes an actor for airborne
+CONTACT_TICKS = 6    # updates for which the jump ignores contacts
+
+
+def counters(rows):
+    rate, air, window = [], [], []
+    state, ground, enter = {}, {}, {}
+
+    def ended(first, last):
+        if last['time'] - first['time'] >= 1:
+            rate.append((last['ticks'] - first['ticks']) / (last['time'] - first['time']))
+
+    for r in rows:
+        a = r['actor']
+        if r['kind'] == 'ai':
+            first, last = state.get(a, (None, None))
+            if first and last['state'] == r['state'] and r['ticks'] >= last['ticks']:
+                state[a] = first, r
+            else:
+                if first:
+                    ended(first, last)
+                state[a] = r, r
+            if int(r['air']) == 0:
+                ground[a] = r['time']
+            elif int(r['air']) >= AIRBORNE and a in ground:
+                air.append(r['time'] - ground.pop(a))
+        elif r['kind'] == 'jump-enter':
+            enter[a] = r['time']
+        elif r['kind'] == 'jump-exit':
+            enter.pop(a, None)
+        elif r['kind'] == 'jump-update' and r['ticks'] >= CONTACT_TICKS and a in enter:
+            window.append(r['time'] - enter.pop(a))
+    for first, last in state.values():
+        ended(first, last)
+    return {'state ticks per s': rate, 'contact to airborne': air, 'enter to 6 ticks': window}
+
+
+def counter_table(names, sets):
+    print(f'{"":22}' + ''.join(f'{n[-30:]:>32}' for n in names))
+    for k in sets[0]:
+        print(f'{k:22}' + ''.join(f'{f"{st.mean(s[k]):.3f} ({min(s[k]):.3f}-{max(s[k]):.3f}) n={len(s[k])}" if s[k] else "-":>32}'
+                                  for s in sets))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--jumps', action='store_true', help='list every jump')
     p.add_argument('--actors', action='store_true', help='compare positions over time')
+    p.add_argument('--counters', action='store_true', help="how fast the game's frame counters run")
     p.add_argument('--from', dest='t0', type=float, default=0, help='only jumps that start from this time on')
     p.add_argument('--to', dest='t1', type=float, default=1e9, help='and before this one')
     p.add_argument('traces', nargs='+')
     a = p.parse_args()
     data = [load(t) for t in a.traces]
+    short = [t.replace('\\', '/').removesuffix('/trace.csv') for t in a.traces]
+    if a.counters:
+        counter_table(short, [counters([r for r in rows if a.t0 <= r['time'] < a.t1]) for rows in data])
+        return
     if a.actors:
         # Actors have no name that lasts from run to run, so only classes with one actor are compared
         def tracks(rows):
@@ -134,7 +189,7 @@ def main():
             for j in s:
                 print('  ' + ', '.join(f'{k} {v:.2f}' if isinstance(v, float) else f'{k} {v}' for k, v in j.items()))
         return
-    table([t.replace('\\', '/').removesuffix('/trace.csv') for t in a.traces], sets)
+    table(short, sets)
 
 
 if __name__ == '__main__':

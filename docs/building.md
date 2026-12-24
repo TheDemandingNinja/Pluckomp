@@ -472,8 +472,10 @@ pluckomp.exe --null-gfx --frames 3400 --profile ..\saves --input-script ..\runs\
 ```
 
 `python tools/compare_trace.py 30.csv 60.csv` shows the jumps side by side, `--actors` how far each actor is from where
-it was in the first trace, `--jumps` every jump. Run 30 fps twice first: two runs are not identical, and their spread is
-what a difference has to exceed. Give each run its own copy of the profile, since the game writes to it.
+it was in the first trace, `--jumps` every jump. `--counters` shows how fast the game's frame counters run: at every
+rate an AI state should count 30 updates per second, and an actor that leaves the ground should count as airborne within
+0.1 s. Run 30 fps twice first: two runs are not identical, and their spread is what a difference has to exceed. Give each
+run its own copy of the profile, since the game writes to it.
 
 ## Saves
 
