@@ -4,6 +4,7 @@
     python tools/compare_trace.py --actors REFERENCE OTHER...  # where each traced actor is, against the reference
     python tools/compare_trace.py --jumps TRACE...             # every jump
     python tools/compare_trace.py --counters TRACE...          # how fast the game's frame counters run
+    python tools/compare_trace.py --states 30A 30B OTHER...    # every AI state against two runs at 30 fps
 
 A jump runs from the state's enter to its exit (main+0x89c1c18). Distances are in Unreal units (cm), times in seconds
 of game time. "vertical pull" is the change of the vertical velocity between the first and the last update by the
@@ -16,6 +17,12 @@ the jumps after which the jumper rides him; one that fails is tried again, so mo
 "state ticks per s", over the states that lasted a second or more; "contact to airborne", from an actor's last frame on
 the ground to the one in which the game takes it for airborne (3 frames counted); "enter to 6 ticks", the time a jump
 onto Oatchi ignores contacts for.
+
+--states finds what else depends on the rate. For each class and AI state (its vtable in main) it shows the visits, the
+seconds all of them took, how long one lasts, and how fast the actor moves and climbs or falls in it, from positions
+1/30 s apart. The first two traces are two runs at 30 fps. A "!" marks a value further from theirs than they are from
+each other, than twice its standard error and than a tenth. Actors that go another way for once can cause one too:
+repeat the run before looking for the code. --all lists the states without a mark as well.
 """
 import argparse
 import bisect
@@ -145,11 +152,68 @@ def counter_table(names, sets):
                                   for s in sets))
 
 
+SAMPLE = 1 / 30      # s between the positions --states measures speeds from, whatever the rate
+
+
+def visits(rows):
+    """{(class, state): [(seconds, speed, vertical speed)]}, a visit cut off by the trace's start or end left out"""
+    out, now, begun = defaultdict(list), {}, set()
+
+    def ended(v, t):
+        path, up, a = 0.0, 0.0, v[0]
+        for r in v[1:]:
+            if r['time'] - a['time'] > SAMPLE - 1e-4:
+                path, up, a = path + flat(r, a), up + abs(r['z'] - a['z']), r
+        span = a['time'] - v[0]['time']
+        out[v[0]['class'], v[0]['state']].append((t - v[0]['time'], path / span if span else None, up / span if span else None))
+
+    for r in rows:
+        if r['kind'] != 'ai':
+            continue
+        v = now.get(r['actor'])
+        if v and v[0]['state'] == r['state'] and r['ticks'] >= v[-1]['ticks']:
+            v.append(r)
+            continue
+        if v and r['actor'] in begun:
+            ended(v, r['time'])
+        if v:
+            begun.add(r['actor'])
+        now[r['actor']] = [r]
+    return out
+
+
+def state_table(names, sets, everything):
+    marks = 0
+    print(f'{"":30}' + ''.join(f'{n[-34:]:>40}' for n in names))
+    print(f'{"class, state":30}' + f'{"visits   total s  s each  speed  climb":>40}' * len(names))
+    for key in sorted(set().union(*sets), key=lambda k: (k[0], -sum(x[0] for x in sets[0].get(k, [])))):
+        cols, marked = [], False
+        for s in sets:
+            v, cell = s.get(key, []), []
+            for i, floor in ((0, 1 / 30), (1, 5), (2, 5)):
+                mine = [x[i] for x in v if x[i] is not None]
+                ref = [[x[i] for x in t.get(key, []) if x[i] is not None] for t in sets[:2]]
+                both, bad = ref[0] + ref[1], False
+                if mine and ref[0] and ref[1] and s is not sets[0] and s is not sets[1]:
+                    m = st.mean(both)
+                    err = math.sqrt(st.pvariance(mine) / len(mine) + st.pvariance(both) / len(both))
+                    bad = abs(st.mean(mine) - m) > max(2 * err, abs(st.mean(ref[0]) - st.mean(ref[1])), abs(m) / 10, floor)
+                marked |= bad
+                marks += bad
+                cell.append((f'{st.mean(mine):.{2 if i == 0 else 0}f}' if mine else '-') + ('!' if bad else ' '))
+            cols.append(f'{len(v):6d} {sum(x[0] for x in v):9.2f} {cell[0]:>8}{cell[1]:>7}{cell[2]:>7}')
+        if marked or everything:
+            print(f'{key[0][:20] + " " + key[1]:30}' + ''.join(f'{c:>40}' for c in cols))
+    print(f'{marks} marked')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--jumps', action='store_true', help='list every jump')
     p.add_argument('--actors', action='store_true', help='compare positions over time')
     p.add_argument('--counters', action='store_true', help="how fast the game's frame counters run")
+    p.add_argument('--states', action='store_true', help='compare every AI state with two runs at 30 fps')
+    p.add_argument('--all', action='store_true', help='with --states, also the states that match')
     p.add_argument('--from', dest='t0', type=float, default=0, help='only jumps that start from this time on')
     p.add_argument('--to', dest='t1', type=float, default=1e9, help='and before this one')
     p.add_argument('traces', nargs='+')
@@ -158,6 +222,11 @@ def main():
     short = [t.replace('\\', '/').removesuffix('/trace.csv') for t in a.traces]
     if a.counters:
         counter_table(short, [counters([r for r in rows if a.t0 <= r['time'] < a.t1]) for rows in data])
+        return
+    if a.states:
+        if len(data) < 3:
+            p.error('--states needs two traces at 30 fps and one or more others')
+        state_table(short, [visits([r for r in rows if a.t0 <= r['time'] < a.t1]) for rows in data], a.all)
         return
     if a.actors:
         # Actors have no name that lasts from run to run, so only classes with one actor are compared

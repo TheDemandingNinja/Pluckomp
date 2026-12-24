@@ -50,6 +50,27 @@ Frame counters: many waits of the game are a number of updates or physics frames
   0x1861a20), and main+0xfdf810 whenever it is a multiple of a parameter: they see their number only in a frame with
   the pulse, of which each value has one.
 
+Pikmin, captain and Oatchi: their states and movement (many of them shared by the three) have numbers of their own for one
+frame. Each patch below names its function; they are of these kinds, with their functions in runtime/frame_rate.c:
+- a timer that goes 1/30 s up or down takes the frame's step, a counter of frames the pulse. A countdown that does
+  something once when it gets to 0 must not do it again while it is held there (countdown_once).
+- velocity *= 0.9 in every frame, or x += (target - x) * k: what is left after two frames at 60 fps has to be what one
+  leaves at 30, so the factor becomes a power of itself (KEEP, BLEND). Oatchi's jump does both to one velocity (MIX):
+  above 30 fps he lost his speed too soon and jumped 30 units at 60 fps and 16 at 120 instead of 55.
+- a float that goes up by a number in every frame, or a limit for one frame, takes the frame's part of it (THIRTIETHS).
+- the way an actor went in the last frame, * 30 as its speed or compared with a distance as "stands still": the speed takes
+  that frame's rate, and a limit for the square of the way the square of the frame's part (moved, moved_squared).
+Many of the numbers are the actor's parameters, so a search for constants alone misses them.
+
+Creatures: most have states and components of their own, with the same kinds of numbers for one frame; the patches after
+those of the Pikmin, captain and Oatchi are theirs, found by the form of the code (x += (target - x) * k with x kept, a
+count that is stored back, 1/30, the way since the last frame) and checked in recorded runs of caves. Where a creature goes two
+parts of a way one after the other in one frame, both together become the frame's part (second_blend).
+
+Two things all characters share made creatures act sooner than any code of their own did, both of the form "in one frame of
+N": the turn in which an actor may look for a target (turn_load, turn_is), and the frame in which the engine moves on the
+animation of a character out of view (out_of_view), whose end many AI states wait for. Both count 30ths now.
+
 Game aspect ratio (issue 12): Unreal sets the game's resolution through the cvar r.SetRes ("1920x1080w" docked,
 "1280x720w" handheld, set by the engine's Switch code). Its sink, main+0x5b5d010, parses the cvar, compares the
 result with GSystemResolution (ResX, ResY, WindowMode, bForceRefresh at main+0xa041980), and on a change stores it
@@ -104,9 +125,109 @@ def store_countdown(r, base, off):
     return pulse(f'ST32(c->x[{base}] + {off:#x}, (uint32_t)c->x[{r}] + (1 - P));')
 
 
+def countdown(r, n=None):
+    """subs wR, wN, #1 by the pulse, for a branch that acts when the count is over."""
+    return pulse(set_reg(0, r, f'subs32(c, (uint32_t)c->x[{r if n is None else n}], P)'))
+
+
+def countdown_once(r):
+    """countdown for a branch that acts when the count reaches 0: a count that is 0 already goes below it."""
+    return pulse(set_reg(0, r, f'subs32(c, (uint32_t)c->x[{r}], P | !(uint32_t)c->x[{r}])'))
+
+
+def turn_load(word):
+    """ldr wT, [xN, #0x2c0], the actor manager's count of frames, as a count of 30ths: the word and its C."""
+    t, n = word & 31, word >> 5 & 31
+    return word, ('{ uint32_t rt_turn_count(uint32_t count); '
+                  + set_reg(0, t, f'rt_turn_count(LD32(c->x[{n}] + 0x2c0))') + ' }')
+
+
+def turn_is(word):
+    """cmp wN, wM of an actor's turn, for a branch on equal: never equal in a frame without the pulse, so a turn that now
+    lasts several frames is taken once."""
+    n, m = word >> 5 & 31, word >> 16 & 31
+    return word, pulse(f'subs32(c, P ? (uint32_t)c->x[{n}] : 1, P ? (uint32_t)c->x[{m}] : 0);')
+
+
+def out_of_view(code):
+    """C with O, whether the character at x19 (its FAnimUpdateRateParameters) has the update rate for one out of view, and
+    the pulse P."""
+    return pulse(f'uint32_t O = LD32(c->x[19] + 4) == LD32(c->x[19] + 0x18); {code}')
+
+
+def bits(expr):
+    """C for a float expression as bits."""
+    return f'((union {{ float f; uint32_t u; }}){{.f = {expr}}}).u'
+
+
+def as_float(expr):
+    """C for float bits as a float."""
+    return f'((union {{ uint32_t u; float f; }}){{.u = (uint32_t)({expr})}}).f'
+
+
+def sreg(n):
+    """C for S register n as a float."""
+    return as_float(f'VGET({n})')
+
+
+# Functions of runtime/frame_rate.c that return float bits, with their parameter
+PHYSICS_STEP = 'rt_physics_step_bits', 'float scale'
+THIRTIETHS = 'rt_frame_30ths_bits', 'float scale'
+KEEP = 'rt_frame_keep_bits', 'float k'
+BLEND = 'rt_frame_blend_bits', 'uint32_t k'
+PART = 'rt_frame_part_bits', 'void'
+MIX = 'rt_frame_mix_bits', 'uint32_t damp, uint32_t mix, int want_damp'
+
+
+def frame(fn, arg, code):
+    """C around fn(arg), as bits in B and as a float in N. It declares fn itself, as pulse does."""
+    return (f'{{ uint32_t {fn[0]}({fn[1]}); uint32_t B = {fn[0]}({arg}); '
+            f'float N = {as_float("B")}; (void)N; {code} }}')
+
+
+def frame_load(v, fn, arg):
+    """fn(arg) into S register v, for a load or fmov of the game's number for one frame."""
+    return frame(fn, arg, f'VSET({v}, B);')
+
+
+def frame_add(d, n, m):
+    """fadd sD, sN, M of a float expression M that comes with every frame, by the frame's length in 30ths."""
+    return frame(THIRTIETHS, '1.0f', f'VSET({d}, {bits(f"{sreg(n)} + {m} * N")});')
+
+
+def moved(code):
+    """C around R, the frames per second of the frame an actor's last way is from, exactly 30 at the fixed 30."""
+    return ('{ uint32_t rt_frame_rate_bits(void); uint32_t B = rt_frame_rate_bits(); if (B == 0x41efffff) B = '
+            f'0x41f00000; float R = {as_float("B")}; {code} }}')
+
+
+def moved_squared(v, k):
+    """The float k, a limit for the square of an actor's way in one frame, into S register v."""
+    return moved(f'VSET({v}, {bits(f"{k} * (30 / R) * (30 / R)")});')
+
+
 def count_once(r, state):
     """ldr wR, [xSTATE, #0xc8] for a test that the state's count equals a number other than 0."""
     return pulse(set_reg(0, r, f'P ? LD32(c->x[{state}] + 0xc8) : 0'))
+
+
+def frame_ldr(fn, word):
+    """(word, C) for word, an ldr sT, [xN, #imm], of a number for one frame: KEEP, BLEND or THIRTIETHS of what it loads."""
+    assert word >> 22 == 0x2f5
+    load = f'LD32(c->x[{word >> 5 & 31}] + {(word >> 10 & 0xfff) * 4:#x})'
+    return word, frame_load(word & 31, fn, f'(uint32_t){load}' if fn is BLEND else as_float(load))
+
+
+def both(v, fn, k):
+    """The number k of each frame into the two halves of V register v."""
+    return frame(fn, k, f'VSET({v}, (uint64_t)B << 32 | B);')
+
+
+def second_blend(k, k2, code):
+    """C around F: k2, the part of the way after a first part k in the same frame, so that BLEND(k) * F is the frame's
+    part of k * k2, and exactly k2 at 30 fps."""
+    return (f'{{ float K = {k}, K2 = {k2}; uint32_t W = {bits("K * K2")}; '
+            + frame(BLEND, 'W', f'float F = B == W ? K2 : N / K; {code}') + ' }')
 
 
 # {module: {offset: (expected word, C)}}
@@ -155,6 +276,286 @@ PATCHES = {
         0x1861a2c: (0xb940c808, count_once(8, 0)),
         # main+0xfdf810: msub w8, w10, w9, w8, the state's count modulo a parameter, 0 when it is time
         0xfdf860: (0x1b09a148, pulse(set_reg(0, 8, '((uint32_t)c->x[8] - (uint32_t)c->x[10] * (uint32_t)c->x[9]) | (P ^ 1)'))),
+        # The main state of the Pikmin, the captain and Oatchi, main+0x13723c0: ldr s1, [x8, #0x2e8], -1/30 off +0x1f0 and
+        # +0x1f4; ldr s1, [x8, #0x1bc], 1/30 onto +0x1c8 twice, +0x1e8 and +0x1f4
+        0x1372f18: (0xbd42e901, f'VSET(1, (uint32_t){step(-1)});'),
+        0x1372f38: (0xbd42e901, f'VSET(1, (uint32_t){step(-1)});'),
+        0x1372fd4: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
+        0x13730ac: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
+        0x1377634: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
+        0x1377b1c: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
+        # main+0x13723c0: ldr s1, [x9, #0xc40], the square of the way in a frame below which an actor is stuck
+        0x1377b60: (0xbd4c4121, moved_squared(1, as_float('LD32(c->x[9] + 0xc40)'))),
+        # main+0x136e500, walking to a goal: fmov s0, #2.0, the same for the goal, near which the walk then ends
+        0x136e654: (0x1e201000, moved_squared(0, '2.0f')),
+        # main+0x1388a30: ldr s0, [x9, #0x5c], the same for one that stands, and fmov s3, #30.0 for its speed
+        0x1388b20: (0xbd405d20, moved_squared(0, as_float('LD32(c->x[9] + 0x5c)'))),
+        0x1388cb4: (0x1e27d003, moved('VSET(3, B);')),
+        # main+0x1525720: fmov s1, #10.0, twice, the same for an actor to look at
+        0x1526c28: (0x1e249001, moved_squared(1, '10.0f')),
+        0x15270b4: (0x1e249001, moved_squared(1, '10.0f')),
+        # main+0x1356560: scvtf s3, s3, how many frames ahead of another actor to aim
+        0x1356954: (0x5e21d863, moved(f'VSET(3, {bits("(float)(int32_t)(uint32_t)VGET(3) * (R / 30)")});')),
+        # main+0x174a780, a thrown Pikmin: fmov v0.2s, #30.0 and fmov s8, #30.0, its speed from its way in a frame
+        0x174cff4: (0x0f01f7c0, moved('VSET(0, (uint64_t)B << 32 | B);')),
+        0x174d014: (0x1e27d008, moved('VSET(8, B);')),
+        # subs w8, w8, #1, a countdown of what the state looks at (+0x28 of it)
+        0x1374920: (0x71000508, countdown(8)),
+        # main+0x1369ee0, the Pikmin's part of it: ldr s1, [x8, #0x1bc], 1/30 onto a timer
+        0x136a164: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
+        0x136a5f8: (0xbd41bd01, f'VSET(1, (uint32_t){step()});'),
+        # main+0x174a780: movk w8, #0x3d08, lsl #16, one frame of the way to where the Pikmin will be
+        0x174dba0: (0x72a7a108, frame(PHYSICS_STEP, '1.0f', set_reg(0, 8, 'B'))),
+        # add w9, w8, #1, frames with the target unmoved, and add w8, w8, #1
+        0x174aacc: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        0x174c3d8: (0x11000508, count(8)),
+        # main+0x1a65350, walking: ldr s3, [x8], the part of the way to the new speed and velocity
+        0x1a6543c: (0xbd400103, frame_load(3, BLEND, '(uint32_t)LD32(c->x[8])')),
+        # fadd s2, s3, s2, what a speed goes up by in a frame
+        0x1a6776c: (0x1e222862, frame_add(2, 3, sreg(2))),
+        # main+0x1a641a0, the walking speed's two other curves: fmov s1, #1 and fadd s0, s0, s11 (1)
+        0x1a6427c: (0x1e2e1001, frame_load(1, THIRTIETHS, '1.0f')),
+        0x1a642f0: (0x1e2b2800, frame_add(0, 0, sreg(11))),
+        # main+0x1a6a060, rising: fmul s1, s1, s2, the same part of the way to the new speed
+        0x1a6a158: (0x1e220821, frame(BLEND, '(uint32_t)VGET(1)', f'VSET(1, {bits(f"N * {sreg(2)}")});')),
+        # main+0x1ba8f60, every actor: subs w9, w8, #1 and twice subs w9, w9, #1, how long ago it stood on the ground
+        # (a walk ends when that is over) and two more, and add w8, w8, #1, for how long it has
+        0x1ba93e0: (0x71000509, countdown(9, 8)),
+        0x1ba93f4: (0x71000529, countdown(9)),
+        0x1ba9404: (0x71000529, countdown(9)),
+        0x1ba9424: (0x11000508, count(8)),
+        # main+0x1bae680: subs w8, w8, #1, a countdown of the same body as main+0x1ba9f20's
+        0x1bae8d4: (0x71000508, countdown(8)),
+        # main+0x1ba74a0: subs w9, w9, #1, a countdown that acts at 0
+        0x1ba7c10: (0x71000529, countdown_once(9)),
+        # main+0x1a72b80, following a path: subs w8, w8, #1, a countdown that acts at 0
+        0x1a72e60: (0x71000508, countdown_once(8)),
+        # main+0x1a74e20, following a path: add w9, w8, #1, frames going away from the goal, of 30
+        0x1a752dc: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        # main+0x1ad3b10, the captain: subs w9, w9, #1, how long after moving it counts as moving, of 30 frames (what
+        # follows it stops when that is over), and ldr s1, [x8, #0x2e8], a timer
+        0x1ad57c0: (0x71000529, countdown(9)),
+        0x1ad41c4: (0xbd42e901, f'VSET(1, (uint32_t){step(-1)});'),
+        # main+0xddfdc0: sub w8, w8, #1, a random wait in frames that starts again when it is over
+        0xddfe20: (0x51000508, count(8, '-')),
+        # main+0x14005d0, Oatchi's jump: ldr s13 and ldr s2, how its velocity goes over to the one the stick asks for; ldr
+        # s12, ldr s11 and ldr s0, the part of the way he turns to it and gets upright
+        0x1400ab0: (0xbd5c4ead, frame_load(13, MIX, 'LD32(c->x[21] + 0x1c48), LD32(c->x[21] + 0x1c4c), 0')),
+        0x1400b00: (0xbd5c4aa2, frame_load(2, MIX, 'LD32(c->x[21] + 0x1c48), LD32(c->x[21] + 0x1c4c), 1')),
+        0x1400e78: (0xbd5c62ac, frame_load(12, BLEND, '(uint32_t)LD32(c->x[21] + 0x1c60)')),
+        0x1401c08: (0xbd5c62ab, frame_load(11, BLEND, '(uint32_t)LD32(c->x[21] + 0x1c60)')),
+        0x1400f6c: (0xbd5c66a0, frame_load(0, BLEND, '(uint32_t)LD32(c->x[21] + 0x1c64)')),
+        # main+0x13e6150, Oatchi: ldr s0, [x19, #0x1954], the part of the way of a color
+        0x13e7684: (0xbd595660, frame_load(0, BLEND, '(uint32_t)LD32(c->x[19] + 0x1954)')),
+        # main+0xe65f40, a captain's movement: ldp s0, s1, [x19, #0xfc], s1 the part of the way to a new direction
+        0xe661e8: (0x2d5f8660, frame(BLEND, '(uint32_t)LD32(c->x[19] + 0x100)',
+                                     'VSET(0, (uint32_t)LD32(c->x[19] + 0xfc)); VSET(1, B);')),
+        # main+0x15a43a0, all three: movk w9, #0x3f78, lsl #16 and a load, 0.97 of what turns them
+        0x15a48f8: (0x72a7ef09, frame(KEEP, '0.97f', set_reg(0, 9, 'B'))),
+        0x15a4918: (0xbd461962, frame_load(2, KEEP, '0.97f')),
+        # main+0x174a780, a thrown Pikmin that homes in: mov v13.16b, v4.16b and ldr q4, [sp, #0x70], the part of the way
+        # it turns to its target, and ldr s1, [x24, #0x7a0], the most it turns in a frame
+        0x174b23c: (0x4ea41c8d, frame_load(13, BLEND, '(uint32_t)VGET(4)')),
+        0x174b644: (0x3dc01fe4, frame_load(4, BLEND, '(uint32_t)LD32(c->sp + 0x70)')),
+        0x174b2a0: (0xbd47a301, frame_load(1, THIRTIETHS, as_float('LD32(c->x[24] + 0x7a0)'))),
+        # main+0x177d890 and main+0x177eaf0, turning the head to something: ldr s0/s1/s2, [x19, #0x1c], the part of the
+        # way, and ldr s2, [x19, #0x18], what its weight goes up by
+        0x177dcd8: (0xbd401e60, frame_load(0, BLEND, '(uint32_t)LD32(c->x[19] + 0x1c)')),
+        0x177dd90: (0xbd401e62, frame_load(2, BLEND, '(uint32_t)LD32(c->x[19] + 0x1c)')),
+        0x177e200: (0xbd401e62, frame_load(2, BLEND, '(uint32_t)LD32(c->x[19] + 0x1c)')),
+        0x177e2ac: (0xbd401e62, frame_load(2, BLEND, '(uint32_t)LD32(c->x[19] + 0x1c)')),
+        0x177eea8: (0xbd401e61, frame_load(1, BLEND, '(uint32_t)LD32(c->x[19] + 0x1c)')),
+        0x177ef60: (0xbd401e62, frame_load(2, BLEND, '(uint32_t)LD32(c->x[19] + 0x1c)')),
+        0x177e7e0: (0xbd401a62, frame_load(2, THIRTIETHS, as_float('LD32(c->x[19] + 0x18)'))),
+        0x177f098: (0xbd401a62, frame_load(2, THIRTIETHS, as_float('LD32(c->x[19] + 0x18)'))),
+        # main+0x1a6a540, standing: ldr s1, [x9], what is left of the velocity
+        0x1a6a778: (0xbd400121, frame_load(1, KEEP, as_float('LD32(c->x[9])'))),
+        # main+0xe058e0, the captain under control: fadd s0, s0, s1 (-1), how long the last order holds, in frames
+        0xe086a8: (0x1e212800, frame_add(0, 0, sreg(1))),
+        # main+0x1a64700, Oatchi in water: fadd s2, s2, s3, drag, and fadd s1, s1, s2, buoyancy or weight
+        0x1a647b0: (0x1e232842, frame_add(2, 2, sreg(3))),
+        0x1a647f0: (0x1e222821, frame_add(1, 2, sreg(1))),
+        # main+0x162fc80 and main+0xe0ca40: movk w8/w9, #0x3f66, lsl #16 and a load, 0.9 of the velocity
+        0x162fd1c: (0x72a7ecc8, frame(KEEP, '0.9f', set_reg(0, 8, 'B'))),
+        0x162fd34: (0xbd405902, frame_load(2, KEEP, '0.9f')),
+        0xe0cc60: (0x72a7ecc9, frame(KEEP, '0.9f', set_reg(0, 9, 'B'))),
+        0xe0cc78: (0xbd405921, frame_load(1, KEEP, '0.9f')),
+        # main+0xe7e9b0, a captain: movk w9 and a load, the same, and main+0x16e9680, a Pikmin: a load, 0.9 of a speed
+        0xe7ea1c: (0x72a7ecc9, frame(KEEP, '0.9f', set_reg(0, 9, 'B'))),
+        0xe7ea2c: (0xbd405922, frame_load(2, KEEP, '0.9f')),
+        0x16e98f4: (0xbd405901, frame_load(1, KEEP, '0.9f')),
+        # main+0x1674eb0: ldr s5, [x11, #0xc64], 0.3 of the angle left
+        0x1675744: (0xbd4c6565, frame_load(5, BLEND, '(uint32_t)LD32(c->x[11] + 0xc64)')),
+        # main+0x169c510 and main+0x169c870: fadd s0, s0, s1 (1), counts of frames in floats
+        0x169c524: (0x1e212800, frame_add(0, 0, sreg(1))),
+        0x169c9c8: (0x1e212800, frame_add(0, 0, sreg(1))),
+        # main+0x13d6c40 and main+0x13dbb90: add w8, w8, #1 and add w9, w8, #1, +0x1fe0
+        0x13d8388: (0x11000508, count(8)),
+        0x13dbccc: (0x11000509, pulse(set_reg(0, 9, '(uint32_t)c->x[8] + P'))),
+        # main+0x141afe0, Oatchi's component: subs w10, w10, #1, a countdown
+        0x141b258: (0x7100054a, countdown(10)),
+        # main+0x14d5a90: ucvtf s0, w9 and sub w9, w9, #1, a countdown that is also how much is left of a movement
+        0x14d5aec: (0x1e230120, pulse(frame(PART, '', 'float part = N; ' + frame(
+            THIRTIETHS, '1.0f', f'VSET(0, {bits("(float)((uint32_t)c->x[9] - P) - part + N")});')))),
+        0x14d5af0: (0x51000529, count(9, '-')),
+        # main+0x1701200: add w8, w8, #1, a count at whose 0 the movement starts, and scvtf s0, w8, how far it is
+        0x17012e4: (0x11000508, pulse(set_reg(0, 8, '(uint32_t)c->x[8] + ((uint32_t)c->x[8] ? P : 1)'))),
+        0x17012f0: (0x1e220100, frame(PART, '', f'VSET(0, {bits("(float)(int32_t)c->x[8] + N")});')),
+        # Creatures. The part of the way x += (target - x) * k goes in a frame, loaded from the parameters: main+0xe51120
+        # (ChappyControlComponent) three times, 0xe96f70, 0xf7e3b0, 0x10d5770, 0x1135860, 0x1180f90, 0x12082e0, 0x1258200,
+        # 0x126c470 twice, 0x12b9530, 0x12d8210 four times, 0x131df60, 0x14d8e20, 0x14e61e0 twice, 0x17dc0a0, 0x1807150 twice
+        0xe51b78: frame_ldr(BLEND, 0xbd400321),
+        0xe52fac: frame_ldr(BLEND, 0xbd471281),
+        0xe52fc8: frame_ldr(BLEND, 0xbd471281),
+        0xe9703c: frame_ldr(BLEND, 0xbd49e902),
+        0xf7e408: frame_ldr(BLEND, 0xbd5bad02),
+        0x10d587c: frame_ldr(BLEND, 0xbd41aa82),
+        0x1135938: frame_ldr(BLEND, 0xbd422280),
+        0x1181228: frame_ldr(BLEND, 0xbd45faa4),
+        0x1208580: frame_ldr(BLEND, 0xbd41e903),
+        0x12588e0: frame_ldr(BLEND, 0xbd400101),
+        0x126c6bc: frame_ldr(BLEND, 0xbd431ac2),
+        0x126c8dc: frame_ldr(BLEND, 0xbd431ac1),
+        0x12b96fc: frame_ldr(BLEND, 0xbd40fd02),
+        0x12d83d4: frame_ldr(BLEND, 0xbd414f22),
+        0x12d8480: frame_ldr(BLEND, 0xbd414b21),
+        0x12d8f34: frame_ldr(BLEND, 0xbd414f20),
+        0x12d8f98: frame_ldr(BLEND, 0xbd414f22),
+        0x131dfb4: frame_ldr(BLEND, 0xbd49e902),
+        0x14d8e6c: frame_ldr(BLEND, 0xbd405a60),
+        0x14e62d4: frame_ldr(BLEND, 0xbd45e101),
+        0x14e6648: frame_ldr(BLEND, 0xbd45e122),
+        0x17dc220: frame_ldr(BLEND, 0xbd501d00),
+        0x18074b4: frame_ldr(BLEND, 0xbd48ed23),
+        0x18074d4: frame_ldr(BLEND, 0xbd408102),
+        # main+0xf29820 and main+0x1350ab0: ldp s1, s2, the target and the part of the way
+        0xf299c4: (0x2d590b21, frame(BLEND, '(uint32_t)LD32(c->x[25] + 0xcc)',
+                                     'VSET(1, (uint32_t)LD32(c->x[25] + 0xc8)); VSET(2, B);')),
+        0x1350ac8: (0x2d400901, frame(BLEND, '(uint32_t)LD32(c->x[8] + 4)',
+                                      'VSET(1, (uint32_t)LD32(c->x[8])); VSET(2, B);')),
+        # main+0xef19f0, 0x1128a60, 0x11881b0, 0x12b63a0: half of the way in a frame, movi, fmov or in s9
+        0xef1ca8: (0x0f0167e4, both(4, BLEND, '0x3f000000u')),
+        0xef1cd4: (0x1e2c1004, frame_load(4, BLEND, '0x3f000000u')),
+        0x1128eb4: (0x0f0167e4, both(4, BLEND, '0x3f000000u')),
+        0x1128ebc: (0x1e290842, frame(BLEND, '(uint32_t)VGET(9)', f'VSET(2, {bits(f"{sreg(2)} * N")});')),
+        0x1188270: (0x1e2c1002, frame_load(2, BLEND, '0x3f000000u')),
+        0x12b646c: (0x1e2c1002, frame_load(2, BLEND, '0x3f000000u')),
+        # main+0x111d530: movi v2.2s and fmov s3, half of the velocity is left
+        0x111d644: (0x0f0167e2, both(2, KEEP, '0.5f')),
+        0x111d64c: (0x1e2c1003, frame_load(3, KEEP, '0.5f')),
+        # main+0x18b5020: movk w8, #0x3e19, lsl #16 and ldr s12, 0.15 of the way
+        0x18b5100: (0x72a7c328, frame(BLEND, '0x3e19999au', set_reg(0, 8, 'B'))),
+        0x18b510c: frame_ldr(BLEND, 0xbd4b990c),
+        # main+0xf5e510: fadd s2, s0, s1, the part of the way as a sum
+        0xf5e584: (0x1e212802, frame(BLEND, bits(f'{sreg(0)} + {sreg(1)}'), 'VSET(2, B);')),
+        # main+0x101e710 and main+0x101f7e0, where feet stand: ldr s0 twice and ldp s0, s8, and str d0, [sp] three times, the
+        # parts of the way of three blends
+        0x101e7c0: frame_ldr(BLEND, 0xbd400680),
+        0x101e7d0: frame_ldr(BLEND, 0xbd400a80),
+        0x101e7dc: (0x2d41a280, frame(BLEND, '(uint32_t)LD32(c->x[20] + 0xc)',
+                                      'VSET(0, B); VSET(8, (uint32_t)LD32(c->x[20] + 0x10));')),
+        0x101fcb0: (0xfd0003e0, frame(BLEND, '(uint32_t)VGET(0)', 'ST64(c->sp, (uint64_t)B);')),
+        0x101fcc4: (0xfd000be0, frame(BLEND, '(uint32_t)VGET(0)', 'ST64(c->sp + 0x10, (uint64_t)B);')),
+        0x101fcd8: (0xfd0013e0, frame(BLEND, '(uint32_t)VGET(0)', 'ST64(c->sp + 0x20, (uint64_t)B);')),
+        # Turning to something with main+0x10d6190, a lerp of rotations by s0, from main+0x10d5fe0, 0x11b84d0 (twice),
+        # 0x1515b30, 0x1517270 (ldr s0), 0x1128a60 and 0x1361450 (mov v0.16b, v9.16b)
+        0x10d605c: frame_ldr(BLEND, 0xbd41caa0),
+        0x11b8988: frame_ldr(BLEND, 0xbd417e60),
+        0x11b8cb4: frame_ldr(BLEND, 0xbd417a60),
+        0x1515cec: frame_ldr(BLEND, 0xbd405d00),
+        0x151733c: frame_ldr(BLEND, 0xbd47e100),
+        0x1128e78: (0x4ea91d20, frame_load(0, BLEND, '(uint32_t)VGET(9)')),
+        0x136158c: (0x4ea91d20, frame_load(0, BLEND, '(uint32_t)VGET(9)')),
+        # main+0x1269410 too: ldr s10, the part, and fmov s1, #1.5, the most it turns in a frame
+        0x12695fc: frame_ldr(BLEND, 0xbd400aca),
+        0x1269650: (0x1e2f1001, frame_load(1, THIRTIETHS, '1.5f')),
+        # Walking, main+0x10d7e30, 0x1361790 and 0x11b8f90: the speed goes a part (0.1 or a parameter) of the way to the new
+        # one, at most 2 or 66 in a frame, and the velocity that same part and then another part of it
+        0x10d7e90: (0x1e290800, frame(BLEND, '(uint32_t)VGET(9)', f'VSET(0, {bits(f"{sreg(0)} * N")});')),
+        0x10d7eac: (0x1e201001, frame_load(1, THIRTIETHS, '2.0f')),
+        0x10d7ef4: (0x72a7b988, frame(BLEND, '0x3dcccccdu', set_reg(0, 8, 'B'))),
+        0x10d7f08: (0x1e290800, frame(BLEND, '(uint32_t)VGET(9)', f'VSET(0, {bits(f"{sreg(0)} * N")});')),
+        0x10d7f1c: (0xbd4026c4, second_blend('0.1f', as_float('LD32(c->x[22] + 0x24)'), f'VSET(4, {bits("F")});')),
+        0x13617c4: frame_ldr(BLEND, 0xbd405d01),
+        0x13617f0: frame_ldr(THIRTIETHS, 0xbd490d01),
+        0x13617f8: (0x72a7b988, frame(BLEND, '0x3dcccccdu', set_reg(0, 8, 'B'))),
+        0x1361828: (0x72a7d548, second_blend('0.1f', '0.333f', set_reg(0, 8, bits('F')))),
+        0x11b8fd8: (0x1e200840, frame(BLEND, '(uint32_t)VGET(2)', f'VSET(0, {bits(f"N * {sreg(0)}")});')),
+        0x11b900c: (0x1e201001, frame_load(1, THIRTIETHS, '2.0f')),
+        0x11b903c: (0x3dc003e2, frame_load(2, BLEND, '(uint32_t)LD32(c->sp)')),
+        0x11b9058: (0x72a7d548, second_blend(as_float('LD32(c->sp)'), '0.333f', set_reg(0, 8, bits('F')))),
+        0x11b9074: (0xbd4cd502, second_blend(as_float('LD32(c->sp)'), '0.333f', f'VSET(2, {bits("F")});')),
+        # main+0x13502b0, turning: fmul s9 and s10, the least and the most in a frame, fmul s0, s8, s0, the part of the angle
+        # left, and fmul s0, s0, s1, the part of the way to that turn
+        0x135030c: (0x1e200829, frame_load(9, THIRTIETHS, f'{sreg(1)} * {sreg(0)}')),
+        0x1350310: (0x1e20084a, frame_load(10, THIRTIETHS, f'{sreg(2)} * {sreg(0)}')),
+        0x1350318: (0x1e200900, frame(BLEND, '(uint32_t)VGET(0)', f'VSET(0, {bits(f"{sreg(8)} * N")});')),
+        0x135036c: (0x1e210800, frame(BLEND, '(uint32_t)VGET(0)', f'VSET(0, {bits(f"N * {sreg(1)}")});')),
+        # main+0x13514a0, in the air: fsub s1, s2 (1), s1, how much of the velocity is left
+        0x1351710: (0x1e213841, frame_load(1, KEEP, f'{sreg(2)} - {sreg(1)}')),
+        # main+0x127a280: fadd s0, s1, s0, the chance in each update that a creature shakes the Pikmin on it off
+        0x127a374: (0x1e202820, frame(BLEND, bits(f'{sreg(1)} + {sreg(0)}'), 'VSET(0, B);')),
+        # Counts of frames, in their states or parameters: main+0xe94210 and 0x1a34db0 (up)
+        0xe94410: (0x11000508, count(8)),
+        0x1a34ea8: (0x11000508, count(8)),
+        0x1a34f88: (0x11000508, count(8)),
+        # main+0xe6dcf0, 0xfcdaa0, 0xfcf1a0 (down to 0)
+        0xe6deec: (0x51000508, count(8, '-')),
+        0xfcdac0: (0x51000529, count(9, '-')),
+        0xfcf228: (0x51000508, count(8, '-')),
+        # and with a branch when it is over: main+0xe6dcf0, 0xe99080, 0x134b2f0, 0x153eaa0, 0x1a34db0
+        0xe6df04: (0x71000508, countdown(8)),
+        0xe99084: (0x71000529, countdown(9)),
+        0x134b358: (0x71000508, countdown(8)),
+        0x153ead4: (0x71000508, countdown(8)),
+        0x1a35064: (0x71000508, countdown(8)),
+        # main+0xe91670 and main+0xee3d90, movement baked from an animation: fadd s0, s0, s1 (1), its frame, a float
+        0xe916f0: (0x1e212800, frame_add(0, 0, sreg(1))),
+        0xee3e58: (0x1e212800, frame_add(0, 0, sreg(1))),
+        # main+0xd94000: ldr s1, -1/30 of the speed down, where the creature was a frame ago; main+0xf72ac0: ldr s0, 1/30, where
+        # it will be in the next, to end at the nearest place; main+0x1ef09e0: ldr s1, -1/30 onto a timer
+        0xd940cc: (0xbd42e941, f'VSET(1, (uint32_t){step(-1)});'),
+        0xf72c50: (0xbd41bd00, f'VSET(0, (uint32_t){step()});'),
+        0x1ef0c34: (0xbd42e921, f'VSET(1, (uint32_t){step(-1)});'),
+        # main+0xe7bf70: fmov s0, #3.0, and main+0x1327f60: scvtf s3, s3, how many frames ahead the way in the last one goes
+        0xe7c28c: (0x1e211000, moved(f'VSET(0, {bits("3 * (R / 30)")});')),
+        0x1328174: (0x5e21d863, moved(f'VSET(3, {bits("(float)(int32_t)(uint32_t)VGET(3) * (R / 30)")});')),
+        # Turns: the actor manager counts its frames (+0x2c0, in main+0x2184580), and a creature, Pikmin or captain looks for a
+        # target only when that count leaves its remainder (+0x5e8) divided by its number of turns (+0x5e4). The turns came
+        # round four times as often at 120 fps, so a creature that waits for one attacked up to 0.6 s sooner.
+        0x2184aa8: (0x11000508, '{ uint32_t rt_turn_count_up(uint32_t count); '
+                                + set_reg(0, 8, 'rt_turn_count_up((uint32_t)c->x[8])') + ' }'),
+        0xe49474: turn_load(0xb942c129), 0xe4948c: turn_is(0x6b08013f),
+        0xe9fb7c: turn_load(0xb942c14a), 0xe9fb94: turn_is(0x6b08015f),
+        0xf1afdc: turn_load(0xb942c14a), 0xf1aff4: turn_is(0x6b08015f),
+        0xf1b954: turn_load(0xb942c14a), 0xf1b96c: turn_is(0x6b08015f),
+        0x12b98bc: turn_load(0xb942c14a), 0x12b98d4: turn_is(0x6b08015f),
+        0x152aecc: turn_load(0xb942c16b), 0x152aee4: turn_is(0x6b09017f),
+        0x153de18: turn_load(0xb942c14a), 0x153de30: turn_is(0x6b09015f),
+        0x15fb520: turn_load(0xb942c129), 0x15fb538: turn_is(0x6b08013f),
+        0x160817c: turn_load(0xb942c12b), 0x1608194: turn_is(0x6b08017f),
+        0x1bdbdbc: turn_load(0xb942c14a), 0x1bdbdd4: turn_is(0x6b08015f),
+        # main+0xda79e0 rolls a new number each time the count is a multiple of a parameter.
+        0xda7af4: turn_load(0xb942c129),
+        0xda7b08: (0x1b0aa569, pulse(set_reg(0, 9, '((uint32_t)c->x[9] - (uint32_t)c->x[11] * (uint32_t)c->x[10]) | (P ^ 1)'))),
+        # main+0x2195720 marks something an actor noticed with the count, and main+0x2182750 forgets it 90 later.
+        0x2195738: turn_load(0xb942c108),
+        0x2182908: turn_load(0xb942c129),
+        # main+0x537e140, FAnimUpdateRateParameters::SetTrailMode. The engine moves a character's animation on in every
+        # frame whose number, shifted per character, its update rate (+4) divides: 1 to 4 by distance, and out of view the
+        # rate at +0x18, which the game sets to 50. That is 1.7 s at 30 fps and 0.4 s at 120, and AI states wait for the end
+        # of an animation or its events. Out of view the number goes up at the pulses only, a frame between two is
+        # skipped, and so are the counts of skipped frames (+0x80, +0x84), which bring on an update when they reach the rate.
+        # In view the rate stays one of frames: more frames then show finer movement, and the wait is 0.1 s at most.
+        0x537e204: (0x0b0a012c, out_of_view('uint32_t rt_frames_between(void); '
+                                           + set_reg(0, 12, '(uint32_t)c->x[9] + (uint32_t)c->x[10]'
+                                                            ' - (O ? rt_frames_between() : 0)'))),
+        0x537e210: (0x1b0ab12e, out_of_view(set_reg(0, 14, '((uint32_t)c->x[12] - (uint32_t)c->x[9] * (uint32_t)c->x[10])'
+                                                           ' | (O & (P ^ 1))'))),
+        0x537e22c: (0x1b0bb1ad, out_of_view(set_reg(0, 13, '((uint32_t)c->x[12] - (uint32_t)c->x[13] * (uint32_t)c->x[11])'
+                                                           ' | (O & (P ^ 1))'))),
+        0x537e248: (0x1100058c, out_of_view(set_reg(0, 12, '(uint32_t)c->x[12] + (O ? P : 1)'))),
+        0x537e25c: (0x110005ad, out_of_view(set_reg(0, 13, '(uint32_t)c->x[13] + (O ? P : 1)'))),
         # main+0x5b5d010, the sink of r.SetRes: ldr w20, [sp, #0xc], the width parsed from the cvar ([sp, #8] the
         # height)
         0x5b5d098: (0xb9400ff4, '{ uint32_t rt_game_width(uint32_t w, uint32_t h); '

@@ -34,6 +34,7 @@
 // move into geometry is not refused.
 #include "debug.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,13 +81,15 @@ int debug_menu_on(void) {
 }
 
 // ---- requests from the window thread, run on the game thread
-enum { REQ_NONE, REQ_WARP, REQ_SAVE, REQ_RETURN, REQ_UP, REQ_PORTALS };
+enum { REQ_NONE, REQ_WARP, REQ_SAVE, REQ_RETURN, REQ_UP, REQ_PORTALS, REQ_TO, REQ_ACTORS, REQ_NEAR };
 static volatile int32_t g_req, g_req_arg, g_unlock;
 // The result each row shows: 0 nothing yet, else one of these
 enum { ST_NONE, ST_QUEUED, ST_DONE, ST_NO_PLAYER, ST_NOTHING_SAVED, ST_FAILED, ST_OFF };
-static volatile int32_t g_status[5];   // REQ_WARP .. REQ_PORTALS
+static volatile int32_t g_status[8];   // REQ_WARP .. REQ_NEAR
 static volatile int32_t g_saved;       // a position is saved
 static float g_pos[3], g_rot[3];       // the saved one; written on the game thread before g_saved
+static float g_to[3];                  // where the test hook's "to" goes; written on the game thread before the request
+static char g_near[48];                // the class of actor its "near" goes to, the same
 
 static int ld(volatile int32_t *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static void st(volatile int32_t *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
@@ -305,6 +308,8 @@ static void do_pos(Cpu *c, uint64_t pc, int req) {
         }
         memcpy(pos, g_pos, 12);
         memcpy(rot, g_rot, 12);
+    } else if (req == REQ_TO) {
+        memcpy(pos, g_to, 12);
     } else {
         pos[2] += MOVE_UP;
     }
@@ -314,7 +319,7 @@ static void do_pos(Cpu *c, uint64_t pc, int req) {
     float *now = (float *)(uintptr_t)(root + WORLD_POS_AT);
     st(&g_status[slot], ok ? ST_DONE : ST_FAILED);
     rt_log("debug: %s from %.1f %.1f %.1f to %.1f %.1f %.1f: %s, now at %.1f %.1f %.1f",
-           req == REQ_UP ? "move up" : "return", was[0], was[1], was[2], pos[0], pos[1], pos[2],
+           req == REQ_UP ? "move up" : req == REQ_TO ? "move" : "return", was[0], was[1], was[2], pos[0], pos[1], pos[2],
            ok ? "done" : "refused", now[0], now[1], now[2]);
 }
 
@@ -518,6 +523,72 @@ static void log_portals(void) {
            seq ? (unsigned long long)(rd64(seq) - g_base) : 0ull);
 }
 
+// Test hook "actors": the class and place of every actor of the world but the engine's own and the plain scenery, to find
+// a creature for "to". Most creatures only come into the world, or start to run, when the captain gets near.
+#define STRUCT_SUPER 0x40u             // UStruct::SuperStruct
+static int is_actor(uint64_t cls) {   // remembers the classes it has seen: a check of memory is a call to the OS
+    static struct { uint64_t cls; int actor; } seen[4096];
+    unsigned h = (unsigned)(cls >> 4) * 2654435761u >> 20;
+    if (seen[h].cls == cls) return seen[h].actor;
+    char n[64];
+    int actor = 0;
+    for (uint64_t k = cls; !actor && readable(k, STRUCT_SUPER + 8); k = rd64(k + STRUCT_SUPER))
+        actor = !strcmp(fname_str(*(const uint32_t *)(uintptr_t)(k + 0x18), n, sizeof n), "Actor");
+    seen[h].cls = cls, seen[h].actor = actor;
+    return actor;
+}
+
+// The next actor in the object array from *i on, 0 at its end: its class, its name and its place.
+static int next_actor(uint32_t *i, char cn[64], char on[64], float p[3]) {
+    uint32_t total = *(const uint32_t *)(uintptr_t)(g_base + OBJ_COUNT);
+    uint64_t chunks = rd64(g_base + OBJ_CHUNKS);
+    while (*i < total) {
+        uint32_t k = (*i)++;
+        uint64_t chunk = rd64(chunks + (uint64_t)(k >> 16) * 8);
+        if (!chunk) continue;
+        uint64_t o = rd64(chunk + (uint64_t)(k & 0xffff) * 0x18);
+        if (!o || !is_actor(rd64(o + 0x10))) continue;   // an object in the array is there, as for the game's own walks
+        uint64_t root = rd64(o + ROOT_AT);
+        if (!readable(root, WORLD_POS_AT + 12)) continue;
+        fname_str(*(const uint32_t *)(uintptr_t)(rd64(o + 0x10) + 0x18), cn, 64);
+        fname_str(*(const uint32_t *)(uintptr_t)(o + 0x18), on, 64);
+        if (!strncmp(on, "Default__", 9) || !strncmp(cn, "StaticMesh", 10)) continue;
+        memcpy(p, (const void *)(uintptr_t)(root + WORLD_POS_AT), 12);
+        return 1;
+    }
+    return 0;
+}
+
+static void log_actors(void) {
+    uint32_t i = 0;
+    int n = 0;
+    char cn[64], on[64];
+    float p[3];
+    for (; next_actor(&i, cn, on, p); n++) rt_log("debug: actor %s %s %.0f:%.0f:%.0f", cn, on, p[0], p[1], p[2]);
+    rt_log("debug: %d actor(s)", n);
+}
+
+// Test hook "near=<class>": beside the actor of that class that is nearest to the captain, on the captain's side of it.
+#define NEAR_DIST 150.0f
+#define PARKED_Z -9000.0f              // the game keeps spare actors far below the world
+static void do_near(Cpu *c, uint64_t pc) {
+    uint64_t pawn = pawn_of(pc);
+    uint32_t i = 0;
+    char cn[64], on[64];
+    float me[3], p[3], best = 0;
+    int found = 0;
+    if (pawn) memcpy(me, (const void *)(uintptr_t)(rd64(pawn + ROOT_AT) + WORLD_POS_AT), 12);
+    while (pawn && next_actor(&i, cn, on, p)) {
+        float dx = me[0] - p[0], dy = me[1] - p[1], d = dx * dx + dy * dy;
+        if (strcmp(cn, g_near) || p[2] < PARKED_Z || (found && d >= best)) continue;
+        float s = d > 1 ? NEAR_DIST / sqrtf(d) : 0;
+        g_to[0] = p[0] + dx * s, g_to[1] = p[1] + dy * s, g_to[2] = p[2] + 30;
+        best = d, found = 1;
+    }
+    if (found) do_pos(c, pc, REQ_TO);
+    else rt_log("debug: near: no %s", pawn ? g_near : "player pawn");
+}
+
 static void do_warp(Cpu *c, uint64_t pc, int i) {
     if (i < 0 || i >= g_nwarp) return;
     const char *path = g_warp[i].path;
@@ -606,10 +677,12 @@ static void unlock_update(void) {
 
 // ---- test hook
 // PLUCKOMP_DEBUG_TEST=<present>:<action>,...: the actions the menu's rows request, at those presents, for headless
-// checks. Actions: save, return, up, unlock, unlock0, warp=<label> (as the Warp row shows it). It only acts while
-// settings.ini has turned the Debug tab on (debug_install installs nothing otherwise).
+// checks. Actions: save, return, up, unlock, unlock0, warp=<label> (as the Warp row shows it), portals, actors (both
+// list to the log), to=<x>:<y>:<z>, which moves the captain there, and near=<class>, beside such an actor. <level>+<present> counts from the start of a level
+// as an input script does (measure.c measure_age, with PLUCKOMP_MEASURE): a level takes a varying number of presents to
+// load. It only acts while settings.ini has turned the Debug tab on (debug_install installs nothing otherwise).
 #define TEST_MAX 16
-static struct { uint64_t at; char what[24]; } g_test[TEST_MAX];
+static struct { uint64_t at; int level; char what[48]; } g_test[TEST_MAX];
 static int g_ntest, g_test_next;
 
 static void test_parse(void) {
@@ -617,6 +690,8 @@ static void test_parse(void) {
     while (e && *e && g_ntest < TEST_MAX) {
         char *colon;
         uint64_t at = strtoull(e, &colon, 10);
+        g_test[g_ntest].level = 0;
+        if (*colon == '+') g_test[g_ntest].level = (int)at, at = strtoull(colon + 1, &colon, 10);
         if (*colon != ':') break;
         size_t n = strcspn(colon + 1, ",");
         g_test[g_ntest].at = at;
@@ -627,7 +702,9 @@ static void test_parse(void) {
 }
 
 static void test_frame(void) {
-    if (g_test_next >= g_ntest || rt_presents() < g_test[g_test_next].at) return;
+    if (g_test_next >= g_ntest) return;
+    int level = g_test[g_test_next].level;
+    if ((level ? measure_age(level) : rt_presents()) < g_test[g_test_next].at) return;
     const char *w = g_test[g_test_next++].what;
     rt_log("debug: test hook: %s at present %llu", w, (unsigned long long)rt_presents());
     if (!strcmp(w, "save")) debug_pos(DEBUG_POS_SAVE);
@@ -636,6 +713,9 @@ static void test_frame(void) {
     else if (!strcmp(w, "unlock")) debug_set_unlock(1);
     else if (!strcmp(w, "unlock0")) debug_set_unlock(0);
     else if (!strcmp(w, "portals")) request(REQ_PORTALS, 0);
+    else if (!strcmp(w, "actors")) request(REQ_ACTORS, 0);
+    else if (sscanf(w, "to=%f:%f:%f", &g_to[0], &g_to[1], &g_to[2]) == 3) request(REQ_TO, 0);
+    else if (sscanf(w, "near=%47s", g_near) == 1) request(REQ_NEAR, 0);
     else if (!strncmp(w, "warp=", 5)) {
         for (int i = 0; i < g_nwarp; i++)
             if (!strcmp(g_warp[i].label, w + 5)) debug_warp(i);
@@ -658,6 +738,8 @@ static void pc_tick(Cpu *c) {
         if (req && __atomic_compare_exchange_n(&g_req, &req, REQ_NONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
             if (req == REQ_WARP) do_warp(c, pc, ld(&g_req_arg));
             else if (req == REQ_PORTALS) log_portals();
+            else if (req == REQ_ACTORS) log_actors();
+            else if (req == REQ_NEAR) do_near(c, pc);
             else do_pos(c, pc, req);
         }
         unlock_update();

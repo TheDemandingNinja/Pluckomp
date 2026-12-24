@@ -417,7 +417,10 @@ The PC Settings page has a hidden Debug group for v2.0.0 (`runtime/debug_warp.c`
 never writes it. The log then says `debug: menu enabled by settings.ini`, the page shows the Debug group last, the F1
 panel's page shows a Debug tab and both show DEBUG in their corner.
 Unlock changes the loaded save (a game save made while it is on keeps it). `PLUCKOMP_DEBUG_TEST=<present>:<action>,...`
-runs its actions headless (`save`, `return`, `up`, `unlock`, `unlock0`, `warp=<label>`) once the group is on.
+runs its actions headless (`save`, `return`, `up`, `unlock`, `unlock0`, `warp=<label>`) once the group is on, and four
+that only it has: `portals` and `actors` list the level's portals and actors in the log, `to=<x>:<y>:<z>` moves the
+captain to a place and `near=<class>` beside the nearest actor of a class, such as `near=GChappy_C`. With
+`PLUCKOMP_MEASURE` on, `<level>+<present>:<action>` counts from the start of that level, as in an input script.
 
 An input script (`--input-script FILE`) holds buttons on given presents. One entry per line, `#` starts a comment:
 
@@ -472,7 +475,10 @@ pluckomp.exe --null-gfx --frames 3400 --profile ..\saves --input-script ..\runs\
 ```
 
 `python tools/compare_trace.py 30.csv 60.csv` shows the jumps side by side, `--actors` how far each actor is from where
-it was in the first trace, `--jumps` every jump. `--counters` shows how fast the game's frame counters run: at every
+it was in the first trace, `--jumps` every jump. `--states 30a.csv 30b.csv 60.csv` shows for each class and AI state how
+often it was entered, how long it lasted and how fast the actor moved, and marks with `!` what differs from the first two
+traces (two runs at 30) by more than they do from each other; `--all` shows the unmarked states too and `--to` ends the
+comparison at a time. `--counters` shows how fast the game's frame counters run: at every
 rate an AI state should count 30 updates per second, and an actor that leaves the ground should count as airborne within
 0.1 s. Run 30 fps twice first: two runs are not identical, and their spread is what a difference has to exceed. Give each
 run its own copy of the profile, since the game writes to it.

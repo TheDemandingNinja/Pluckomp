@@ -55,6 +55,14 @@
 // every wait of the state would end 1.5 frames of 30 early on average. So the count stays at 1 until the pulse nearest
 // to two such frames after it was 0; from there a wait is right to about 1/60 s, just above 30 fps to 1/30 s.
 //
+// The game's own damping and smoothing take a fixed part of what is left in every frame: velocity *= 0.9, or
+// x += (target - x) * k. Twice the frames took twice as many parts, so walking started and turned in half the time at
+// 60 fps. With n the frame's length in 30ths of a second, rt_frame_keep_bits is k^n and rt_frame_blend_bits is
+// 1 - (1 - k)^n: frames that add up to 1/30 s then leave what one frame at 30 fps does. rt_frame_30ths_bits is n itself,
+// for a float that goes up by a number in every frame. At the fixed 30, and for a longer frame, they are the game's own
+// numbers to the bit. A counter that also says how far a movement is takes the pulse and, for the movement, the part of
+// a pulse gone since the last one, rt_frame_part_bits.
+//
 // PLUCKOMP_FPS_EXACT=N@K or N@K/S, for measuring (measure.c, which has to be on): the engine keeps its fixed frame
 // rate, 30 at first and N from K frames after the Sth level with a traced actor began (default 1). So
 // every frame lasts exactly 1/N s of game time whatever the machine does, and runs at two rates start from the same
@@ -107,6 +115,8 @@ static PlatMutex rate_lock;    // rt_frame_rate_bits, rt_frame_pulse
 
 #define TICK 256               // game_ticks in 1/30 s
 #define STATE_STARTS 4096      // a power of 2
+static uint32_t pulse_part;                   // rt_frame_part_bits: the part of a 30th of a second since the last pulse
+static uint32_t frames_between;               // rt_frames_between
 static uint64_t game_ticks;                   // game time as rt_frame_pulse has it, one TICK per frame at most
 static uint64_t state_starts[STATE_STARTS];   // rt_state_count: a state's address << 16 | game_ticks when it was at 0
 
@@ -205,6 +215,32 @@ uint32_t rt_frame_rate_bits(void) {
 // A frame of dt s (0: the game's fixed 30) in 30ths of a second, at most one
 static double frame_30ths(double dt) { return dt > 0 && dt * 30 < 1 - 1e-6 ? dt * 30 : 1; }
 
+// The parts of n such frames, n at most one: what is left of a value that keeps k of itself in one, and how far one
+// gets that goes k of the way. A k outside 0..1 has no such part and stays.
+float frame_keep(float k, double n) { return n < 1 && k > 0 && k < 1 ? (float)pow(k, n) : k; }
+
+float frame_blend(float k, double n) { return n < 1 && k > 0 && k < 1 ? (float)-expm1(n * log1p(-(double)k)) : k; }
+
+// Oatchi's jump takes velocity * damp * mix + wanted * (1 - mix) in every frame. For n of one that is the damp * mix and mix
+// whose repeats end at the same velocity as the game's own, as fast: returns the mix and sets *damp.
+float frame_mix(float *damp, float mix, double n) {
+    double a = (double)*damp * mix;
+    if (!(n < 1 && mix > 0 && mix <= 1 && a > 0 && a < 1)) return mix;
+    double keep = pow(a, n), m = 1 - (1 - keep) * (1 - (double)mix) / (1 - a);
+    *damp = (float)(keep / m);
+    return (float)m;
+}
+
+uint32_t rt_frame_30ths_bits(float scale) { return float_bits((float)frame_30ths(frame_delta()) * scale); }
+
+uint32_t rt_frame_keep_bits(float k) { return float_bits(frame_keep(k, frame_30ths(frame_delta()))); }
+
+uint32_t rt_frame_blend_bits(uint32_t k) {
+    float f;
+    memcpy(&f, &k, 4);
+    return float_bits(frame_blend(f, frame_30ths(frame_delta())));
+}
+
 // One such frame: 1 when it completes a 30th of a second. *acc holds the part of one that is over, which a long frame
 // leaves as it is. The tolerance keeps rounding from putting a pulse off by a frame, as at 60 fps, where every second
 // frame is due exactly.
@@ -229,12 +265,50 @@ int rt_frame_pulse(void) {
     if (a >> 1 != n) {
         double dt = frame_delta();
         a = n << 1 | (uint64_t)frame_pulse_step(&acc, dt);
+        if (!(a & 1)) __atomic_fetch_add(&frames_between, 1, __ATOMIC_RELAXED);
         ticks += frame_30ths(dt);
+        __atomic_store_n(&pulse_part, float_bits(acc > 0 ? (float)acc : 0), __ATOMIC_RELAXED);
         __atomic_store_n(&game_ticks, (uint64_t)(ticks * TICK + 0.5), __ATOMIC_RELAXED);
         __atomic_store_n(&answer, a, __ATOMIC_RELEASE);
     }
     plat_mutex_unlock(&rate_lock);
     return (int)(a & 1);
+}
+
+// How many frames so far had no pulse. The engine's frame number less this goes up at the pulses only, and is the frame
+// number itself at the fixed 30: for code that does something in every Nth frame.
+uint32_t rt_frames_between(void) {
+    rt_frame_pulse();
+    return __atomic_load_n(&frames_between, __ATOMIC_RELAXED);
+}
+
+// The game's actor manager counts its frames, and an actor may look for a target only when that count, divided by a number of
+// the actor's, leaves the actor's own remainder: one frame in N, spread over the actors. These two make it a count of
+// 30ths for the code that asks (recomp/patches.py), and leave the game's number alone, as other code marks with it what was
+// done in the same frame. _up is the manager's own step, from count; a new level's manager starts at 0 again.
+static uint32_t turn_frames_between;
+
+uint32_t rt_turn_count_up(uint32_t count) {
+    if (!count) __atomic_store_n(&turn_frames_between, 0, __ATOMIC_RELAXED);
+    if (!rt_frame_pulse()) __atomic_fetch_add(&turn_frames_between, 1, __ATOMIC_RELAXED);
+    return count + 1;
+}
+
+uint32_t rt_turn_count(uint32_t count) { return count - __atomic_load_n(&turn_frames_between, __ATOMIC_RELAXED); }
+
+uint32_t rt_frame_mix_bits(uint32_t damp, uint32_t mix, int want_damp) {
+    float d, m;
+    memcpy(&d, &damp, 4);
+    memcpy(&m, &mix, 4);
+    m = frame_mix(&d, m, frame_30ths(frame_delta()));
+    return float_bits(want_damp ? d : m);
+}
+
+// How much of a 30th of a second has gone since the last pulse, at the end of this frame: for a counter that also says how
+// far a movement is, which would go in steps with the count alone. 0 at the fixed 30.
+uint32_t rt_frame_part_bits(void) {
+    rt_frame_pulse();
+    return __atomic_load_n(&pulse_part, __ATOMIC_RELAXED);
 }
 
 // An AI state's new count of updates (state+0xc8), from -1 at its start. Two states can share a place in state_starts;

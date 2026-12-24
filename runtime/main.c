@@ -15,6 +15,7 @@
 // the host and guest registers, the machine code around the fault, the guest frame-pointer chain and the memory the
 // registers point at).
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -609,6 +610,51 @@ static void check_frame_pulse(void) {
     CHECK(fixed == 10, "the frame pulse misses frames at the game's fixed 30 fps");
 }
 
+// frame_rate.c rt_frame_keep_bits and rt_frame_blend_bits: after a second any frames leave what 30 at 30 fps do
+static void check_frame_parts(void) {
+    static const float ks[] = {0.02f, 0.1f, 0.3f, 0.5f, 0.9f};
+    static const double frames[][6] = {{1.0 / 30, 1.0 / 30, 1.0 / 30, 1.0 / 30, 1.0 / 30, 1.0 / 30},
+                                       {1.0 / 60, 1.0 / 60, 1.0 / 60, 1.0 / 60, 1.0 / 60, 1.0 / 60},
+                                       {1.0 / 120, 1.0 / 120, 1.0 / 120, 1.0 / 120, 1.0 / 120, 1.0 / 120},
+                                       {1.0 / 144, 1.0 / 144, 1.0 / 144, 1.0 / 144, 1.0 / 144, 1.0 / 144},
+                                       {0.004, 1.0 / 60, 0.030, 1.0 / 144, 1.0 / 90, 0.021}};
+    for (size_t i = 0; i < sizeof ks / sizeof *ks; i++) {
+        float k = ks[i];
+        CHECK(frame_keep(k, 1) == k && frame_blend(k, 1) == k, "a whole frame does not take the game's own factor");
+        double keep = pow(k, 30), blend = 1 - pow(1 - (double)k, 30);
+        for (size_t j = 0; j < sizeof frames / sizeof *frames; j++) {
+            double v = 1, x = 0, t = 0;
+            for (int f = 0; t < 1 - 1e-9; f++) {
+                double dt = frames[j][f % 6];
+                if (dt > 1 - t) dt = 1 - t;
+                t += dt;
+                v *= frame_keep(k, dt * 30);
+                x += (1 - x) * frame_blend(k, dt * 30);
+            }
+            CHECK(fabs(v / keep - 1) < 1e-4 && fabs(x - blend) < 1e-5, "damping or smoothing depends on the frame rate");
+        }
+    }
+    float damp = 0.95f;
+    CHECK(frame_mix(&damp, 0.9f, 1) == 0.9f && damp == 0.95f, "a whole frame does not take the game's own mix");
+    double want = 0, end = 0;
+    for (size_t j = 0; j < sizeof frames / sizeof *frames; j++) {
+        double v = 300, t = 0;
+        for (int f = 0; t < 0.2 - 1e-9; f++) {   // to 100 from 300, for 0.2 s, while there is still a way to go
+            double dt = frames[j][f % 6];
+            if (dt > 0.2 - t) dt = 0.2 - t;
+            t += dt;
+            damp = 0.95f;
+            float mix = frame_mix(&damp, 0.9f, dt * 30);
+            v = v * damp * mix + 100 * (1 - (double)mix);
+        }
+        end = v;
+        if (!j) want = v;
+        CHECK(fabs(end - want) < 0.01, "a damped mix depends on the frame rate");
+    }
+    CHECK(frame_keep(0, 0.5) == 0 && frame_keep(1, 0.5) == 1 && frame_blend(0, 0.5) == 0 && frame_blend(1, 0.5) == 1 &&
+          frame_blend(1.5f, 0.5) == 1.5f, "a factor outside 0..1 changes");
+}
+
 static int selftest(void) {
     static RtModule mods[MAX_MODULES];
     int n = rt_linked_modules(mods, MAX_MODULES);
@@ -647,6 +693,7 @@ static int selftest(void) {
     check_memory();
     check_setjmp();
     check_frame_pulse();
+    check_frame_parts();
 
     float used, total, proc;
     plat_mem_info(&used, &total, &proc);

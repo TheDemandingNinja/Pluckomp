@@ -14,9 +14,11 @@ Below is what comes next, by area. Open items with an issue name it.
 
 - C++ exceptions. Pikmin 4's `main` uses them, and generated code trusts the callee-saved registers across calls
   (`recomp/regs.py`), which a C++ unwind does not uphold yet.
-- Game logic counted in frames runs too fast above 30 fps. Pikmin movement, cutscenes, the jump onto Oatchi and
-  the frame counters that all actors share are fixed; creatures' own timers, animations and physics still need finding
-  one by one before frame limits above 30 stop being experimental.
+- Game logic counted in frames runs too fast above 30 fps. Cutscenes, the frame counters that all actors share, what
+  the Pikmin, the captain and Oatchi do on foot, riding, rushing, jumping and throwing, and the creatures' states,
+  timers and movement are fixed. Swimming, fighting and the creatures that the recorded caves do not have, most bosses
+  among them, are only fixed by reading the code. The camera, the cursor, animations that move their character and
+  physics still need finding before frame limits above 30 stop being experimental.
 - A clean run under the Vulkan validation layer, from boot through a level.
 - Update 2.0.1 as the target version. Only v2.0.0 is supported now. Moving to 2.0.1 means its ExeFS hashes in
   `tools/data/exefs_hashes.json`, the extractor and launcher accepting it (`installer/game.json`), the game patches
