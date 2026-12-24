@@ -5,7 +5,7 @@
 Version 2.0.0 of *Pikmin 4* is recompiled whole and plays from the title screen through the story on Windows and
 Linux: Vulkan rendering at the window's resolution with FSR 1, experimental FSR 3.1 and DLSS, the game's audio and
 movies, saves, gamepad and keyboard input with remapping, PC Settings inside the game's own Options, and a launcher
-that builds the game from the player's files and updates it from GitHub Releases. The latest release is 0.4.0; what
+that builds the game from the player's files and updates it from GitHub Releases. The latest release is 0.4.1; what
 each release brought is in [releases/](releases/).
 
 Below is what comes next, by area. Open items with an issue name it.
@@ -14,12 +14,12 @@ Below is what comes next, by area. Open items with an issue name it.
 
 - C++ exceptions. Pikmin 4's `main` uses them, and generated code trusts the callee-saved registers across calls
   (`recomp/regs.py`), which a C++ unwind does not uphold yet.
-- Game logic counted in frames runs too fast above 30 fps. Cutscenes, the frame counters that all actors share, what
-  the Pikmin, the captain and Oatchi do on foot, riding, rushing, jumping and throwing, and the creatures' states,
-  timers and movement are fixed, and so are the camera, the cursor, the life gauges and animations that move their
-  character. Swimming, fighting, most menu animations and the creatures that the recorded caves do not have, most bosses
-  among them, are only fixed by reading the code. A full play-through, with a look at menus, particles, rumble and sound,
-  is left before frame limits above 30 stop being experimental.
+- Frame limits above 30 fps. The game counts much of its logic in frames, which ran too fast. Cutscenes, the frame
+  counters that all actors share, what the Pikmin, the captain and Oatchi do on foot, riding, rushing, jumping and
+  throwing, and the creatures' states, timers and movement are fixed, and so are the camera, the cursor, the life
+  gauges and animations that move their character. Swimming, fighting, most menu animations and the creatures that the
+  recorded caves do not have, most bosses among them, are only fixed by reading the code. A full play-through, with a
+  look at menus, particles, rumble and sound, is left before frame limits above 30 stop being experimental.
 - A clean run under the Vulkan validation layer, from boot through a level.
 - Update 2.0.1 as the target version. Only v2.0.0 is supported now. Moving to 2.0.1 means its ExeFS hashes in
   `tools/data/exefs_hashes.json`, the extractor and launcher accepting it (`installer/game.json`), the game patches
@@ -39,8 +39,8 @@ Below is what comes next, by area. Open items with an issue name it.
 
 - Run a release on a real Steam Deck: handheld defaults, Game Mode, present cadence at 40, 60 and 90 Hz, and the
   Deck's controls through Steam Input ([building.md](building.md#checks-that-need-a-deck)).
-- Confirm AMD's Mesa driver (RADV) past the startup logo on real hardware (issues 21 and 24); 0.3.1 has the fix, no
-  AMD machine has run it yet.
+- Confirm AMD's Mesa driver (RADV) through a level on real hardware (issues 21 and 24). With the fix in 0.3.1 a player
+  on SteamOS got past the startup logo to the title screen; nobody has reported on play after it yet.
 - DLSS on Linux: the launcher has no pinned `libnvidia-ngx-dlss.so` to fetch.
 - Steam Linux Runtime 3 (sniper) would need builds made in its SDK container; SteamLinuxRuntime_4 and SteamOS work.
 

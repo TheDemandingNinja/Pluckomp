@@ -78,7 +78,8 @@ The comparison uses public project documentation. Features differ by game and ve
 
 - Voices covers character dialogue. Calls and vocal sounds routed with actions follow Effects. A movie's
   baked-in music, speech and effects share Movie mix.
-- Frame-counted events can still run too fast above 30 FPS. The original rate remains the default.
+- Frame limits above 30 FPS remain experimental. The game's frame counts keep their 30 FPS timing, but many of them have
+  not been checked in play. The original rate remains the default.
 - The mouse emulates a stick. There is no native game pointer, and no gyro camera.
 
 ## Verification

@@ -65,8 +65,9 @@ your display's resolution, with PC settings, a gamepad or keyboard, and saves of
 - Steam Deck support, including playing from Game Mode as a non-Steam game
 
 > [!NOTE]
-> *Pikmin 4* runs at 30 fps on the Switch and parts of the game still assume it. Frame limits above 30 fps are
-> experimental: expect wrong movement, animation or timing.
+> *Pikmin 4* runs at 30 fps on the Switch and counts much of its logic in frames. Pluckomp makes that logic keep its
+> speed at higher frame limits, but not all of it has been checked in play. Limits above 30 fps stay experimental:
+> some movement, animation or timing may still be wrong.
 
 ## Installation
 
