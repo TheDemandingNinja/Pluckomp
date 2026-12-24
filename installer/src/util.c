@@ -666,7 +666,9 @@ int unzip(const char *zip, const char *dir, void (*progress)(uint64_t, uint64_t)
                 z.next_out = out;
                 z.avail_out = sizeof out;
                 zrc = inflate(&z, Z_NO_FLUSH);
-                if (zrc != Z_OK && zrc != Z_STREAM_END && !(zrc == Z_BUF_ERROR && !take)) {
+                // Z_BUF_ERROR is no damage: the last call used up the input just as it filled out, so this one had
+                // nothing to do (issue 27). More input follows, or the check after this loop reports an entry that ends early.
+                if (zrc != Z_OK && zrc != Z_STREAM_END && zrc != Z_BUF_ERROR) {
                     ZERR("%s: %s does not inflate", zip, name);
                     break;
                 }
