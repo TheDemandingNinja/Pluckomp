@@ -93,6 +93,10 @@ static void toast(int bad, const char *msg) {
     g_toast_bad = bad;
 }
 
+// An update check was asked for in the sidebar and its answer is not shown yet. Home shows the answer itself (its
+// notice line, or the error) and Game files shows an error; elsewhere a toast says it (check_answer).
+static int g_check_asked;
+
 // ---- widgets
 
 enum { BTN_PRIMARY, BTN_GLASS, BTN_GHOST, BTN_DANGER };
@@ -432,7 +436,7 @@ static void sidebar(const Status *st, const Settings *se) {
     snprintf(ul, sizeof ul, "%s", st->update_available ? "Update" : st->running == TASK_CHECK ? "Checking..." : "Check for updates");
     if (nav_item(y, 50, ul, st->update_available ? ICON_DOWNLOAD : ICON_REFRESH, 0, !busy,
                  st->update_available ? st->latest : NULL))
-        task_start(st->update_available ? TASK_UPDATE : TASK_CHECK);
+        g_check_asked = !task_start(st->update_available ? TASK_UPDATE : TASK_CHECK) && !st->update_available;
     y += 56;
     if (nav_item(y, 50, "Open folder", ICON_FOLDER, 0, 1, NULL)) plat_open_folder(g_dir);
 
@@ -568,7 +572,7 @@ static void page_home(const Status *st, const Settings *se) {
         char sub[200];
         if (ready)
             snprintf(sub, sizeof sub, "Version %s with Pikmin 4 %s. Your saves are kept in profile/.", g_version, st->game);
-        else snprintf(sub, sizeof sub, "%s", files_chosen(se) ? "Your files are chosen: Install builds the game (20 to 30 minutes the first time)."
+        else snprintf(sub, sizeof sub, "%s", files_chosen(se) ? "Your files are chosen. Installing takes 20 to 30 minutes."
                                                               : "Choose your Pikmin 4 files and your console's keys, then install.");
         text_draw(inner.x + 78, text_base(cy + 16, 15), 15, C_DIM, text_fit(15, sub, inner.w - 300, 0, (char[256]){0}, 256));
         SDL_FRect b = {inner.x + inner.w - 200, cy - 24, 200, 48};
@@ -1077,6 +1081,20 @@ static void preview_install(Status *st) {
 #undef LINE
 }
 
+// Says how the update check asked for in the sidebar ended, on the pages that do not show it.
+static void check_answer(void) {
+    if (!g_check_asked || g_status.running) return;
+    g_check_asked = 0;
+    if (g_page == PAGE_HOME) return;
+    SDL_LockMutex(g_status.mu);
+    int failed = g_status.failed;
+    char notice[sizeof g_status.notice];
+    str_copy(notice, sizeof notice, g_status.notice);
+    SDL_UnlockMutex(g_status.mu);
+    if (!failed) toast(0, notice);
+    else if (g_page == PAGE_SETTINGS) toast(1, "Could not check for updates. Home says why.");
+}
+
 static void frame(void) {
     SDL_SetRenderDrawColor(g_ren, 10, 30, 20, 255);
     SDL_RenderClear(g_ren);
@@ -1307,6 +1325,7 @@ int main(int argc, char **argv) {
         // The game or a task ended: settings.ini may have changed under the Settings page.
         if (was_running && !g_status.running) prefs_load();
         was_running = g_status.running;
+        check_answer();
         if (g_status.restart && !g_status.running) {
             task_wait();
             frame();
