@@ -3,7 +3,7 @@
 <h1 align="center">Pluckomp</h1>
 
 <p align="center">
-  A static recompilation of <i>Pikmin 4</i> into a native PC program for Windows and Linux.
+  A static recompilation of the Nintendo Switch version of <i>Pikmin 4</i> into a native PC program for Windows and Linux.
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 
 ## About
 
-**Pluckomp** turns *Pikmin 4* (Nintendo Switch, 2023) into a native x86-64 application. It is not an emulator: every
+**Pluckomp** turns the Nintendo Switch version of *Pikmin 4* (2023) into a native x86-64 application. It is not an emulator: every
 function of the game's ARM64 code is translated to C ahead of time and compiled on your machine, and the Switch's
 operating system, audio and NVN graphics are replaced by a host runtime with a Vulkan renderer. The result runs at
 your display's resolution, with PC settings, a gamepad or keyboard, and saves of its own.
@@ -35,7 +35,7 @@ your display's resolution, with PC settings, a gamepad or keyboard, and saves of
 > **No game files are included, and none are downloaded.** You need your own legally obtained copy of *Pikmin 4*
 > and the keys of your own console. Instructions for obtaining those files will not be provided.
 >
-> Pluckomp supports only *Pikmin 4* version **2.0.1** (title ID `0100B7C00933A800`): the base game plus the 2.0.1
+> Pluckomp supports only the Nintendo Switch version of *Pikmin 4*, version **2.0.1** (title ID `0100B7C00933A800`): the base game plus the 2.0.1
 > update. Coming from 2.0.0? See [Moving to 2.0.1](installer/README.md#moving-from-200-to-201).
 >
 > The game is built from your files on your machine, so the result contains the game. It is for your own use. Do not
