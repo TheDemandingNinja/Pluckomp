@@ -952,8 +952,9 @@ static void draw_modal(void) {
     for (int i = g_modal.n - 1; i >= 0; i--) {
         float bw = text_width(17, g_modal.btn[i]) + 44;
         SDL_FRect b = {bx - bw, r.y + r.h - 66, bw, 44};
-        int style = i == g_modal.primary ? (g_modal.what == MODAL_RESET || g_modal.what == MODAL_QUIT ? BTN_DANGER : BTN_PRIMARY)
-                                         : BTN_GHOST;
+        // Red marks the button that does the harm, the first one, whichever has the focus at first (Reset: Cancel).
+        int harm = g_modal.what == MODAL_RESET || g_modal.what == MODAL_QUIT;
+        int style = harm ? (i == 0 ? BTN_DANGER : BTN_GLASS) : i == g_modal.primary ? BTN_PRIMARY : BTN_GHOST;
         int hv = hit(b);
         if (g_moved && hv) g_modal.focus = i, g_kb = 0;
         // Drawn as a button, answered here: the dialog keeps its own focus.
