@@ -803,6 +803,15 @@ def available_ram():
         st = MemStatus()
         st.dwLength = ctypes.sizeof(st)
         return min(st.avail, st.apf) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)) else None
+    # MemAvailable counts the page cache the kernel can drop, as tools/build_game.py free_ram does. SC_AVPHYS_PAGES is
+    # MemFree only, which is near zero right after the game is extracted and left one worker on a 16 GB machine.
+    try:
+        with open('/proc/meminfo') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
     try:
         return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
     except (ValueError, OSError, AttributeError):
