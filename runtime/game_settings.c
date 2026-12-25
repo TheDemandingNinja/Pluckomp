@@ -1,4 +1,4 @@
-// The PC Settings button in Pikmin 4's own Options screens (v2.0.0 only): the title screen's Options list and the
+// The PC Settings button in Pikmin 4's own Options screens (v2.0.1 only): the title screen's Options list and the
 // field's Options grid each get a "PC Settings" button, and confirming it opens the game's own Settings page in PC mode
 // (settings_page.c).
 // Research: notes/settings-menu.md (not in the repository); the facts are summed up at each definition here.
@@ -6,12 +6,12 @@
 // Only indirect calls can be rerouted (dispatch.c rt_dispatch_reroute). The presenters bind their input actions as
 // delegates, so their handlers are reached through indirect calls, and so are their virtuals.
 //
-// Title screen: UOptionTitlePresenter (vtable main+0x8b167c0) drives UOptionTitleWidget (presenter +0x80). The widget
+// Title screen: UOptionTitlePresenter (vtable main+0x8b14758) drives UOptionTitleWidget (presenter +0x80). The widget
 // holds four buttons (TArray at +0x4f8) of the types in its TArray<uint8> at +0x4e8 ({1, 2, 3, 4}, an
 // ETitlePauseMenuOpenType each) and the cursor at +0x508. The button of type 2 (index 1), which opens the game's own
-// settings in the field, is hidden on the title, and the cursor step (main+0x2d76bf0) jumps over index 1 in both
-// directions. Here that button is shown, named PC Settings, and the presenter's move handler (main+0x291ac30) is
-// replaced by a step over all four buttons. Its confirm handler (main+0x291ac80) runs as the game has it: index 1 has
+// settings in the field, is hidden on the title, and the cursor step (main+0x2d764e0) jumps over index 1 in both
+// directions. Here that button is shown, named PC Settings, and the presenter's move handler (main+0x291a520) is
+// replaced by a step over all four buttons. Its confirm handler (main+0x291a570) runs as the game has it: index 1 has
 // type 2, which opens the game's Settings page on the title screen too, and the page is asked to be ours.
 #include <stdio.h>
 #include <string.h>
@@ -21,27 +21,27 @@
 #include "menu_locale.h"
 #include "menu.h"
 
-#define CHECK2 0x8218d6au              // "MyPlayerController" in UTF-16, as debug_warp.c debug_install checks
-#define TITLE_OPEN 0x291a530u          // UOptionTitlePresenter vtable slot 90: binds the inputs, resets the widget
-#define TITLE_MOVE 0x291ac30u          // its move handler (presenter, bool down)
-#define TITLE_CONFIRM 0x291ac80u       // its confirm handler (presenter)
-#define TITLE_INPUT_OK 0x2d76b60u      // UOptionTitleWidget: 1 when it takes input now
-#define BUTTON_HIGHLIGHT 0x2473400u    // UMenuButtonWidget (button, bool on, bool animate)
-#define BUTTON_SET_TEXT 0x24737c0u     // UMenuButtonWidget (button, const FText *)
-#define TEXT_FROM_STRING 0x367e700u    // FText::FromString(const FString *) into x8
+#define CHECK2 0x82179aau              // "MyPlayerController" in UTF-16, as debug_warp.c debug_install checks
+#define TITLE_OPEN 0x2919e20u          // UOptionTitlePresenter vtable slot 90: binds the inputs, resets the widget
+#define TITLE_MOVE 0x291a520u          // its move handler (presenter, bool down)
+#define TITLE_CONFIRM 0x291a570u       // its confirm handler (presenter)
+#define TITLE_INPUT_OK 0x2d76450u      // UOptionTitleWidget: 1 when it takes input now
+#define BUTTON_HIGHLIGHT 0x24730f0u    // UMenuButtonWidget (button, bool on, bool animate)
+#define BUTTON_SET_TEXT 0x24734b0u     // UMenuButtonWidget (button, const FText *)
+#define TEXT_FROM_STRING 0x367dff0u    // FText::FromString(const FString *) into x8
 #define WIDGET_SET_VISIBILITY 0x288u   // UWidget vtable offset: SetVisibility(ESlateVisibility)
 #define WIDGET_VISIBILITY 0xc3u        // UWidget::Visibility, one byte
-#define PAUSE_CONFIRM 0x291ff40u       // UPauseMenuPresenter's confirm handler (presenter)
-#define CANVAS_SET_LAYOUT 0x4c79b10u   // UCanvasPanelSlot::SetLayout(const FAnchorData *): offsets, anchors, alignment
-#define PAUSE_OPEN 0x291cf70u          // UPauseMenuPresenter vtable slot 90: binds the inputs, resets the widget
-#define PAUSE_TICK 0x291d820u          // UPauseMenuPresenter vtable slot 92: its per-frame update
-#define PAUSE_SETTINGS 0x2921e00u      // what the grid's button 4 runs: opens the game's Settings page
-#define PAUSE_STEP 0x291f980u          // its cursor step handler (presenter, direction, ...)
-#define PAUSE_FOCUS 0x2487a70u         // the grid widget: a button's focus look (widget, index, focused, enabled)
-#define PAUSE_ROWS 0x93e81f0u          // TArray<int32>: buttons per row of the grid, {2, 2, 2, 2} (static init)
-#define GMALLOC 0x98a0340u             // FMalloc *GMalloc; vtable +0x28 Realloc(ptr, size, align)
-#define CREATE_WIDGET 0x4cfbe80u       // UWidgetBlueprintLibrary::Create(world context, class, owning player)
-#define CANVAS_ADD_CHILD 0x4c79370u    // UCanvasPanel::AddChildToCanvas(content) -> UCanvasPanelSlot *
+#define PAUSE_CONFIRM 0x291f830u       // UPauseMenuPresenter's confirm handler (presenter)
+#define CANVAS_SET_LAYOUT 0x4c79400u   // UCanvasPanelSlot::SetLayout(const FAnchorData *): offsets, anchors, alignment
+#define PAUSE_OPEN 0x291c860u          // UPauseMenuPresenter vtable slot 90: binds the inputs, resets the widget
+#define PAUSE_TICK 0x291d110u          // UPauseMenuPresenter vtable slot 92: its per-frame update
+#define PAUSE_SETTINGS 0x29216f0u      // what the grid's button 4 runs: opens the game's Settings page
+#define PAUSE_STEP 0x291f270u          // its cursor step handler (presenter, direction, ...)
+#define PAUSE_FOCUS 0x2487760u         // the grid widget: a button's focus look (widget, index, focused, enabled)
+#define PAUSE_ROWS 0x93e51f0u          // TArray<int32>: buttons per row of the grid, {2, 2, 2, 2} (static init)
+#define GMALLOC 0x989d340u             // FMalloc *GMalloc; vtable +0x28 Realloc(ptr, size, align)
+#define CREATE_WIDGET 0x4cfb770u       // UWidgetBlueprintLibrary::Create(world context, class, owning player)
+#define CANVAS_ADD_CHILD 0x4c78c60u    // UCanvasPanel::AddChildToCanvas(content) -> UCanvasPanelSlot *
 #define TITLE_ROW 114.0f               // one more button in the title list: its height and padding, in UMG units
 
 static uint64_t g_base;
@@ -138,7 +138,7 @@ static void title_open(Cpu *c) {
     regs_load(c, &r);
 }
 
-// The step over all four buttons, then each button's highlight as main+0x2d76bf0 sets them.
+// The step over all four buttons, then each button's highlight as main+0x2d764e0 sets them.
 static void title_move(Cpu *c) {
     uint64_t p = c->x[0], w = rd64(p + 0x80);
     int down = (int)(c->x[1] & 1);
@@ -168,7 +168,7 @@ static void title_confirm(Cpu *c) {
     __attribute__((musttail)) return title_confirm_original(c);
 }
 
-// Field: UPauseMenuPresenter (vtable main+0x8b12e50) drives UPauseMenuWidget (presenter +0x90), whose eight buttons
+// Field: UPauseMenuPresenter (vtable main+0x8b10de8) drives UPauseMenuWidget (presenter +0x90), whose eight buttons
 // (TArray at +0x4f8, room for 24) form a grid of the rows in PAUSE_ROWS; the cursor is the presenter's +0xe8. A ninth
 // button, made from the class of the others, goes below index 6 (the fourth row's left) as a fifth row of one: the step
 // handler sees five rows while the presenter's widget has nine buttons.
@@ -196,7 +196,7 @@ static void pause_add(Cpu *c, uint64_t w) {
     rt_call(c, g_base + CANVAS_SET_LAYOUT, 2, ns, (uint64_t)(uintptr_t)layout);
     // The grid's buttons carry what the game's designer set on them, which a new one lacks: the size (an FVector2D at
     // +0x4d8, 662 x 82 in the grid, 422 x 82 by default) and the icon (a UImage at +0x4f8, whose FSlateBrush is at
-    // +0x118: ResourceObject +0x160, as UImage::SetBrushResourceObject main+0x4c96580 writes it). The new button takes
+    // +0x118: ResourceObject +0x160, as UImage::SetBrushResourceObject main+0x4c95e70 writes it). The new button takes
     // button 4's icon, through UImage::SetBrush (vtable +0x2e0).
     uint64_t i4 = rd64(b4 + 0x4f8), in = rd64(nb + 0x4f8);
     if (i4 && in && rd64(i4 + 0x10) == rd64(in + 0x10) && rd64(i4 + 0x160))
@@ -257,7 +257,7 @@ static void pause_step(Cpu *c) {
 }
 
 // The confirm handler plays the button's press and sets +0xec; once it has played, the tick runs the button's action
-// (main+0x291edf0, by index: none for index 8). For PC Settings the tick then opens the game's Settings page, as ours.
+// (main+0x291e6e0, by index: none for index 8). For PC Settings the tick then opens the game's Settings page, as ours.
 static GuestFn pause_tick_original;
 static uint64_t g_pause_chosen;        // the presenter whose PC Settings button is playing its press
 
@@ -298,7 +298,7 @@ void game_settings_install(void) {
     int ok = !strcmp(m->name, "main") && CHECK2 + 64 < m->size;
     for (size_t i = 0; ok && i < sizeof want; i++) ok = ((const uint16_t *)(uintptr_t)(m->base + CHECK2))[i] == (uint8_t)want[i];
     if (!ok) {
-        rt_log("game_settings: not the v2.0.0 main; no PC Settings button in the game's menus");
+        rt_log("game_settings: not the v2.0.1 main; no PC Settings button in the game's menus");
         return;
     }
     g_base = m->base;

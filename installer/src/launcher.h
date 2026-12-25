@@ -152,7 +152,10 @@ FILE *plat_fopen_shared(const char *path, const char *mode);   // others may rea
 
 // ---- tasks.c: install, update, play
 
-typedef enum { TASK_NONE, TASK_INSTALL, TASK_UPDATE, TASK_CHECK, TASK_PLAY, TASK_DLSS } TaskKind;
+typedef enum { TASK_NONE, TASK_INSTALL, TASK_UPDATE, TASK_CHECK, TASK_PLAY, TASK_DLSS, TASK_SCAN } TaskKind;
+
+// What the chosen game files hold (tasks.c scan_files). FILES_WRONG: read, without the version Pluckomp builds.
+typedef enum { FILES_UNKNOWN, FILES_RIGHT, FILES_WRONG, FILES_UNREADABLE } FilesState;
 
 #define LOG_LINES 200
 typedef struct {
@@ -169,6 +172,11 @@ typedef struct {
     char latest[64];           // newest release seen by the last check
     int update_available;
     int restart;               // the launcher was replaced: start the new one and quit
+    char target[32];           // the game version Pluckomp builds, as "2.0.1"
+    char game[32];             // the version of the installed game, empty when none is installed
+    int outdated;              // a game is installed and it is not the target
+    FilesState files;
+    char files_text[200];      // what the last look at the chosen files found, for the player
 } Status;
 
 extern Status g_status;
@@ -181,6 +189,7 @@ extern const char *g_game_args[32];   // extra arguments for the game (after -- 
 void tasks_startup(void);           // finish a journal, clean up, read current.txt
 int tasks_installed(void);          // game/GAME_EXE is there
 int dlss_wanted(void);              // the player said yes to DLSS and the driver can run it
+int tasks_can_scan(void);           // files are chosen and the toolchain that reads them is there
 int task_start(TaskKind kind);      // on a thread; 0 when started
 int task_run(TaskKind kind);        // on this thread; 0 on success
 void task_wait(void);

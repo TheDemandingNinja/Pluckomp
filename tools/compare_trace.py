@@ -8,7 +8,7 @@
     python tools/compare_trace.py --camera REFERENCE OTHER...  # the view, second by second
     python tools/compare_trace.py --sequences REFERENCE OTHER...   # how fast cutscenes run
 
-A jump runs from the state's enter to its exit (main+0x89c1c18). Distances are in Unreal units (cm), times in seconds
+A jump runs from the state's enter to its exit (main+0x89bfc18). Distances are in Unreal units (cm), times in seconds
 of game time. "vertical pull" is the change of the vertical velocity between the first and the last update by the
 time between them: -980 when the jump falls as the solver assumes. The state ends by putting the jumper on Oatchi's
 back in one frame, wherever it is: "short before the snap" is the horizontal distance to the target actor's origin one
@@ -39,7 +39,8 @@ import math
 import statistics as st
 from collections import defaultdict
 
-RIDING = ('89c1d18', '891b2d0')   # vtables of the riding states: a Pikmin's, the captain's
+# Vtables of the riding states, a Pikmin's and the captain's. Written as main+0x... so that tools/port_addresses.py finds them.
+RIDING = tuple(a.removeprefix('main+0x') for a in ('main+0x89bfd18', 'main+0x89192d0'))
 NUM = ('time', 'x', 'y', 'z', 'vx', 'vy', 'vz', 'tx', 'ty', 'tz')
 
 

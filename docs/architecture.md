@@ -30,7 +30,7 @@ over in design. The game-specific half (patches, version tables, renderer quirks
 - One C function per guest function, direct calls for `BL`, an address-keyed table per module (`<mod>_table.c`) for
   indirect branches. Guest addresses are host addresses: `recomp/layout.py` places the modules from 0x7000000000.
 - Function starts come from `.eh_frame_hdr`, init arrays, symbols, relocations, `BL` targets and materialised code
-  addresses, then out-of-function branch targets until a fixpoint (about 432 000 functions in v2.0.0's `main`).
+  addresses, then out-of-function branch targets until a fixpoint (about 432 000 functions in v2.0.1's `main`).
 - Jump tables behind `br` are resolved statically into `switch` statements; flags, X registers and the most used V
   registers live in C locals.
 - FP / AdvSIMD lowers to portable C (`runtime/simd.h`), bit-exact to the A57 including FPCR rounding and NaNs.
@@ -163,8 +163,8 @@ A release carries these assets:
 
 - `Pluckomp-<version>-windows-x64.zip`: the launcher (`Pluckomp.exe`, `SDL3.dll`, `libiconv-2.dll`) and
   `versions/<version>/`: `VERSION`, `recomp/`, `runtime/`, `tools/` (without `tools/vendor`), the prebuilt
-  translator in `xlate/`, `game.json` (the supported game version) and `toolchain.json` (the toolchain asset's name,
-  id and SHA-256). Made by `installer/make_release.py` from the files git tracks plus the two built programs, and
+  translator in `xlate/`, `game.json` (the supported game version in `target`; its top-level fields stay 2.0.0 for
+  the launchers up to 0.4.1, see building.md) and `toolchain.json` (the toolchain asset's name, id and SHA-256). Made by `installer/make_release.py` from the files git tracks plus the two built programs, and
   checked with `tools/check_content.py`. This is the file a player downloads and unzips.
 - `pluckomp-toolchain-<id>-windows-x64.zip`: the toolchain.
 - `Pluckomp-<version>-linux-x64.zip` and `pluckomp-toolchain-<id>-linux-x64.zip`: the Linux launcher (`Pluckomp`,

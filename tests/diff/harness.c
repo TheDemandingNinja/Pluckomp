@@ -36,6 +36,13 @@ static uint64_t splitmix(uint64_t z) {
 
 static uint64_t mix(uint64_t h, uint64_t w) { return (h ^ w) * 0x100000001B3ull; }
 
+// A call of setjmp is a call like any other here: nothing jumps back to it.
+void rt_sj_arm(Cpu *c, RtSetjmp *s, uint64_t ret) { (void)c, (void)s, (void)ret; }
+int rt_sj_save(RtSetjmp *s) {
+    (void)s;
+    return 0;
+}
+
 // The callee of every call in a function under tests/diff/func.py; Runner.stub there is the same function on the
 // Unicorn side. Folds the target, X0-X30, SP and V0-V7 into a digest, so a register the caller left unwritten at the
 // call changes it, then sets X0-X18, NZCV and V0-V7 from the digest, so a caller reading a register it held across

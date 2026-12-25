@@ -1,4 +1,4 @@
-# Continues a saved story of Pikmin 4 v2.0.0: --frames 3600 --input-script tests/input/load_save.txt on a profile that
+# Continues a saved story of Pikmin 4 v2.0.1: --frames 3600 --input-script tests/input/load_save.txt on a profile that
 # tests/input/level_skip.txt saved in (the game saves slot A when the prologue level loads, about present 1040; run it
 # to present 1100 or later on an empty profile). A every 60 presents from 310 takes Story and continues slot A (the
 # setup dialogs of a new game are not asked); the boot sequence reaches Finish at present 571, reads A/single.sav,

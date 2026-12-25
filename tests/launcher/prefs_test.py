@@ -17,7 +17,7 @@ import build_launcher as bl  # noqa: E402
 PROFILE = "# my comment\nfps_limit = 117\nvolume = 40   # quieter\nkey_a = 12\n"
 
 
-def build(folder: Path, test: str) -> tuple[Path, dict]:
+def build(folder: Path, test: str, flags: list[str] = []) -> tuple[Path, dict]:
     """Compile tests/launcher/<test>.c with the launcher's units into folder: the program, and the environment for it."""
     src = ROOT / "installer" / "src"
     units = [src / "prefs.c", src / "util.c", src / "schema_stubs.c", src / ("plat_win.c" if bl.WIN else "plat_linux.c"),
@@ -26,7 +26,7 @@ def build(folder: Path, test: str) -> tuple[Path, dict]:
     env.update(SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SteamDeck="0")
     exe = folder / (f"{test}.exe" if bl.WIN else test)
     cmd = [bl.tool("clang"), "-std=gnu11", "-O1", "-Wall", "-Wno-unused-function", "-DSETTINGS_TABLE_ONLY",
-           f"-I{src}", *map(str, units), "-o", str(exe), "-fuse-ld=lld"]
+           f"-I{src}", *flags, *map(str, units), "-o", str(exe), "-fuse-ld=lld"]
     if bl.WIN:
         cmd += ["-idirafter", str(bl.CLANG64 / "include"), "-L", str(bl.CLANG64 / "lib"), "-lSDL3", "-l:libz.a",
                 "-lwinhttp", "-ladvapi32", "-lshell32", "-lole32", "-luser32", "-mconsole"]

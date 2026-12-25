@@ -459,6 +459,33 @@ class ExtractTest(unittest.TestCase):
         self.assertFalse((self.out_dir() / "romfs").exists())
         self.assertEqual((self.out_dir() / "exefs" / "main").read_bytes(), EXEFS["main"])
 
+    def test_scan_names_the_versions_and_extracts_nothing(self):
+        base, update = self.write_game_and_update()
+        game_line = f"title {TITLE_ID:016X} v{VERSION} Application"
+        update_line = f"title {PATCH_ID:016X} v{PATCH_VERSION} Patch"
+        code, log = self.run_extract(base, "--scan")
+        self.assertEqual((code, log), (0, f"{game_line} game.xci\n"))
+        code, log = self.run_extract(base, "--scan", updates=(update,))
+        self.assertEqual((code, log), (0, f"{game_line} game.xci\n{update_line} update.nsp\n"))
+        # A game and its update in one cartridge image, and an update in one of its own
+        game_files_, update_files = game_and_update_files(self.keys)
+        merged, alone = self.dir / "merged.xci", self.dir / "update.xci"
+        merged.write_bytes(xci({**game_files_, **update_files}, True))
+        alone.write_bytes(xci(update_files, False))
+        code, log = self.run_extract(merged, "--scan")
+        self.assertEqual((code, sorted(log.splitlines())), (0, sorted([f"{game_line} merged.xci",
+                                                                      f"{update_line} merged.xci"])))
+        code, log = self.run_extract(base, "--scan", updates=(alone,))
+        self.assertEqual((code, log), (0, f"{game_line} game.xci\n{update_line} update.xci\n"))
+        # One unreadable file does not hide the others.
+        bad = self.dir / "bad.nsz"
+        bad.write_bytes(b"x" * 64)
+        code, log = self.run_extract(base, "--scan", updates=(bad,))
+        self.assertEqual(code, 1)
+        self.assertIn(game_line, log)
+        self.assertIn("error: bad.nsz: ", log)
+        self.assertFalse((self.dir / "work").exists())
+
     def test_update_without_base_game_fails(self):
         _, update = self.write_game_and_update()
         code, log = self.run_extract(update)

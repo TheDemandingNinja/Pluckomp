@@ -184,7 +184,7 @@ out:
 
 float gfx_game_shape(void) { return game_shape; }
 
-// FMinimalViewInfo (Pikmin 4 v2.0.0): FOV, AspectRatio, bConstrainAspectRatio bit 0, ProjectionMode (1 orthographic)
+// FMinimalViewInfo (Pikmin 4 v2.0.1): FOV, AspectRatio, bConstrainAspectRatio bit 0, ProjectionMode (1 orthographic)
 #define VIEW_FOV 0x18
 #define VIEW_ASPECT 0x2c
 #define VIEW_PROJECTION 0x31

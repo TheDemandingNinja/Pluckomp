@@ -1,22 +1,22 @@
 // Pikmin 4's boot sequence in the log: "game: boot sequence <State>" whenever its state changes, so a run shows how far
 // the game got (the title screen is OnMenuTitle / MenuTitle, leaving it is Finish).
 //
-// The sequence's update (main+0x1f585e0 in v2.0.0) takes the sequence object in x0 and keeps its state, an index into
+// The sequence's update (main+0x1f58780 in v2.0.1) takes the sequence object in x0 and keeps its state, an index into
 // the state names, as a u32 at +0xd4 (it writes 0xa FirstBootDone, 0x1a OnMenuTitle, ...). The names are the game's
 // own: main's rodata holds them as one string, "OnStart, OnFirstBoot, ..., MenuTitle, Finish", which the update turns
 // into a name table on its first call (29 names). The update is only reached through indirect calls, so its dispatch
 // slot is pointed at a host wrapper that logs the state on entry and runs the lifted function.
 //
-// The offsets are v2.0.0's; for another build the names string is not where it is looked for and nothing is installed.
+// The offsets are v2.0.1's; for another build the names string is not where it is looked for and nothing is installed.
 #include <string.h>
 
 #include "debug.h"
 #include "dispatch.h"
 #include "host.h"
 
-#define SEQ_UPDATE 0x1f585e0u    // main offset of the boot sequence update
+#define SEQ_UPDATE 0x1f58780u    // main offset of the boot sequence update
 #define SEQ_STATE 0xd4u          // its state in the sequence object
-#define SEQ_NAMES 0x7fb48afu     // main offset of the state names string
+#define SEQ_NAMES 0x7fb34afu     // main offset of the state names string
 #define SEQ_COUNT 29
 #define SEQ_FIRST "OnStart, OnFirstBoot, "
 
@@ -43,7 +43,7 @@ void game_state_install(void) {
     if (strcmp(m->name, "main") || SEQ_NAMES + 512 > m->size) return;
     const char *p = (const char *)(uintptr_t)(m->base + SEQ_NAMES);
     if (strncmp(p, SEQ_FIRST, strlen(SEQ_FIRST))) {
-        rt_log("game: not the v2.0.0 main; no boot sequence log");
+        rt_log("game: not the v2.0.1 main; no boot sequence log");
         return;
     }
     for (int i = 0; i < SEQ_COUNT; i++) {

@@ -61,6 +61,18 @@ Edit `config.local.toml` to point at your own game dump and keys.
 4. `python tools/build_xlate.py` - build the shader translator `build/xlate/pluckomp_xlate.exe` from
    `tools/vendor/ryujinx` with `tools/xlate/patches/` applied to a copy under `build/xlate/`. Takes under a minute.
 
+The supported version is 2.0.1 (v393216). `gen.py` says how many of its patches fit `main` and warns when some do not.
+
+### Moving to another game version
+
+1. Extract it and add its ExeFS hashes to `tools/data/exefs_hashes.json`.
+2. `python tools/port_addresses.py OLD_EXEFS NEW_EXEFS` finds every address of the old `main` that the patches, hooks
+   and docs name again in the new one. It reports what is missing, ambiguous or changed inside, and the numbers that a
+   person has to change. `--write` applies the rest; run it once, on sources that are still for the old version.
+3. Change the version names in the runtime (`ov_display_version`, the "not the v... main" messages) and `target` in
+   `installer/game.json`, with the size of the new RomFS.
+4. Build, then check the hooks in a run's log: vtable slots and field offsets are not something the search proves.
+
 ## Running
 
 `pluckomp.exe` reads the ExeFS and RomFS of the version it was built from (`--exefs DIR`, `--romfs DIR` pick others)
@@ -68,7 +80,7 @@ and keeps saves under `build/profile` (`--profile DIR`). It writes its log to st
 the executable.
 
 - `pluckomp.exe --selftest` - layout, dispatch table and host functions, without game files
-- `pluckomp.exe --probe-loader` - load and relocate the modules, check the bindings, and run v2.0.0's setjmp site at
+- `pluckomp.exe --probe-loader` - load and relocate the modules, check the bindings, and run v2.0.1's setjmp site at
   `main+0x8ca6d8` (issue 3) through a longjmp and back
 - `pluckomp.exe --boot` - run the game to its first NVN call and exit 0
 - `pluckomp.exe --frames N` - run the game to its Nth present and exit 0. A window opens; shaders are translated on
@@ -160,9 +172,9 @@ right click clears it. A right click anywhere else goes back. While the game's
 PC Settings page is open, the panel's PC Settings is greyed out, as both would edit the same changes.
 
 The settings are on the **PC Settings** page, behind a PC Settings button the runtime adds to the game's own Options
-(`runtime/game_settings.c`, v2.0.0 only): second in the title screen's Options list (- or + on the title opens it), and
+(`runtime/game_settings.c`, v2.0.1 only): second in the title screen's Options list (- or + on the title opens it), and
 below the grid of the Options the pause menu opens in the field. On another version the log says
-`game_settings: not the v2.0.0 main; no PC Settings button in the game's menus` and the settings are edited in
+`game_settings: not the v2.0.1 main; no PC Settings button in the game's menus` and the settings are edited in
 `settings.ini` or with the environment variables below. Closing the page returns to the game's Options.
 
 The page is the game's own Settings screen with the runtime's rows in it (`runtime/settings_page.c`): a tab per group,
@@ -413,7 +425,7 @@ again only when what it shows changes, since a full painting takes milliseconds 
 present first records the painting without pixels (ui_paint.c ui_record) and compares it with the last (gfx_present.c
 stage_panel).
 
-The PC Settings page has a hidden Debug group for v2.0.0 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
+The PC Settings page has a hidden Debug group for v2.0.1 (`runtime/debug_warp.c`): Unlock areas, Warp and Teleport. Only a line
 `debug_menu = 1` typed into `settings.ini` in the profile turns it on, read at start; nothing else does, and the menu
 never writes it. The log then says `debug: menu enabled by settings.ini`, the page shows the Debug group last, the F1
 panel's page shows a Debug tab and both show DEBUG in their corner.
@@ -589,7 +601,7 @@ executable again (`plat_make_executable`); and the DLSS download is not offered 
 ```toml
 [game]
 base = 'D:\Games\Pikmin 4.xci'                  # base game, NSP or XCI
-updates = ['D:\Games\Pikmin 4 v2.0.0.nsp']      # update NSPs
+updates = ['D:\Games\Pikmin 4 v2.0.1.nsp']      # update files
 keys = 'D:\Switch\prod.keys'                    # passed to tools/extract.py by path, never read by the launcher
 
 [update]
@@ -605,7 +617,7 @@ For each install the launcher writes `work/extract.toml` from it for `tools/extr
 
 ### Running it
 
-- `Pluckomp.exe` - the window. `--do install|update|check|play` starts that task; `--headless --do TASK` runs it with
+- `Pluckomp.exe` - the window. `--do install|update|check|play|scan` starts that task; `--headless --do TASK` runs it with
   no window and exits 0 on success (logs in `logs/launcher.log` and `logs/task.log`). After `--`, extra arguments go
   to `pluckomp.exe` on play (`Pluckomp.exe --headless --do play -- --frames 400 --shot title.png`).
 - `--shot FILE.bmp` (with `--shot-after MS`) - save the window once, for docs.
@@ -619,6 +631,18 @@ For each install the launcher writes `work/extract.toml` from it for `tools/extr
   `commit`, `update-check`, `download`, `unpack`), `journal:<n>` after the nth move of the commit. The build tools
   end with it (on Windows they run in a job object that closes with the launcher; on Linux the kernel's parent-death
   signal ends the tool the launcher started).
+
+### The game version and older launchers
+
+`installer/game.json` names the version the launcher builds in `target`. Its top-level fields stay at 2.0.0: launchers
+up to 0.4.1 read only those, and they run a new release's tools with them during an update. For such a launcher
+`recomp/gen.py` and `tools/build_game.py` keep the 2.0.0 game that is already built and succeed (`tools/retired.py`), so
+the new launcher gets installed. `tests/retired_test.py` checks that.
+
+The new launcher reads the installed game's version from `game/game-version.txt` (missing: 2.0.0). While it is not the
+target, Home shows the move and Play still starts the old game. An install copies the saves to
+`profile/backup-<version>/`, commits the new game, then deletes the 2.0.0 folders in `work/`. The version of the chosen
+files comes from `tools/extract.py --scan`, which reads only the title lists; `--headless --do scan` logs what it finds.
 
 ### Releases
 
@@ -641,7 +665,8 @@ python tests/launcher/fake_releases.py --root build/launcher/releases     # buil
 
 and set `api = 'http://127.0.0.1:8765'` in the test folder's `launcher.toml`. `--rate KIB` slows downloads.
 `python tests/launcher/sync_test.py` checks that the launcher dates the files an update changed as new, so that Ninja
-builds them again.
+builds them again. `python tests/launcher/switch_test.py` checks the move from 2.0.0: when the old data is deleted, and
+the copy of the saves.
 
 ## Steam, the Steam Runtime and the Steam Deck (Linux)
 
@@ -671,7 +696,7 @@ init_paths), so keep `xlate/` beside the build folder, or package it.
 It holds `pluckomp` with the bundled libraries and `licenses/` (with this project's licence and notices), the
 translator (`pluckomp_xlate` and `pluckomp_xlate.id` beside `pluckomp`, which init_paths tries first), the build's
 `shader-cache/` and `pipeline-keys.bin`, `pluckomp.sh` and a README; `--no-caches` leaves the two caches out. 446 MiB
-for v2.0.0 (136 MiB as a .tar.gz), of which `pluckomp` is 407 MiB. The caches are safe to carry: a shader whose cache
+for v2.0.0 when last measured (136 MiB as a .tar.gz), of which `pluckomp` is 407 MiB. The caches are safe to carry: a shader whose cache
 key differs on the other machine (another translator, other host answers, runtime/gfx_shader.c gfx_shader_set_host)
 is translated again there from its stored input (`shader-cache/in/`), and the boot prewarm builds the pipelines met
 here from `pipeline-keys.bin`. `pipeline-cache.bin` is not copied: it is the driver's own blob, which another GPU or
@@ -679,7 +704,7 @@ driver rejects by its header.
 
 `pluckomp.sh [GAME_DIR] [options]` passes `--exefs`, `--romfs` and `--profile ./profile`; the binary's own default
 paths point into the checkout it was built from (`modules.c` `rt_default_exefs`, `rt_default_romfs`). GAME_DIR holds
-the game's `exefs/` and `romfs/` (`build/extract/<title>/<version>/`, 11 GB for v2.0.0, copied separately); without it
+the game's `exefs/` and `romfs/` (`build/extract/<title>/<version>/`, 11 GB, copied separately); without it
 the first line of `game-dir.txt` beside the script names it, else `./game`. A `--profile` among the options wins. The
 log goes to `logs/pluckomp.log` and Mesa's shader cache to `mesa-cache/` in the folder.
 
@@ -835,6 +860,7 @@ refresh rate` and `shown: run` lines. In Game Mode, use the script above as the 
 - `python tools/check_content.py` - the content guard CI runs
 - `python tests/check_content_test.py` - unit checks for the guard
 - `python tests/extract_test.py` - round trips of the extractor on synthetic NSP / XCI images
+- `python tests/retired_test.py` - the tools let a launcher that knows only 2.0.0 through an update
 - `python tools/build_shaders.py --check` - the runtime's own GLSL shaders match their committed SPIR-V headers
   (`python tools/build_shaders.py` rebuilds them after a shader edit)
 - `python tests/xlate_smoke.py` - a hand-assembled fragment shader through the translator's `--serve` loop, SPIR-V

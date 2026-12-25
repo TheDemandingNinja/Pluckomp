@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_shaders import stale as stale_shaders  # noqa: E402
 from check_content import GENERATED_MARKER  # noqa: E402
+from retired import keep_built, retired  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / 'runtime'
@@ -324,6 +325,8 @@ def main():
     ap.add_argument('--target',help='ninja target to build instead of the default (generated, runtime)')
     args = ap.parse_args()
 
+    if args.out and (name := retired(args.exefs)):
+        keep_built(name, args.out.resolve() / EXE)
     gen = (args.gen or newest_generated()).resolve()
     title, version = gen.name.rsplit('-v', 1)
     out = (args.out or ROOT / 'build' / gen.name).resolve()

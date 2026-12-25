@@ -73,7 +73,7 @@ static int source_level(const char *key) {
     return v < 0 ? 0 : v > 100 ? 100 : v;
 }
 
-// v2.0.0 CAkBehavioralCtx::GetOutputBusPtr and CAkParameterNodeBase::GetMixingBus.
+// v2.0.1 CAkBehavioralCtx::GetOutputBusPtr and CAkParameterNodeBase::GetMixingBus.
 // Follow the sound's actor parents (+0x90) to its output override (+0x98), then the bus parents.
 // Match the music and dialogue subtrees in Init.bnk. Other sources include UI and ambience.
 uint32_t rt_wwise_gain(uint64_t ctx, uint32_t bits) {

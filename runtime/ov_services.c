@@ -126,7 +126,7 @@ static void ov_display_version(Cpu *c) {
     char *out = arg_p(c, 0);
     if (!out) rt_fatal("nn::oe::GetDisplayVersion: null output");
     memset(out, 0, 16);
-    snprintf(out, 16, "2.0.0");
+    snprintf(out, 16, "2.0.1");
 }
 
 // void GetPseudoDeviceId(util::Uuid *out): a fixed id; on hardware it is per device and title
@@ -157,11 +157,11 @@ HOST_OVERRIDE("_ZN2nn2oe14ExecuteProgramEiPKvm", ov_execute_program);
 
 // ---- nn::nifm: no network. Requests are accepted and never become available.
 // A submitted request stays on hold for NIFM_HOLD_NS before it resolves to "no network", as the real service takes a
-// while to evaluate it. Pikmin 4 depends on that: its BCAT pre-sync runnable (main+0x206a6d0 constructs it) stores
-// status 1 after FRunnableThread::Create returns, while the new thread's Run (main+0x206a830) submits a request,
-// polls IsNetworkRequestOnHold every 10 ms and stores status 6 when it resolves without a network. A request that
-// resolved at once let Run finish first; status 1 then overwrote the 6 and the boot sequence waited in its
-// WaitPreSyncBCAT state forever, on a black screen after the startup logo.
+// while to evaluate it. Pikmin 4 2.0.0 depended on that: its BCAT pre-sync runnable stored status 1 after
+// FRunnableThread::Create returned, while the new thread's Run submitted a request, polled IsNetworkRequestOnHold every
+// 10 ms and stored status 6 when it resolved without a network. A request that resolved at once let Run finish first;
+// status 1 then overwrote the 6 and the boot sequence waited in its WaitPreSyncBCAT state forever, on a black screen
+// after the startup logo. 2.0.1 has no such runnable; the hold stays, as a console holds the request too.
 #define NIFM_HOLD_NS 100000000ull
 static uint64_t nifm_submitted;   // kern_now_ns of the pending request, 0 when none is on hold
 

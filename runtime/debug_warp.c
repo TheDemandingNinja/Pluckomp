@@ -1,4 +1,4 @@
-// The PC Settings page's Debug tab for Pikmin 4 v2.0.0 (debug.h): Unlock, Warp and Teleport. Research and how sure each
+// The PC Settings page's Debug tab for Pikmin 4 v2.0.1 (debug.h): Unlock, Warp and Teleport. Research and how sure each
 // offset is: notes/debug-warp.md (not in the repository); the same facts are summed up at each definition here.
 //
 // The switch: `debug_menu = 1` in <profile>/settings.ini, read once (cfg.c cfg_file_get, the file only: no
@@ -6,22 +6,22 @@
 // Missing or 0, debug_install installs nothing and logs nothing, and the menu shows no DEBUG tab.
 //
 // Only indirect calls can be rerouted (dispatch.c rt_dispatch_reroute), so the hooks sit on virtual functions:
-// - APlayerController's virtual at main+0x58ce2b0 (vtable slot 130) runs once per present on the game thread, from the
+// - APlayerController's virtual at main+0x58cdba0 (vtable slot 130) runs once per present on the game thread, from the
 //   title on, with the player controller in x0. Its wrapper runs the menu's requests there (guest calls go through
 //   rt_call), then the game's own function. AMyPlayerController, the game's controller, overrides nothing but its
 //   destructor, so this is the function the game's controller runs.
 //
-// Unlock: the game's "is area unlocked" (main+0x1d3cc50 -> main+0x1c56ad0) reads the player save's base camp records:
-// *(*(main+0x93cb038)+0x1f8) is the player save, its +0xb00 an array of 0x28-byte records indexed by area id, two
+// Unlock: the game's "is area unlocked" (main+0x1d3cc10 -> main+0x1c56a90) reads the player save's base camp records:
+// *(*(main+0x93c8038)+0x1f8) is the player save, its +0xb00 an array of 0x28-byte records indexed by area id, two
 // bytes {state, flag} per base camp. An area is unlocked when one of its camps has state 3 (Active in
 // EAreaBaseCampState). The check is only reached by direct calls, so it cannot be wrapped: Unlock sets the first
 // camp's state of every area to Active in the loaded save and keeps the old bytes, which Off puts back. A save the
 // game writes while it is on keeps the unlock.
 //
-// Warp: the game's own level move (game_move below: main+0x1e99a40 with "PortalMove", the request filled from a portal
+// Warp: the game's own level move (game_move below: main+0x1e99be0 with "PortalMove", the request filled from a portal
 // of the current world and pointed at the map asked for), which keeps the day, the squad and the story going. A world
-// with no portal (the prologue) falls back to UGameplayStatics::OpenLevel (main+0x54d8b40, the body behind the exec
-// thunk at main+0x5d38b50) with the map's full package path, the travel Unreal's `open` does: it replaces the world,
+// with no portal (the prologue) falls back to UGameplayStatics::OpenLevel (main+0x54d8430, the body behind the exec
+// thunk at main+0x5d38440) with the map's full package path, the travel Unreal's `open` does: it replaces the world,
 // and the game then runs its own start flow again from the save's progress (from a prologue save: the "one month
 // later" card and the ID badge screen) rather than going into the map asked for.
 //
@@ -30,7 +30,7 @@
 // (APlayerCameraManager::ViewTarget.Target, +0xfa0), an ACarrotPlayerCamera, whose OrimaOwner (+0x860) is the
 // captain the player moves (GLucky_C in the prologue: the one actor that moved with the stick, checked against every
 // actor's position). Its root component (AActor::RootComponent, +0x130) holds the world location at +0x1d0; the move
-// is AActor::TeleportTo (vtable +0x508, as AActor::K2_TeleportTo at main+0x50dc150 calls it) with bNoCheck set, so a
+// is AActor::TeleportTo (vtable +0x508, as AActor::K2_TeleportTo at main+0x50dba40 calls it) with bNoCheck set, so a
 // move into geometry is not refused.
 #include "debug.h"
 
@@ -44,11 +44,11 @@
 #include "host.h"
 #include "platform/platform.h"
 
-// ---- v2.0.0 offsets in main
-#define PC_TICK 0x58ce2b0u        // APlayerController virtual, slot 130: once per present on the game thread
-#define FNAME_CTOR 0x37d14c0u     // FName(const TCHAR *, len, EFindName): x0 the UTF-16 text, x1 its length, w2 1 (add)
-#define OPEN_LEVEL 0x54d8b40u     // UGameplayStatics::OpenLevel(WorldContext, FName, bool bAbsolute, const FString &)
-#define SAVE_ROOT 0x93cb038u      // a game global: its +0x1f8 is the player save
+// ---- v2.0.1 offsets in main
+#define PC_TICK 0x58cdba0u        // APlayerController virtual, slot 130: once per present on the game thread
+#define FNAME_CTOR 0x37d0db0u     // FName(const TCHAR *, len, EFindName): x0 the UTF-16 text, x1 its length, w2 1 (add)
+#define OPEN_LEVEL 0x54d8430u     // UGameplayStatics::OpenLevel(WorldContext, FName, bool bAbsolute, const FString &)
+#define SAVE_ROOT 0x93c8038u      // a game global: its +0x1f8 is the player save
 #define SAVE_AT 0x1f8u
 #define CAMPS_AT 0xb00u           // in the player save: TArray of base camp records, one per area id
 #define CAMP_SIZE 0x28u
@@ -57,18 +57,18 @@
 #define CAM_MGR_AT 0x2c0u         // APlayerController::PlayerCameraManager
 #define VIEW_TARGET_AT 0xfa0u     // APlayerCameraManager::ViewTarget.Target
 #define OWNER_AT 0x860u           // ACarrotPlayerCamera::OrimaOwner
-#define CAMERA_CLASS 0x942c120u   // ACarrotPlayerCamera::StaticClass's cached UClass
+#define CAMERA_CLASS 0x9429120u   // ACarrotPlayerCamera::StaticClass's cached UClass
 #define ROOT_AT 0x130u            // AActor::RootComponent
 #define WORLD_POS_AT 0x1d0u       // USceneComponent's world transform, translation
 #define REL_ROT_AT 0x128u         // USceneComponent::RelativeRotation
 #define TELEPORT_VT 0x508u        // AActor::TeleportTo in the vtable
-// Text the build check looks for: "Area%03d_P" and "MyPlayerController" in UTF-16, as v2.0.0's rodata holds them
-#define CHECK1 0x829613cu
-#define CHECK2 0x8218d6au
+// Text the build check looks for: "Area%03d_P" and "MyPlayerController" in UTF-16, as v2.0.1's rodata holds them
+#define CHECK1 0x8294d64u
+#define CHECK2 0x82179aau
 #define MOVE_UP 300.0f            // Unreal units (cm) for Move up
 
 static int g_on = -1;             // the settings.ini switch, -1 before it is read
-static int g_hooked;              // the build is v2.0.0 and the hook is in
+static int g_hooked;              // the build is v2.0.1 and the hook is in
 static uint64_t g_base;
 static GuestFn tick_original;
 
@@ -325,25 +325,25 @@ static void do_pos(Cpu *c, uint64_t pc, int req) {
 
 // ---- Warp through the game's own move
 // The game's flow is a tree of sequence objects (vtable slot 5 the update, the state at +0xd4, the current child at
-// +0x60, a pending one at +0xb0; main+0x1b7b820 ticks a node, its child, and installs a pending child). The root's
-// update (main+0x1e90d60) is reached indirectly, so its wrapper keeps the root; the deepest node under it is the
+// +0x60, a pending one at +0xb0; main+0x1b7b7e0 ticks a node, its child, and installs a pending child). The root's
+// update (main+0x1e90f00) is reached indirectly, so its wrapper keeps the root; the deepest node under it is the
 // sequence playing now.
-// A move is main+0x1e99a40(sequence, FName "PortalMove" from main+0x93c66d8, params): it makes a PortalMove sequence
-// (vtable main+0x8a328a0) the child of the given one, with a copy of params. The game's callers (the area flow at
-// main+0x1f69f60 and main+0x1f6a5bc) build a 0xf8-byte params block, fill the request at +0x10 from a
-// UPortalTriggerComponent with main+0x1ef5220, and pass it. Warp does the same with a portal of the current world:
+// A move is main+0x1e99be0(sequence, FName "PortalMove" from main+0x93c36d8, params): it makes a PortalMove sequence
+// (vtable main+0x8a308a0) the child of the given one, with a copy of params. The game's callers (the area flow at
+// main+0x1f6a100 and main+0x1f6a75c) build a 0xf8-byte params block, fill the request at +0x10 from a
+// UPortalTriggerComponent with main+0x1ef53c0, and pass it. Warp does the same with a portal of the current world:
 // find_portal picks, and writes the destination over the request (+0x2c ToLevelName, +0x34 ToSubLevelName,
 // +0x3c ToPortalNumber, +0x40 ToBaseCampId).
-#define ROOT_SEQ_UPDATE 0x1e90d60u
+#define ROOT_SEQ_UPDATE 0x1e90f00u
 #define SEQ_CHILD 0x60u
 #define SEQ_PENDING 0xb0u
-#define MOVE_SUBMIT 0x1e99a40u
-#define MOVE_FROM_PORTAL 0x1ef5220u
-#define PORTAL_MOVE_NAME 0x93c66d8u   // FName "PortalMove", set by the game at start
+#define MOVE_SUBMIT 0x1e99be0u
+#define MOVE_FROM_PORTAL 0x1ef53c0u
+#define PORTAL_MOVE_NAME 0x93c36d8u   // FName "PortalMove", set by the game at start
 #define PORTAL_TO_LEVEL 0x248u         // UPortalTriggerComponent::ToLevelName
-#define NAME_POOL 0x98bd640u           // FNamePool: entry blocks at +0x28
-#define OBJ_CHUNKS 0x98d75f0u          // GUObjectArray: chunks of 64K items of 0x18 bytes, object pointer first
-#define OBJ_COUNT 0x98d7604u
+#define NAME_POOL 0x98ba640u           // FNamePool: entry blocks at +0x28
+#define OBJ_CHUNKS 0x98d45f0u          // GUObjectArray: chunks of 64K items of 0x18 bytes, object pointer first
+#define OBJ_COUNT 0x98d4604u
 #define PARAMS_SIZE 0xf8u
 static GuestFn root_original;
 static volatile uint64_t g_root_seq;
@@ -367,7 +367,7 @@ static const char *fname_str(uint32_t idx, char *buf, size_t cap) {
 // A UPortalTriggerComponent of the current world to fill the request from: one that leads nowhere (ToLevelName None,
 // the placeholders the level generator places) when there is one, else the first. A real entrance carries its own
 // set-up into the move: warping through Cave006's entrance this way ended in a crash in the parent sequence's update
-// (main+0x1f209b0, the game singleton gone), while a placeholder with the destination written over it landed in the
+// (main+0x1f20b50, the game singleton gone), while a placeholder with the destination written over it landed in the
 // cave.
 static uint64_t find_portal(void) {
     uint64_t want = 0;
@@ -399,15 +399,15 @@ static uint64_t current_sequence(void) {
     return 0;
 }
 
-// The game's own callers park the issuing sequence after main+0x1e99a40 in a waiting state of their class (the area
+// The game's own callers park the issuing sequence after main+0x1e99be0 in a waiting state of their class (the area
 // flow writes 3 or 0xa to +0xd4, the character edit sequence 0xa, ReturnLevel). Warp issues from whatever sequence is
 // playing, whose states it does not know; left running, its update went on while the move tore the level down and
-// read the game singleton after it was gone (main+0x1f209b0, the opening sequence: a crash reading 0x4c0). So Warp
-// reroutes that class's update (vtable slot 5, called indirectly by main+0x1b7b820) to park_update, which skips it for
+// read the game singleton after it was gone (main+0x1f20b50, the opening sequence: a crash reading 0x4c0). So Warp
+// reroutes that class's update (vtable slot 5, called indirectly by main+0x1b7b7e0) to park_update, which skips it for
 // the one object Warp issued from while its child or pending child is the PortalMove sequence. The move rebuilds the
 // sequence tree for the new level, so the parked object is not resumed; any other object runs as before.
 #define SEQ_UPDATE_VT 0x28u
-#define PORTAL_MOVE_VT 0x8a328a0u      // the PortalMove sequence's vtable
+#define PORTAL_MOVE_VT 0x8a308a0u      // the PortalMove sequence's vtable
 #define PARK_MAX 32
 static uint64_t park_addr[PARK_MAX];
 static GuestFn park_orig[PARK_MAX];
@@ -461,7 +461,7 @@ static int game_move(Cpu *c, uint64_t name) {
         rt_log("debug: warp: no %s; falling back to OpenLevel", seq ? "portal in this world" : "sequence to move from");
         return 0;
     }
-    // The params block as main+0x1f69f60 builds it before main+0x1ef5220
+    // The params block as main+0x1f6a100 builds it before main+0x1ef53c0
     uint8_t *p = g_scratch + 512;
     memset(p, 0, PARAMS_SIZE);
     static const uint8_t c58[16] = {0xff, 0xff, 0xff, 0xff}, cc0[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff};
@@ -597,7 +597,7 @@ static void do_warp(Cpu *c, uint64_t pc, int i) {
     for (size_t k = 0; k <= n; k++) t[k] = (uint8_t)path[k];
     uint64_t name = rt_call(c, g_base + FNAME_CTOR, 3, (uint64_t)(uintptr_t)t, (uint64_t)n, (uint64_t)1);
     // The game's own move names a cave or battle floor without the map's _P (portals lead to "Cave006_F00"), an area
-    // as its map (main+0x1cac3a0 makes "Area%03d_P"); OpenLevel takes the full path
+    // as its map (main+0x1cac360 makes "Area%03d_P"); OpenLevel takes the full path
     const char *shortname = strrchr(path, '/') + 1;
     n = strlen(shortname);
     if (strncmp(shortname, "Area", 4) && n > 2 && !strcmp(shortname + n - 2, "_P")) n -= 2;
@@ -758,7 +758,7 @@ void debug_install(void) {
     for (size_t i = 0; ok && i < sizeof want1; i++) ok = ((const uint16_t *)(uintptr_t)(m->base + CHECK1))[i] == (uint8_t)want1[i];
     for (size_t i = 0; ok && i < sizeof want2; i++) ok = ((const uint16_t *)(uintptr_t)(m->base + CHECK2))[i] == (uint8_t)want2[i];
     if (!ok) {
-        rt_log("debug: not the v2.0.0 main; the DEBUG tab's actions are off");
+        rt_log("debug: not the v2.0.1 main; the DEBUG tab's actions are off");
         return;
     }
     g_base = m->base;

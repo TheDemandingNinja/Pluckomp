@@ -1,7 +1,7 @@
 // The frame limit (PLUCKOMP_FPS_LIMIT, the PC Settings page's Display tab): 30, the game's own rate, or a higher one.
 //
 // Pikmin 4 runs Unreal Engine 4 with a fixed frame rate: UEngine's bUseFixedFrameRate is set and FixedFrameRate is 30,
-// so UEngine::UpdateTimeAndHandleMaxTickRate (main+0x5b66ac0 in v2.0.0) advances the game clock by exactly 1/30 s per
+// so UEngine::UpdateTimeAndHandleMaxTickRate (main+0x5b663b0 in v2.0.1) advances the game clock by exactly 1/30 s per
 // frame and sleeps (0.1 ms SleepThread steps) until 1/30 s has passed. NVN's present interval is 2 as well. Unpaced
 // presents alone still gave 29.9 fps.
 //
@@ -13,19 +13,19 @@
 // the game is paced as on a console. "unlimited" turns the fixed rate off and paces nothing: frames come as fast as the
 // game, the GPU and the present mode allow (fifo still holds them to the monitor). A number is held to 240 at most.
 //
-// The engine object is UE4's GEngine, a pointer at main+0xa0418a0 in v2.0.0; the flags byte at +0x7a4 holds
+// The engine object is UE4's GEngine, a pointer at main+0xa03e8a0 in v2.0.1; the flags byte at +0x7a4 holds
 // bUseFixedFrameRate in bit 6, FixedFrameRate is the float at +0x7a8. For another build, or a byte and float that do
 // not read 1 and 30 the first time, nothing is touched and the limit only paces presents.
 //
 // Cutscenes follow the clock too. They are level sequences, and the game sets its sequence players to step by
-// FApp::FixedDeltaTime instead of the frame's delta: UMovieSceneSequencePlayer::Update (main+0x49a7600 in v2.0.0)
-// takes FixedDeltaTime, the double at main+0x8e27fd8 (1/30), whenever the player's byte at +0x680 is set, which a
-// virtual setter (main+0x49f5dd0) does, and the sequence actor's tick (main+0x501d9b0) does the same with its own
+// FApp::FixedDeltaTime instead of the frame's delta: UMovieSceneSequencePlayer::Update (main+0x49a6ef0 in v2.0.1)
+// takes FixedDeltaTime, the double at main+0x8e25f70 (1/30), whenever the player's byte at +0x680 is set, which a
+// virtual setter (main+0x49f56c0) does, and the sequence actor's tick (main+0x501d2a0) does the same with its own
 // flag. Measured at 144 fps before: the player's position went up one sequence frame (1/30 s) per game frame, so
 // cutscenes ran 4.8 times too fast. The engine reads FixedDeltaTime only when FApp's benchmarking or fixed time step
-// flag is set (the bytes at main+0x987efe8 and main+0x987efea; UEngine::UpdateTimeAndHandleMaxTickRate then takes
+// flag is set (the bytes at main+0x987bfe8 and main+0x987bfea; UEngine::UpdateTimeAndHandleMaxTickRate then takes
 // the frame's delta from it), and neither is in this game. So those two loads call rt_sequence_step_bits
-// (recomp/patches.py), which above 30 is FApp::DeltaTime, the double at main+0x8e27fe0 that the engine sets from the
+// (recomp/patches.py), which above 30 is FApp::DeltaTime, the double at main+0x8e25f78 that the engine sets from the
 // clock at the start of each frame, and the cutscenes advance by the same time as the rest of the game. If FixedDeltaTime
 // does not read 1/30 the first time, DeltaTime is not trusted either and every step below stays 1/30.
 //
@@ -53,7 +53,7 @@
 // whatever thread it is on. At the game's fixed 30 it is always 1. A frame longer than 1/30 s counts as
 // one of 1/30 s, as the game itself counts one for a frame however long it was.
 //
-// The collision handler main+0x219aca0 clears an actor's note that it stands on something (+0x1840, with the ground's normal
+// The collision handler main+0x219aa00 clears an actor's note that it stands on something (+0x1840, with the ground's normal
 // at +0x1834) before each physics step, and a contact in the step sets it. In the shorter steps above 30 fps an actor
 // that walks touches the ground less often: in 64 of 100 frames at 120 fps, in all of them at 30. In the others it did not
 // follow the slope and turned back upright. All readers only test the byte against 0, so it holds the contact's age in
@@ -94,14 +94,14 @@
 #include "host.h"
 #include "platform/platform.h"
 
-#define ENGINE_PTR 0xa0418a0u      // main offset of GEngine (v2.0.0)
-#define ENGINE_TICK 0x5b66ac0u     // main offset of UEngine::UpdateTimeAndHandleMaxTickRate (v2.0.0): the check
+#define ENGINE_PTR 0xa03e8a0u      // main offset of GEngine (v2.0.1)
+#define ENGINE_TICK 0x5b663b0u     // main offset of UEngine::UpdateTimeAndHandleMaxTickRate (v2.0.1): the check
 #define ENGINE_FLAGS 0x7a4u
 #define ENGINE_FIXED_BIT 0x40u
 #define ENGINE_FIXED_RATE 0x7a8u
-#define APP_FIXED_DT 0x8e27fd8u    // main offset of FApp::FixedDeltaTime (double)
-#define APP_DT 0x8e27fe0u          // main offset of FApp::DeltaTime (double)
-#define FRAME_COUNTER 0x98a8550u   // main offset of GFrameCounter
+#define APP_FIXED_DT 0x8e25f70u    // main offset of FApp::FixedDeltaTime (double)
+#define APP_DT 0x8e25f78u          // main offset of FApp::DeltaTime (double)
+#define FRAME_COUNTER 0x98a5550u   // main offset of GFrameCounter
 #define LIMIT_MIN_HZ 20
 #define LIMIT_MAX_HZ 240
 
@@ -383,7 +383,7 @@ uint32_t rt_state_count(uint64_t state, uint32_t count) {
 void frame_rate_install(void) {
     const RtLoaded *m = ldr_module(0);
     if (strcmp(m->name, "main") || ENGINE_PTR + 8 > m->size || !rt_dispatch_lookup(m->base + ENGINE_TICK)) {
-        rt_log("frame rate: not the v2.0.0 main; the frame limit only paces presents");
+        rt_log("frame rate: not the v2.0.1 main; the frame limit only paces presents");
         return;
     }
     plat_mutex_init(&rate_lock);

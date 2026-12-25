@@ -1,4 +1,4 @@
-# Leaves the title screen of Pikmin 4 v2.0.0 headlessly: --frames 640 --input-script tests/input/title_a.txt.
+# Leaves the title screen of Pikmin 4 v2.0.1 headlessly: --frames 640 --input-script tests/input/title_a.txt.
 # The title (OnMenuTitle at present 54) plays its logo intro for 246 frames and takes the first press from present
 # 300 (docs/coverage.md, Past the title). Then A every 60 presents through the menu and the setup dialogs (Story, the
 # autosave notice, One Player, Relaxed); after the sixth press the boot sequence goes OnLoadSaveData -> LoadSaveData ->

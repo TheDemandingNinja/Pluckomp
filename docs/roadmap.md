@@ -2,11 +2,11 @@
 
 ## Where it stands
 
-Version 2.0.0 of *Pikmin 4* is recompiled whole and plays from the title screen through the story on Windows and
-Linux: Vulkan rendering at the window's resolution with FSR 1, experimental FSR 3.1 and DLSS, the game's audio and
-movies, saves, gamepad and keyboard input with remapping, PC Settings inside the game's own Options, and a launcher
-that builds the game from the player's files and updates it from GitHub Releases. The latest release is 0.4.1; what
-each release brought is in [releases/](releases/).
+Version 2.0.1 of *Pikmin 4*, the only one supported, is recompiled whole. 2.0.0 played from the title screen through
+the story on Windows and Linux, and 2.0.1 changes no code but `main`. There is Vulkan rendering at the window's resolution
+with FSR 1, experimental FSR 3.1 and DLSS, the game's audio and movies, saves, gamepad and keyboard input with
+remapping, PC Settings inside the game's own Options, and a launcher that builds the game from the player's files and
+updates it from GitHub Releases. The latest release is 0.4.1; what each release brought is in [releases/](releases/).
 
 Below is what comes next, by area. Open items with an issue name it.
 
@@ -21,11 +21,8 @@ Below is what comes next, by area. Open items with an issue name it.
   recorded caves do not have, most bosses among them, are only fixed by reading the code. A full play-through, with a
   look at menus, particles, rumble and sound, is left before frame limits above 30 stop being experimental.
 - A clean run under the Vulkan validation layer, from boot through a level.
-- Update 2.0.1 as the target version. Only v2.0.0 is supported now. Moving to 2.0.1 means its ExeFS hashes in
-  `tools/data/exefs_hashes.json`, the extractor and launcher accepting it (`installer/game.json`), the game patches
-  in `recomp/patches.py` and every address the runtime hard-codes for v2.0.0 found again in its `main` (the PC
-  Settings button's menu offsets in `runtime/game_settings.c`, the debug menu in `runtime/debug_warp.c`, the setjmp
-  probe), then the same play-through checks as 2.0.0.
+- A play-through of 2.0.1. Its patches and addresses were found again in the new `main`
+  ([building.md](building.md#moving-to-another-game-version)); the story has not been played through on it yet.
 
 ## Graphics
 

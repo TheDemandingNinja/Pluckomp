@@ -141,6 +141,7 @@ static int button(SDL_FRect r, const char *label, int icon, int style, int enabl
 // ---- file choices
 
 typedef enum { PICK_BASE, PICK_UPDATE, PICK_KEYS } Pick;
+static SDL_AtomicInt g_scan;   // the files changed: look into them when no task runs (tasks.c scan_files)
 
 static void SDLCALL picked(void *ud, const char *const *files, int filter) {
     (void)filter;
@@ -154,12 +155,14 @@ static void SDLCALL picked(void *ud, const char *const *files, int filter) {
         for (int i = 0; files[i] && i < MAX_UPDATES; i++) str_copy(g_settings.updates[g_settings.update_count++], PATH_CAP, files[i]);
     }
     if (settings_save(&g_settings, g_settings_path)) launcher_log("cannot write %s", g_settings_path);
+    g_status.files = FILES_UNKNOWN, g_status.files_text[0] = 0;
     SDL_UnlockMutex(g_status.mu);
+    SDL_SetAtomicInt(&g_scan, 1);
 }
 
 static void choose(Pick what) {
     static const SDL_DialogFileFilter game[] = {{"Switch game (NSP, XCI)", "nsp;xci"}, {"All files", "*"}};
-    static const SDL_DialogFileFilter upd[] = {{"Switch update (NSP)", "nsp"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter upd[] = {{"Switch update (NSP, XCI)", "nsp;xci"}, {"All files", "*"}};
     static const SDL_DialogFileFilter keys[] = {{"Keys (prod.keys)", "keys;txt"}, {"All files", "*"}};
     const SDL_DialogFileFilter *f = what == PICK_BASE ? game : what == PICK_UPDATE ? upd : keys;
     SDL_ShowOpenFileDialog(picked, (void *)(intptr_t)what, g_win, f, 2, NULL, what == PICK_UPDATE);
@@ -417,7 +420,10 @@ static void sidebar(const Status *st, const Settings *se) {
     float y = 276;
     if (nav_item(y, 50, "Home", ICON_SPROUT, g_page == PAGE_HOME, 1, NULL)) go(PAGE_HOME);
     y += 56;
-    if (nav_item(y, 50, "Game files", ICON_CART, g_page == PAGE_FILES, 1, files_chosen(se) || installed ? NULL : "Start here"))
+    char need[48];
+    snprintf(need, sizeof need, "%s needed", st->target);
+    if (nav_item(y, 50, "Game files", ICON_CART, g_page == PAGE_FILES, 1,
+                 st->outdated ? need : files_chosen(se) || installed ? NULL : "Start here"))
         go(PAGE_FILES);
     y += 56;
     if (nav_item(y, 50, "Settings", ICON_GEAR, g_page == PAGE_SETTINGS, 1, NULL)) go(PAGE_SETTINGS);
@@ -504,18 +510,55 @@ static float status_block(SDL_FRect r, const Status *st, int measure_only, int s
     return h;
 }
 
+// Home while the installed game is of a version Pluckomp no longer supports: what changed, and the one next step,
+// which is to choose the new update or, once the files hold it, to install it.
+static void outdated_card(SDL_FRect r, const Status *st) {
+    char s[400];
+    int ready = st->files == FILES_RIGHT;
+    draw_circle(r.x + 30, r.y + 30, 30, alpha(C_GOLD, 46));
+    draw_icon(ICON_LAYERS, r.x + 30, r.y + 30, 30, C_GOLD);
+    float x = r.x + 78, w = r.w - 78;
+    snprintf(s, sizeof s, "Pluckomp now supports only Pikmin 4 %s", st->target);
+    text_draw(x, text_base(r.y + 16, 26), 26, C_TEXT, s);
+    snprintf(s, sizeof s,
+             "Your %s game still plays, but it gets no more fixes. %s The new game replaces the old one, and your saves "
+             "and settings are kept.",
+             st->game, ready ? "Your files are ready: install takes 20 to 30 minutes."
+                             : "Dump the new update from your console and choose its file here.");
+    text_wrap(x, r.y + 50, w, 15, 21, C_DIM, s, 3, 1);
+    float by = r.y + 100;
+    snprintf(s, sizeof s, ready ? "Install %s" : "Choose the %s update", st->target);
+    float bw = ready ? 200 : 280;
+    if (button((SDL_FRect){x, by, bw, 48}, s, ready ? ICON_DOWNLOAD : ICON_CART, BTN_PRIMARY, st->running == TASK_NONE)) {
+        if (ready) task_start(TASK_INSTALL);
+        else {
+            // Without the build tools nothing looks into the file here: the Game files page can install it regardless.
+            if (!tasks_can_scan()) go(PAGE_FILES);
+            choose(PICK_UPDATE);
+        }
+    }
+    if (button((SDL_FRect){x + bw + 12, by, 150, 48}, "Game files", -1, BTN_GLASS, 1)) go(PAGE_FILES);
+    if (st->files_text[0]) {
+        SDL_Color c = ready ? C_LEAF : C_AMBER;
+        char fit[256];
+        draw_icon(ready ? ICON_CHECK : ICON_ALERT, x + 10, by + 68, 16, c);
+        text_draw(x + 26, text_base(by + 68, 15), 15, c, text_fit(15, st->files_text, w - 26, 0, fit, sizeof fit));
+    }
+}
+
 static void page_home(const Status *st, const Settings *se) {
-    int busy = st->running != TASK_NONE, installed = tasks_installed();
+    int busy = st->running != TASK_NONE && st->running != TASK_SCAN, installed = tasks_installed();
     // A card at the foot of the page, sized to what it says.
     const float x = 408, w = 848, pad = 28;
     SDL_FRect inner = {x + pad, 0, w - 2 * pad, 0};
-    float body = busy || st->failed ? status_block(inner, st, 1, 1) : 72;
+    float body = busy || st->failed ? status_block(inner, st, 1, 1) : st->outdated ? (st->files_text[0] ? 178 : 148) : 72;
     float notice = st->notice[0] && !st->failed ? 34 : 0;
     float h = body + notice + 2 * pad;
     SDL_FRect c = {x, 696 - h, w, h};
     card(c, 26);
     inner.y = c.y + pad;
     if (busy || st->failed) status_block(inner, st, 0, 1);
+    else if (st->outdated) outdated_card((SDL_FRect){inner.x, inner.y, inner.w, body}, st);
     else {
         float cy = inner.y + 36;
         int ready = installed;
@@ -523,7 +566,8 @@ static void page_home(const Status *st, const Settings *se) {
         draw_icon(ready ? ICON_CHECK : ICON_SPROUT, inner.x + 30, cy, 30, ready ? C_LEAF : C_GOLD);
         text_draw(inner.x + 78, text_base(cy - 13, 26), 26, C_TEXT, ready ? "Ready to play" : "Let's get you set up");
         char sub[200];
-        if (ready) snprintf(sub, sizeof sub, "Version %s is installed. Your saves are kept in profile/.", g_version);
+        if (ready)
+            snprintf(sub, sizeof sub, "Version %s with Pikmin 4 %s. Your saves are kept in profile/.", g_version, st->game);
         else snprintf(sub, sizeof sub, "%s", files_chosen(se) ? "Your files are chosen: Install builds the game (20 to 30 minutes the first time)."
                                                               : "Choose your Pikmin 4 files and your console's keys, then install.");
         text_draw(inner.x + 78, text_base(cy + 16, 15), 15, C_DIM, text_fit(15, sub, inner.w - 300, 0, (char[256]){0}, 256));
@@ -542,7 +586,7 @@ static void page_home(const Status *st, const Settings *se) {
 static void page_files(const Status *st, const Settings *se) {
     SDL_FRect c = {408, 24, 848, 672};
     card(c, 26);
-    int busy = st->running != TASK_NONE, installed = tasks_installed();
+    int busy = st->running != TASK_NONE && st->running != TASK_SCAN, installed = tasks_installed();
     float x = c.x + 32, w = c.w - 64;
     text_draw(x, text_base(c.y + 46, 30), 30, C_TEXT, "Game files");
     text_draw(x, text_base(c.y + 80, 15), 15, C_DIM,
@@ -553,10 +597,14 @@ static void page_files(const Status *st, const Settings *se) {
         size_t k = strlen(upd);
         snprintf(upd + k, sizeof upd - k, "%s%s", i ? " + " : "", se->updates[i]);
     }
-    static const char *const labels[3] = {"Base game", "Update 2.0.0", "Keys"};
-    static const char *const hints[3] = {"NSP or XCI, from your cartridge or the eShop",
-                                         "NSP, not needed if merged into the base game",
-                                         "prod.keys, dumped from your own console"};
+    char update[48];
+    snprintf(update, sizeof update, "Update %s", st->target);
+    // Beside the update, what the chosen files hold once they were looked into.
+    const char *labels[3] = {"Base game", update, "Keys"};
+    const char *hints[3] = {"NSP or XCI, from your cartridge or the eShop",
+                            st->files_text[0] ? st->files_text : "The only version supported. Not needed if merged in",
+                            "prod.keys, dumped from your own console"};
+    int wrong = st->files == FILES_WRONG || st->files == FILES_UNREADABLE;
     static const int icons[3] = {ICON_CART, ICON_LAYERS, ICON_KEY};
     const SDL_Color tints[3] = {C_RED, C_BLUE, C_GOLD};
     const char *vals[3] = {se->base, upd, se->keys};
@@ -568,14 +616,18 @@ static void page_files(const Status *st, const Settings *se) {
         float cy = y + 40;
         draw_circle(x + 40, cy, 24, alpha(tints[i], 60));
         draw_icon(icons[i], x + 40, cy, 26, tints[i]);
-        if (vals[i][0]) {
+        if (i == PICK_UPDATE && wrong) {
+            draw_circle(x + 58, cy + 17, 10, C_AMBER);
+            draw_icon(ICON_ALERT, x + 58, cy + 17, 13, C_GOLD_INK);
+        } else if (vals[i][0]) {
             draw_circle(x + 58, cy + 17, 10, C_LEAF);
             draw_icon(ICON_CHECK, x + 58, cy + 17, 13, C_LEAF_DARK);
         }
         text_draw(x + 80, text_base(y + 22, 18), 18, C_TEXT, labels[i]);
         float lw = text_width(18, labels[i]);
         char fit[PATH_CAP];
-        text_draw(x + 92 + lw, text_base(y + 22, 13), 13, C_FAINT, text_fit(13, hints[i], w - 320 - lw, 0, fit, sizeof fit));
+        SDL_Color hc = i != PICK_UPDATE || !st->files_text[0] ? C_FAINT : wrong ? C_AMBER : C_LEAF;
+        text_draw(x + 92 + lw, text_base(y + 22, 13), 13, hc, text_fit(13, hints[i], w - 244 - lw, 0, fit, sizeof fit));
         const char *v = vals[i][0] ? vals[i] : i == PICK_UPDATE ? "Not chosen (optional)" : "Not chosen";
         text_draw(x + 80, text_base(y + 52, 15), 15, vals[i][0] ? C_DIM : alpha(C_FAINT, 220),
                   text_fit(15, v, w - 260, 1, fit, sizeof fit));
@@ -601,7 +653,7 @@ static void page_files(const Status *st, const Settings *se) {
                                                 {"Install", "Builds a native PC game"},
                                                 {"Play", "Saves stay in profile/"}};
         const SDL_Color dots[3] = {C_RED, C_GOLD, C_BLUE};
-        int done[3] = {files_chosen(se), installed, 0};
+        int done[3] = {files_chosen(se) && !wrong, installed && !st->outdated, 0};
         float sw = (w - 32) / 3, sy = y + 60;
         for (int i = 0; i < 3; i++) {
             float sx = x + (sw + 16) * (float)i;
@@ -619,12 +671,17 @@ static void page_files(const Status *st, const Settings *se) {
         }
     }
     SDL_FRect ib = {x + w - 260, c.y + c.h - 84, 260, 56};
-    int ready = files_chosen(se);
-    if (button(ib, installed ? "Rebuild" : "Install", installed ? ICON_REFRESH : ICON_DOWNLOAD,
-               installed ? BTN_GLASS : BTN_PRIMARY, !busy && ready))
+    int ready = files_chosen(se) && !wrong, rebuild = installed && !st->outdated;
+    char install[48], swap[200];
+    snprintf(install, sizeof install, st->outdated ? "Install %s" : "Install", st->target);
+    snprintf(swap, sizeof swap, "Install %s replaces your %s game and deletes its old build. Your saves and settings are kept.",
+             st->target, st->game);
+    if (button(ib, rebuild ? "Rebuild" : install, rebuild ? ICON_REFRESH : ICON_DOWNLOAD,
+               rebuild ? BTN_GLASS : BTN_PRIMARY, st->running == TASK_NONE && ready))
         task_start(TASK_INSTALL);
     text_wrap(x, text_base(ib.y + 28, 14) - 9, w - 300, 14, 19, C_FAINT,
-              installed ? "Rebuild makes the game again from these files, keeping your saves and the shader cache."
+              st->outdated ? swap
+              : installed ? "Rebuild makes the game again from these files, keeping your saves and the shader cache."
               : ready   ? "Install downloads the build tools (about 190 MB), unpacks your game and compiles it."
                         : "Choose the base game and the keys to install. The update is needed unless merged in.",
               2, 1);
@@ -978,7 +1035,7 @@ static void preview_install(Status *st) {
     static const struct { const char *step; float secs; int kind; const char *lines[4]; } steps[] = {
         {"Checking settings and space", 3, PLAIN, {"free disk 212.4 GB (need 60), memory 21.3 of 31.9 GB free"}},
         {"Toolchain", 3, PLAIN, {"toolchain 3f9a1c2e7b4d8a10 is there", "work/src synced from versions/" PLUCKOMP_VERSION ": 0 files changed"}},
-        {"Checking the game files", 4, PLAIN, {"checking the update's version", "the base game and update 2.0.0 match"}},
+        {"Checking the game files", 4, PLAIN, {"checking the update's version", "game files: Update 2.0.1 found"}},
         {"Extracting the game data", 7, FILES, {0}},
         {"Generating C from the game code", 8, CHUNKS, {0}},
         {"Compiling the game", 14, NINJA, {0}},
@@ -1099,7 +1156,7 @@ static void update_scale(int remake) {
 
 static TaskKind parse_task(const char *s) {
     return !strcmp(s, "install") ? TASK_INSTALL : !strcmp(s, "update") ? TASK_UPDATE : !strcmp(s, "check") ? TASK_CHECK
-           : !strcmp(s, "play")  ? TASK_PLAY : !strcmp(s, "dlss") ? TASK_DLSS : TASK_NONE;
+           : !strcmp(s, "play")  ? TASK_PLAY : !strcmp(s, "dlss") ? TASK_DLSS : !strcmp(s, "scan") ? TASK_SCAN : TASK_NONE;
 }
 
 static void nav(int n) {
@@ -1203,6 +1260,7 @@ int main(int argc, char **argv) {
     SDL_ShowWindow(g_win);
     g_preview_t0 = SDL_GetTicks();
     if (first != TASK_NONE) task_start(first);
+    SDL_SetAtomicInt(&g_scan, !g_preview && first == TASK_NONE);   // a task looks into the files itself
     TaskKind was_running = TASK_NONE;
     float stick[2] = {0, 0};
     while (!g_quit) {
@@ -1240,6 +1298,10 @@ int main(int argc, char **argv) {
                     update_scale(0);
                 }
             } while (SDL_PollEvent(&e));
+        }
+        if (!g_status.running && SDL_GetAtomicInt(&g_scan)) {
+            SDL_SetAtomicInt(&g_scan, 0);
+            if (tasks_can_scan()) task_start(TASK_SCAN);
         }
         // The game or a task ended: settings.ini may have changed under the Settings page.
         if (was_running && !g_status.running) prefs_load();

@@ -1,4 +1,4 @@
-// The PC Settings page made of Pikmin 4's own Settings widgets (v2.0.0 only). Confirming PC Settings in the game's
+// The PC Settings page made of Pikmin 4's own Settings widgets (v2.0.1 only). Confirming PC Settings in the game's
 // Options (game_settings.c) opens the game's own Settings page through the game's path, in the field and on the title
 // screen, and this file switches that page into a PC mode while it is open: our groups take the place of the game's
 // sections, our rows (made once from the class the game's own rows use) are shown, and the page's
@@ -24,11 +24,11 @@
 // UPlayerInputPresenter (input map +0xc8: code -> delegate), +0x4e8 state, +0x540 cursor (a row index over the whole
 // list), +0x544 the previous cursor, +0x5a0 the scroll box, +0x5a8 TArray of USettingsMenuMajorItems (the sections),
 // +0x5e0 the rows of all sections, +0x5e8 the section class.
-// The scroll box (+0x5a0, main+0x22bf1a0 scrolls it to an item: the cursor plus the sections before it plus one): in
+// The scroll box (+0x5a0, main+0x22bef00 scrolls it to an item: the cursor plus the sections before it plus one): in
 // the mode the list uses (+0x554 set), +0x518 TArray<float> the height of each item (each section's title, then its
 // rows), +0x538 the space between items, +0x548 the item count, +0x550 their total height, +0x558 the height shown,
 // +0x500 its content (a VerticalBox), which it scrolls by setting the content's render translation to minus the
-// offset (main+0x22bf1a0), and +0x4f0 its bar, which main+0x22bf610 places from that translation.
+// offset (main+0x22bef00), and +0x4f0 its bar, which main+0x22bf370 places from that translation.
 // USettingsMenuMajorItems (a section): +0x4d8 title text (in the canvas N_Cvs_Title with its line), +0x4e0
 // VerticalBox of its title, rows and description,
 // +0x4e8 TArray of rows, +0x4f8 section type, +0x4fc the rows the cursor stops on, +0x500 its list, +0x508 row class,
@@ -52,36 +52,36 @@
 #include "platform/platform.h"
 #include "settings_model.h"
 
-#define SET_PLAYER 0x249ee60u       // USettingsMenuWidget vtable +0x500 (field path only); tells the list from other widgets
-#define SET_CLOSE 0x21ee390u        // vtable +0x4f0 of many widgets: stores the close callback; the page's last open step
-#define LIST_INPUT 0x249ad90u       // USettingsMenuWidget's input handler (list, code), every code's delegate
-#define MENU_CLOSED 0x28fed90u      // UGameMenuPresenter's callback when its open page closes (presenter, FName, int)
-#define MENU_TICK 0x28ffa50u        // UGameMenuPresenter vtable slot 92: its per-frame update
-#define LIST_FOCUS 0x2492c40u       // USettingsMenuWidget: unfocus the row at +0x544, focus the one at +0x540, scroll
-#define MENU_FINISH 0x2901640u      // UGameMenuPresenter: what its close callback runs when +0x179 is set
-#define MENU_LEAVE 0x28ff000u       // UGameMenuPresenter: leaves the open page
-#define MENU_STATE 0x28ff820u       // UGameMenuPresenter: its state (presenter, state, ...)
-#define MAP_ADD 0x24a37a0u          // TMap<int32, delegate>::FindOrAdd (map, key, const key *, 0) -> index
-#define DELEGATE_BIND 0x24a3550u    // binds a map entry's delegate to LIST_INPUT (entry, list, code)
-#define ARROW_LEFT 0x22a91b0u       // the value widget's left arrow animation
-#define ARROW_RIGHT 0x22a9270u      // the value widget's right arrow animation
-#define VALUE_ARROWS 0x22a9650u     // the value widget: arrows shown or not (value, enabled), as main+0x248fab0 greys a row
-#define VALUE_ENABLE 0x22a9900u     // the value widget: its box's enabled or greyed animation (value, enabled)
-#define ROW_INIT 0x2462b50u         // UBattlePaScrollListText: finds its label and value widgets by name
-#define TEXT_SET 0x2d5f210u         // the Carrot text block's SetText (block, const FText *), as the Settings list sets its texts
-#define TEXT_FROM_STRING 0x367e700u // FText::FromString(const FString *) into x8
-#define CREATE_WIDGET 0x4cfbe80u    // UWidgetBlueprintLibrary::Create(world context, class, owning player)
-#define PANEL_ADD 0x4c79470u        // UPanelWidget::AddChild(content) -> UPanelSlot *
-#define CANVAS_SLOT_SIZE 0x4c79fb0u // UCanvasPanelSlot::SetSize(slot, s0 width, s1 height)
-#define CANVAS_ADD 0x4c79370u       // UCanvasPanel::AddChildToCanvas(canvas, content) -> UCanvasPanelSlot *
-#define CANVAS_LAYOUT 0x4c79b10u    // UCanvasPanelSlot::SetLayout(slot, const FAnchorData *): offsets, anchors, alignment
-#define SCROLL_BAR 0x22bf610u       // the scroll box: puts its bar where its content's translation is
-#define WIDGET_TRANSFORM 0x4cc8420u // UWidget: hands its render transform (+0x90) to its Slate widget
-#define WIDGET_PREPASS 0x4ccc170u   // UWidget::ForceLayoutPrepass: its desired size from what it shows now
-#define WIDGET_DESIRED 0x4ccc330u   // UWidget::GetDesiredSize -> s0 width, s1 height
-#define WIDGET_SET_CLIPPING 0x4cca170u   // UWidget::SetClipping(widget, EWidgetClipping): +0xc2 and its Slate widget
-#define GMALLOC 0x98a0340u          // FMalloc *GMalloc; vtable +0x18 Malloc(size, align)
-#define OBJ_CHUNKS 0x98d75f0u       // GUObjectArray: chunks of 64K items of 0x18 bytes
+#define SET_PLAYER 0x249ea00u       // USettingsMenuWidget vtable +0x500 (field path only); tells the list from other widgets
+#define SET_CLOSE 0x21ee0f0u        // vtable +0x4f0 of many widgets: stores the close callback; the page's last open step
+#define LIST_INPUT 0x249aad0u       // USettingsMenuWidget's input handler (list, code), every code's delegate
+#define MENU_CLOSED 0x28fe680u      // UGameMenuPresenter's callback when its open page closes (presenter, FName, int)
+#define MENU_TICK 0x28ff340u        // UGameMenuPresenter vtable slot 92: its per-frame update
+#define LIST_FOCUS 0x2492980u       // USettingsMenuWidget: unfocus the row at +0x544, focus the one at +0x540, scroll
+#define MENU_FINISH 0x2900f30u      // UGameMenuPresenter: what its close callback runs when +0x179 is set
+#define MENU_LEAVE 0x28fe8f0u       // UGameMenuPresenter: leaves the open page
+#define MENU_STATE 0x28ff110u       // UGameMenuPresenter: its state (presenter, state, ...)
+#define MAP_ADD 0x24a3340u          // TMap<int32, delegate>::FindOrAdd (map, key, const key *, 0) -> index
+#define DELEGATE_BIND 0x24a30f0u    // binds a map entry's delegate to LIST_INPUT (entry, list, code)
+#define ARROW_LEFT 0x22a8f10u       // the value widget's left arrow animation
+#define ARROW_RIGHT 0x22a8fd0u      // the value widget's right arrow animation
+#define VALUE_ARROWS 0x22a93b0u     // the value widget: arrows shown or not (value, enabled), as main+0x248f7a0 greys a row
+#define VALUE_ENABLE 0x22a9660u     // the value widget: its box's enabled or greyed animation (value, enabled)
+#define ROW_INIT 0x2462840u         // UBattlePaScrollListText: finds its label and value widgets by name
+#define TEXT_SET 0x2d5eb00u         // the Carrot text block's SetText (block, const FText *), as the Settings list sets its texts
+#define TEXT_FROM_STRING 0x367dff0u // FText::FromString(const FString *) into x8
+#define CREATE_WIDGET 0x4cfb770u    // UWidgetBlueprintLibrary::Create(world context, class, owning player)
+#define PANEL_ADD 0x4c78d60u        // UPanelWidget::AddChild(content) -> UPanelSlot *
+#define CANVAS_SLOT_SIZE 0x4c798a0u // UCanvasPanelSlot::SetSize(slot, s0 width, s1 height)
+#define CANVAS_ADD 0x4c78c60u       // UCanvasPanel::AddChildToCanvas(canvas, content) -> UCanvasPanelSlot *
+#define CANVAS_LAYOUT 0x4c79400u    // UCanvasPanelSlot::SetLayout(slot, const FAnchorData *): offsets, anchors, alignment
+#define SCROLL_BAR 0x22bf370u       // the scroll box: puts its bar where its content's translation is
+#define WIDGET_TRANSFORM 0x4cc7d10u // UWidget: hands its render transform (+0x90) to its Slate widget
+#define WIDGET_PREPASS 0x4ccba60u   // UWidget::ForceLayoutPrepass: its desired size from what it shows now
+#define WIDGET_DESIRED 0x4ccbc20u   // UWidget::GetDesiredSize -> s0 width, s1 height
+#define WIDGET_SET_CLIPPING 0x4cc9a60u   // UWidget::SetClipping(widget, EWidgetClipping): +0xc2 and its Slate widget
+#define GMALLOC 0x989d340u          // FMalloc *GMalloc; vtable +0x18 Malloc(size, align)
+#define OBJ_CHUNKS 0x98d45f0u       // GUObjectArray: chunks of 64K items of 0x18 bytes
 #define WIDGET_SET_VISIBILITY 0x288u
 #define WIDGET_VISIBILITY 0xc3u
 #define WIDGET_CLIPPING 0xc2u       // UWidget::Clipping: the Settings list clips to its bounds (1)
@@ -278,8 +278,8 @@ static uint64_t make_widget(Cpu *c, uint64_t list, uint64_t sec, uint64_t cls) {
     return r;
 }
 
-// A row as main+0x2490980 makes one: ROW_INIT finds its label and value widgets and empties the choices; +0x4ec -1
-// has the value widget count its own choices (main+0x24632c0 passes it to the step).
+// A row as main+0x2490670 makes one: ROW_INIT finds its label and value widgets and empties the choices; +0x4ec -1
+// has the value widget count its own choices (main+0x2462fb0 passes it to the step).
 static uint64_t make_row(Cpu *c, uint64_t list, uint64_t sec, uint64_t cls) {
     uint64_t r = make_widget(c, list, sec, cls);
     if (!r) return 0;
@@ -327,7 +327,7 @@ static void wrap_help(const char *s, char *out, size_t cap, size_t width) {
     out[o] = 0;
 }
 
-// The help box (main+0x2490980's description class): a canvas, in it a canvas holding a spacer and the text (both
+// The help box (main+0x2490670's description class): a canvas, in it a canvas holding a spacer and the text (both
 // sized to their content) and the background image, whose slot has a fixed size of two lines of text.
 static uint64_t help_background(uint64_t d) {
     uint64_t tree = d ? rd64(d + 0x1e8) : 0, root = tree ? rd64(tree + 0x28) : 0, a[8], b[8];
@@ -876,21 +876,21 @@ static void footer_restore(Cpu *c, Page *p) {
 }
 
 // ---- prompts in the game's dialog
-// The game's own Settings page asks its revert question (main+0x249b990): a dialog request (DLG_NEW, 0x230 bytes;
+// The game's own Settings page asks its revert question (main+0x249b6d0): a dialog request (DLG_NEW, 0x230 bytes;
 // +0x3c the dialog type, +0x40 the callback its answer goes to, +0x1e0 the player) handed to the request bus. Our
 // prompts send the same request with our callback's list and put our message and buttons into the dialog widget once
 // it shows the request: the type is asked by that page alone and answered only through the callback the request
 // carries, so nothing else in the game acts on the answer. UCmnDialogWidget: +0x578 the overlay (its vertical box:
 // the message, a spacer, the box of four buttons), +0x570 the buttons in use, +0x590 the last button the cursor goes
 // down to (0 to 3), +0x5f0 the cursor, +0x5f4 the dialog type. A button answers with its +0x4f8 and +0x500 (we put our
-// ids in +0x500); B answers as the button the type keeps for cancel does, the second (main+0x23ad5d0 reads its index
+// ids in +0x500); B answers as the button the type keeps for cancel does, the second (main+0x23ad2c0 reads its index
 // from the type's row), so each prompt puts its way back there.
-#define DLG_NEW 0x1e63970u          // the dialog request's constructor
-#define DLG_BIND 0x249dff0u         // binds a result callback into the request's +0x40 (dest, functor)
-#define DLG_RESULT 0x249dfd0u       // the Settings list's result callback (list, answer +0x4f8, answer +0x500)
-#define DLG_BUS 0x93c1090u          // [[DLG_BUS]+0xa58]: the request bus; its vtable +0 takes a request
-#define DLG_DECIDE 0x23acc70u       // UCmnDialogWidget: answers with the button at +0x5f0 and closes
-#define DLG_TICK 0x23abc60u         // UCmnDialogWidget's per-frame update (widget, s0 seconds), its vtable +0x360 only
+#define DLG_NEW 0x1e63b10u          // the dialog request's constructor
+#define DLG_BIND 0x249db90u         // binds a result callback into the request's +0x40 (dest, functor)
+#define DLG_RESULT 0x249db70u       // the Settings list's result callback (list, answer +0x4f8, answer +0x500)
+#define DLG_BUS 0x93be090u          // [[DLG_BUS]+0xa58]: the request bus; its vtable +0 takes a request
+#define DLG_DECIDE 0x23ac960u       // UCmnDialogWidget: answers with the button at +0x5f0 and closes
+#define DLG_TICK 0x23ab950u         // UCmnDialogWidget's per-frame update (widget, s0 seconds), its vtable +0x360 only
 #define DLG_TYPE 91                 // the type of the game's Settings page's revert question
 #define DLG_ID 100                  // our buttons' answers: DLG_ID + the button
 enum { ASK_NONE, ASK_LEAVE, ASK_KEEP, ASK_FAILED };
@@ -922,9 +922,9 @@ static void ask(Cpu *c, uint64_t list, int kind) {
         return;
     }
     rt_call(c, g_base + DLG_NEW, 1, req);
-    wr8(req + 0x3c, DLG_TYPE), wr8(req + 0x130, 1), wr8(req + 0x175, 2);   // as main+0x249b990 sets them
+    wr8(req + 0x3c, DLG_TYPE), wr8(req + 0x130, 1), wr8(req + 0x175, 2);   // as main+0x249b6d0 sets them
     wr32(req + 0x1e0, rd32(list + 0x3c4));
-    // The functor main+0x249dff0 copies: the function, its this-adjustment, the object.
+    // The functor main+0x249db90 copies: the function, its this-adjustment, the object.
     uint64_t f[3] = {g_base + DLG_RESULT, 0, list};
     rt_call(c, g_base + DLG_BIND, 2, req + 0x40, (uint64_t)(uintptr_t)f);
     rt_call(c, rd64(rd64(bus)), 2, bus, req);
@@ -1212,7 +1212,7 @@ static void leave(Cpu *c, Page *p) {
 }
 
 // vtable +0x4f0 (widget, callback): stores the callback run when the page closes. The game's Settings page calls it
-// last when it opens, in the field (main+0x249bb10's path) and on the title screen (main+0x2901e30's); other widgets
+// last when it opens, in the field (main+0x249b8e0's path) and on the title screen (main+0x2901720's); other widgets
 // share the function, so the Settings list is told by its vtable +0x500.
 static void set_close(Cpu *c) {
     uint64_t list = c->x[0];
@@ -1341,7 +1341,7 @@ static void list_input(Cpu *c) {
 }
 
 // UGameMenuPresenter's close callback: for our page, the game's step for its Settings page (state 3) without the
-// write of the page's rows into the game's settings (main+0x249bc90).
+// write of the page's rows into the game's settings (main+0x249ba60).
 static void menu_closed(Cpu *c) {
     uint64_t gm = c->x[0], w = rd64(gm + 0x90), list = w ? rd64(w + 0x4e0) : 0;
     Page *p = list ? page_of(list) : NULL;
@@ -1349,7 +1349,7 @@ static void menu_closed(Cpu *c) {
         __attribute__((musttail)) return menu_closed_original(c);
     }
     leave(c, p);
-    wr8(list + 0x4e8, 4);   // main+0x249a370: the page is closing
+    wr8(list + 0x4e8, 4);   // main+0x249a0b0: the page is closing
     if (rd8(gm + 0x179)) rt_call(c, g_base + MENU_FINISH, 1, gm);
     rt_call(c, g_base + MENU_LEAVE, 1, gm);
     wr32(gm + 0x78, 4);
@@ -1413,7 +1413,7 @@ static int reroute(uint32_t off, GuestFn fn, GuestFn *orig) {
     return 0;
 }
 
-// Called by game_settings_install once it has checked the module is v2.0.0's main.
+// Called by game_settings_install once it has checked the module is v2.0.1's main.
 int settings_page_install(uint64_t base) {
     g_base = base;
     if (!reroute(SET_CLOSE, set_close, &set_close_original) || !reroute(LIST_INPUT, list_input, &list_input_original) ||

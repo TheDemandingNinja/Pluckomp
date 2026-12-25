@@ -6,6 +6,10 @@
 // tools/build_game.py; put the release's prebuilt translator beside the game; stage the new files and commit them
 // through update.journal. Update: the newest GitHub release, its release.json, the launcher zip checked against it,
 // unpacked into versions/<new>/; then the install's steps from that version, with the new launcher in the journal.
+//
+// Pluckomp builds one version of the game, the target of versions/<version>/game.json. A game of another version that is
+// installed (2.0.0, from before the move to 2.0.1) stays playable until an install of the target is committed; then its
+// data in work/ is deleted (remove_outdated).
 #include "launcher.h"
 
 #include <stdio.h>
@@ -140,13 +144,30 @@ typedef struct {
     double romfs_bytes;
 } Game;
 
+// The version of every game installed by a launcher that wrote no game/game-version.txt (up to 0.4.1).
+#define UNMARKED_VERSION 327680L
+
+// The name players know a version of the game by.
+static const char *version_name(long v, char *out, size_t cap) {
+    if (v == 0) str_copy(out, cap, "1.0.0");
+    else if (v == 65536) str_copy(out, cap, "1.0.1");
+    else if (v == 327680) str_copy(out, cap, "2.0.0");
+    else if (v == 393216) str_copy(out, cap, "2.0.1");
+    else snprintf(out, cap, "v%ld", v);
+    return out;
+}
+
+// versions/<ver>/game.json. Its target is the version Pluckomp builds. The fields beside it name 2.0.0 for the launchers
+// up to 0.4.1, which read only those when they install a newer release (tools/retired.py); a game.json without a target
+// is from such a release.
 static int read_game(const char *ver, Game *g) {
     char *text = read_file(P("versions/%s/game.json", ver), NULL);
     Json *j = text ? json_parse(text) : NULL;
     free(text);
     memset(g, 0, sizeof *g);
     const char *b = json_str(j, "base_id"), *u = json_str(j, "update_id"), *d = json_str(j, "display");
-    Json *v = json_get(j, "version"), *r = json_get(j, "romfs_bytes");
+    Json *v = json_get(j, "version"), *r = json_get(j, "romfs_bytes"), *t = json_get(j, "target");
+    if (t) d = json_str(t, "display"), v = json_get(t, "version"), r = json_get(t, "romfs_bytes");
     if (!b || !u || !d || !v) {
         json_free(j);
         return fail("versions/%s/game.json is missing or damaged; unzip the release again", ver);
@@ -324,6 +345,46 @@ static void cleanup_versions(void) {
     SDL_free(list);
 }
 
+int tasks_installed(void) { return file_exists(P("game/" GAME_EXE)); }
+
+// The version of the installed game: game/game-version.txt, which the journal puts beside it.
+static long installed_version(void) {
+    char *text = read_file(P("game/game-version.txt"), NULL);
+    long v = text ? atol(text) : 0;
+    free(text);
+    return v > 0 ? v : UNMARKED_VERSION;
+}
+
+// Brings what the window says about the installed game up to date.
+static void refresh_game(void) {
+    Game g;
+    char *text = read_file(P("versions/%s/game.json", g_version), NULL);   // read_game fails the task without it
+    int have = text && !read_game(g_version, &g), installed = tasks_installed();
+    free(text);
+    long v = installed ? installed_version() : 0;
+    SDL_LockMutex(g_status.mu);
+    str_copy(g_status.target, sizeof g_status.target, have ? g.display : "");
+    g_status.game[0] = 0;
+    if (installed) version_name(v, g_status.game, sizeof g_status.game);
+    g_status.outdated = have && installed && v != g.version;
+    SDL_UnlockMutex(g_status.mu);
+}
+
+// The data work/ holds for a 2.0.0 game: its unpacked files, generated C and build. Deleted once the target is
+// installed; the player's own files and the saves are elsewhere.
+static void remove_outdated(const Game *g) {
+    if (!tasks_installed() || installed_version() != g->version || g->version == UNMARKED_VERSION) return;
+    char dirs[3][PATH_CAP];
+    str_copy(dirs[0], PATH_CAP, P("work/extract/%s/v%ld", g->update_id, UNMARKED_VERSION));
+    str_copy(dirs[1], PATH_CAP, P("work/generated/%s-v%ld", g->update_id, UNMARKED_VERSION));
+    str_copy(dirs[2], PATH_CAP, P("work/build/%s-v%ld", g->update_id, UNMARKED_VERSION));
+    for (int i = 0; i < 3; i++) {
+        if (!dir_exists(dirs[i])) continue;
+        ui_log("removing the old game's data: %s", dirs[i]);
+        if (remove_tree(dirs[i])) launcher_log("cannot remove all of %s; the next start tries again", dirs[i]);
+    }
+}
+
 void tasks_startup(void) {
     g_status.mu = SDL_CreateMutex();
     launcher_log("Pluckomp launcher %s in %s", PLUCKOMP_VERSION, g_dir);
@@ -341,10 +402,12 @@ void tasks_startup(void) {
     remove_old_files(P("game"));
     cleanup_versions();
     if (replaced > 0) g_status.restart = 1;
-    launcher_log("version in use: %s", g_version);
+    refresh_game();
+    Game g;
+    if (g_status.target[0] && !read_game(g_version, &g)) remove_outdated(&g);   // an install killed after its commit
+    launcher_log("version in use: %s, game %s (Pluckomp builds %s)", g_version, g_status.game[0] ? g_status.game : "none",
+                 g_status.target);
 }
-
-int tasks_installed(void) { return file_exists(P("game/" GAME_EXE)); }
 
 // ---- downloads
 
@@ -484,6 +547,25 @@ static int ensure_dlss(void) {
 
 static void zip_progress(uint64_t done, uint64_t total) {
     if (total) set_frac((float)((double)done / (double)total));
+}
+
+// The folder of ver's toolchain when it is unpacked: 1, else 0.
+static int have_toolchain(const char *ver, char *tc, size_t cap) {
+    char *text = read_file(P("versions/%s/toolchain.json", ver), NULL);
+    Json *j = text ? json_parse(text) : NULL;
+    free(text);
+    const char *id = json_str(j, "id");
+    int ok = 0;
+    if (id) {
+        char name[TC_NAME_CAP];
+        tc_name(name, id);
+        str_copy(tc, cap, P("toolchain/%s", name));
+        char *have = read_file(P("toolchain/%s/toolchain.id", name), NULL);
+        ok = have && !strncmp(have, id, strlen(id));
+        free(have);
+    }
+    json_free(j);
+    return ok;
 }
 
 static int ensure_toolchain(const char *ver, char *tc, size_t cap) {
@@ -729,6 +811,7 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
     char python[PATH_CAP];
     path_join(python, sizeof python, tc, PY_REL);
     argv[n++] = python;
+    if (strstr(script, "/versions/")) argv[n++] = "-B";   // scan_files: no __pycache__ in a release's folder
     argv[n++] = "-E";
     argv[n++] = "-s";
     argv[n++] = "-u";
@@ -741,7 +824,6 @@ static int run_py(const char *tc, const char *what, const char *script, const ch
     if (run_cmd(tc, argv, NULL, pk, romfs_bytes, t, watch, &code)) return -1;
     return code ? explain(what, code, t) : 0;
 }
-
 
 
 // ---- install
@@ -816,6 +898,108 @@ static int write_extract_config(void) {
     return rc ? fail("cannot write work/extract.toml") : 0;
 }
 
+int tasks_can_scan(void) {
+    char tc[PATH_CAP];
+    return g_settings.base[0] && g_settings.keys[0] && have_toolchain(g_version, tc, sizeof tc);
+}
+
+static void set_files(FilesState state, const char *fmt, ...) {
+    char text[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    SDL_LockMutex(g_status.mu);
+    g_status.files = state;
+    str_copy(g_status.files_text, sizeof g_status.files_text, text);
+    SDL_UnlockMutex(g_status.mu);
+    ui_log("game files: %s", text[0] ? text : "not known yet");
+}
+
+// Asks tools/extract.py --scan (of versions/<ver>) which game and updates the chosen files hold and says in g_status
+// whether g's version is there. It reads a list in each file, so it takes no longer than starting Python. Not a check
+// that fails a task: the caller decides. Leaves FILES_UNKNOWN when the tool cannot tell (a release without --scan).
+static FilesState scan_files(const char *ver, const char *tc, const Game *g) {
+    set_files(FILES_UNKNOWN, "");
+    mkdirs(P("work/src"));
+    char script[PATH_CAP], cfg[PATH_CAP];
+    str_copy(script, sizeof script, P("versions/%s/tools/extract.py", ver));
+    for (char *c = script; *c; c++)
+        if (*c == '\\') *c = '/';
+    str_copy(cfg, sizeof cfg, P("work/extract.toml"));
+    Tail t = {0};
+    int failed = write_extract_config() ||
+                 run_py(tc, "Reading the game files", script, (const char *[]){"--config", cfg, "--scan", NULL}, PK_NONE,
+                        g->romfs_bytes, &t, NULL);
+    if (failed) {   // what is wrong goes beside the files, not into the task's error
+        SDL_LockMutex(g_status.mu);
+        g_status.failed = 0;
+        g_status.error[0] = 0;
+        SDL_UnlockMutex(g_status.mu);
+    }
+    int base = 0;
+    long update = -1;
+    char bad[200] = "";
+    for (int i = 0; i < t.n; i++) {
+        char id[20];
+        long v;
+        if (sscanf(t.tail[i], "title %19s v%ld", id, &v) == 2) {
+            if (!strcmp(id, g->base_id)) base = 1;
+            else if (!strcmp(id, g->update_id) && v > update) update = v;
+        } else if (!strncmp(t.tail[i], "error: ", 7) && !bad[0]) str_copy(bad, sizeof bad, t.tail[i] + 7);
+    }
+    char name[32];
+    if (bad[0]) set_files(FILES_UNREADABLE, "%s", bad);
+    else if (failed && !base && update < 0) return FILES_UNKNOWN;
+    else if (!base) set_files(FILES_WRONG, "No Pikmin 4 base game in these files");
+    else if (update == g->version) set_files(FILES_RIGHT, "Update %s found", g->display);
+    else if (update > g->version)
+        set_files(FILES_WRONG, "%s is newer than Pluckomp supports: choose %s", version_name(update, name, sizeof name),
+                  g->display);
+    else if (update < 0) set_files(FILES_WRONG, "Update %s is missing: choose its file", g->display);
+    else
+        set_files(FILES_WRONG, "These files are %s: choose the %s update", version_name(update, name, sizeof name),
+                  g->display);
+    return g_status.files;
+}
+
+static int do_scan(void) {
+    Game g;
+    char tc[PATH_CAP];
+    if (read_game(g_version, &g)) return -1;
+    step(1, 1, "Reading the game files");
+    if (!have_toolchain(g_version, tc, sizeof tc)) {
+        set_files(FILES_UNKNOWN, "");
+        return 0;
+    }
+    scan_files(g_version, tc, &g);
+    return 0;
+}
+
+// Copies the saves aside before the first install of another version of the game, which may write them in a way the old
+// one cannot read. Every attempt makes it anew: after one that failed, the old game may have been played on.
+static int backup_saves(void) {
+    if (!tasks_installed()) return 0;
+    char name[32], dst[PATH_CAP], part[PATH_CAP + 16];
+    version_name(installed_version(), name, sizeof name);
+    str_copy(dst, sizeof dst, P("profile/backup-%s", name));
+    if (!dir_exists(P("profile/save"))) return 0;
+    snprintf(part, sizeof part, "%s.partial", dst);
+    remove_tree(part);
+    mkdirs(part);
+    static const char *const what[] = {"save", "save-tx", "account.uid"};   // runtime/fs_host.c
+    for (int i = 0; i < 3; i++) {
+        char from[PATH_CAP], to[PATH_CAP];
+        str_copy(from, sizeof from, P("profile/%s", what[i]));
+        path_join(to, sizeof to, part, what[i]);
+        if (dir_exists(from) ? copy_tree(from, to) : file_exists(from) ? copy_file(from, to) : 0)
+            return fail("cannot copy your saves to %s (out of disk space?). Nothing was changed", dst);
+    }
+    if (remove_tree(dst) || plat_rename(part, dst)) return fail("cannot rename %s", part);
+    ui_log("saves copied to profile/backup-%s", name);
+    return 0;
+}
+
 static int check_version(const Game *g) {
     char dir[PATH_CAP];
     str_copy(dir, sizeof dir, P("work/extract/%s/v%ld/manifest.json", g->update_id, g->version));
@@ -826,18 +1010,19 @@ static int check_version(const Game *g) {
     for (int i = 0; list && i < n; i++) {
         if (strchr(list[i], '/') || strchr(list[i], '\\')) continue;
         size_t k = strlen(found);
-        snprintf(found + k, sizeof found - k, "%s%s", k ? ", " : "", list[i]);
+        char name[32];
+        snprintf(found + k, sizeof found - k, "%s%s", k ? ", " : "", version_name(atol(list[i] + 1), name, sizeof name));
     }
     SDL_free(list);
     if (found[0])
-        return fail("unsupported game version: the update files are %s; Pluckomp supports only %s (v%ld). Choose "
-                    "the %s update",
-                    found, g->display, g->version, g->display);
+        return fail("unsupported game version: your files are Pikmin 4 %s; Pluckomp supports only %s. Choose the %s "
+                    "update",
+                    found, g->display, g->display);
     if (!dir_exists(P("work/extract/%s", g->base_id)))
         return fail("the base game file holds no Pikmin 4 (title %s)", g->base_id);
-    return fail("no Pikmin 4 update among your files; Pluckomp needs the %s update (v%ld): choose its file as the "
-                "update, or a base game file with it merged in",
-                g->display, g->version);
+    return fail("no Pikmin 4 update among your files; Pluckomp needs the %s update: choose its file as the update, or a "
+                "base game file with it merged in",
+                g->display);
 }
 
 // What an install puts into game/ from the build, and what an update takes of the new launcher. On Linux the game
@@ -882,6 +1067,8 @@ static int build_and_install(const char *ver, int first, int total, const char *
 
     step(i++, total, "Checking the game files");
     kill_point("step:exefs");
+    if (scan_files(ver, tc, &g) == FILES_WRONG || g_status.files == FILES_UNREADABLE)
+        return fail("%s. Pluckomp supports only Pikmin 4 %s", g_status.files_text, g.display);
     int failed = run_py(tc, "Checking the game files", "tools/extract.py",
                         (const char *[]){"--config", cfg, "--no-romfs", NULL}, PK_NONE, g.romfs_bytes, &t, NULL);
     if (failed && !dir_exists(P("work/extract/%s/v%ld", g.update_id, g.version)) &&
@@ -922,15 +1109,22 @@ static int build_and_install(const char *ver, int first, int total, const char *
     step(i++, total, "Shader translator");
     kill_point("step:translator");
     // Prebuilt in the release: building it takes the .NET SDK and MSVC (docs/architecture.md, Launcher).
-    const char *xl = P("versions/%s/xlate/" XLATE_EXE, ver), *xid = P("versions/%s/xlate/pluckomp_xlate.id", ver);
+    char xl[PATH_CAP], xid[PATH_CAP];   // held over many P() calls, which reuse their buffers
+    str_copy(xl, sizeof xl, P("versions/%s/xlate/" XLATE_EXE, ver));
+    str_copy(xid, sizeof xid, P("versions/%s/xlate/pluckomp_xlate.id", ver));
     if (!file_exists(xl) || !file_exists(xid)) return fail("versions/%s/xlate/ has no translator; unzip the release again", ver);
     ui_log("translator from versions/%s/xlate", ver);
 
     step(i++, total, "Installing");
     kill_point("step:install");
+    if (tasks_installed() && installed_version() != g.version && backup_saves()) return -1;
     remove_tree(P("game/.stage"));
     remove_tree(P(".stage"));
     mkdirs(P("game/.stage"));
+    char mark[PATH_CAP], mark_text[32];
+    str_copy(mark, sizeof mark, P("work/game-version.txt"));
+    int mark_n = snprintf(mark_text, sizeof mark_text, "%ld\n", g.version);
+    if (write_file(mark, mark_text, (size_t)mark_n)) return fail("cannot write %s", mark);
     struct {
         char from[PATH_CAP], to[PATH_CAP];
     } files[16];
@@ -943,6 +1137,8 @@ static int build_and_install(const char *ver, int first, int total, const char *
     str_copy(files[nf++].to, PATH_CAP, "game/" XLATE_EXE);
     str_copy(files[nf].from, PATH_CAP, xid);
     str_copy(files[nf++].to, PATH_CAP, "game/pluckomp_xlate.id");
+    str_copy(files[nf].from, PATH_CAP, mark);
+    str_copy(files[nf++].to, PATH_CAP, "game/game-version.txt");
     if (launcher_stage) {
         for (int k = 0; LAUNCHER_FILES[k]; k++) {
             path_join(files[nf].from, PATH_CAP, launcher_stage, LAUNCHER_FILES[k]);
@@ -983,6 +1179,7 @@ static int build_and_install(const char *ver, int first, int total, const char *
     if (rc) return fail("cannot write update.journal");
     ui_log("committed version %s", ver);
     if (apply_journal() < 0) return -1;
+    remove_outdated(&g);
     mkdirs(P("profile"));
     return 0;
 }
@@ -1054,6 +1251,14 @@ static int do_update(void) {
     if (!tasks_installed()) {
         json_free(rel);
         return fail("install the game first; the update rebuilds an installed game");
+    }
+    // An update builds the target too. Files without it would stop it only after the download.
+    Game now;
+    char now_tc[PATH_CAP];
+    if (g_status.outdated && !read_game(g_version, &now) && have_toolchain(g_version, now_tc, sizeof now_tc) &&
+        scan_files(g_version, now_tc, &now) == FILES_WRONG) {
+        json_free(rel);
+        return fail("Pluckomp supports only Pikmin 4 %s. %s in Game files, then update", now.display, g_status.files_text);
     }
     // release.json names each asset's SHA-256; nothing downloaded is used before it matches.
     const char *manifest_url = asset_url(rel, "release.json");
@@ -1133,8 +1338,9 @@ static int do_play(void) {
     const char *args[48];
     int n = 0;
     char exefs[PATH_CAP], romfs[PATH_CAP], profile[PATH_CAP];
-    str_copy(exefs, sizeof exefs, P("work/extract/%s/v%ld/exefs", g.update_id, g.version));
-    str_copy(romfs, sizeof romfs, P("work/extract/%s/v%ld/romfs", g.update_id, g.version));
+    long v = installed_version();   // not the target's while an older game waits for the switch
+    str_copy(exefs, sizeof exefs, P("work/extract/%s/v%ld/exefs", g.update_id, v));
+    str_copy(romfs, sizeof romfs, P("work/extract/%s/v%ld/romfs", g.update_id, v));
     str_copy(profile, sizeof profile, P("profile"));
     mkdirs(profile);
     args[n++] = "--exefs", args[n++] = exefs, args[n++] = "--romfs", args[n++] = romfs;
@@ -1172,6 +1378,7 @@ static int do_play(void) {
 static const char *task_name(TaskKind k) {
     return k == TASK_INSTALL ? "install" : k == TASK_UPDATE ? "update" : k == TASK_CHECK ? "check"
            : k == TASK_DLSS  ? "dlss"
+           : k == TASK_SCAN  ? "scan"
                              : "play";
 }
 
@@ -1193,9 +1400,11 @@ int task_run(TaskKind kind) {
              : kind == TASK_UPDATE ? do_update()
              : kind == TASK_CHECK  ? do_check()
              : kind == TASK_DLSS   ? do_dlss()
+             : kind == TASK_SCAN   ? do_scan()
                                    : do_play();
     launcher_log("task %s %s", task_name(kind), rc ? "failed" : "done");
     if (rc) launcher_log("%s", g_status.error);
+    refresh_game();
     if (g_task_log) fclose(g_task_log);
     g_task_log = NULL;
     SDL_LockMutex(g_status.mu);

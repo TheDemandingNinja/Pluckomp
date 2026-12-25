@@ -3,9 +3,12 @@
 What Pikmin 4 v2.0.0 asks of the Switch OS and GPU driver, and how the host runtime answers it. Two runs:
 
 - `PLUCKOMP_TRACE=svc,host,ipc pluckomp.exe --boot`: from `nn::init::Start` to the game's first NVN call
-  (`nvnBootstrapLoader("nvnDeviceInitialize")` from main+0x60bc994, in UE4's NVN RHI bring-up).
+  (`nvnBootstrapLoader("nvnDeviceInitialize")` from main+0x60bc284, in UE4's NVN RHI bring-up).
 - `PLUCKOMP_TRACE=svc,ipc,gfx pluckomp.exe --frames 600`: on to the 600th present with the null renderer (about 23 s
   on a 16-thread desktop).
+
+The runs were made on 2.0.0. Pluckomp now builds 2.0.1, and the addresses given here are 2.0.1's. Its `sdk` and
+`subsdk0` are the same files and only `main` differs, which imports eight `nn::bcat` functions less.
 
 ## How the OS boundary is cut
 
@@ -107,7 +110,7 @@ once the game calls them.
 | Area | Overrides defined (file) | Answer | Still lifted, reaches a service when called |
 |---|---|---|---|
 | `nn::fs` | 45 (`fs_host.c`, `romfs.c`) | RomFS from the extracted directory, saves under the profile directory | none |
-| `nn::oe`, `applet`, `am` | 31 (`ov_system.c`, `ov_services.c`) | docked, focused, version 2.0.0; `ExecuteProgram` is a named fatal | none |
+| `nn::oe`, `applet`, `am` | 31 (`ov_system.c`, `ov_services.c`) | docked, focused, version 2.0.1; `ExecuteProgram` is a named fatal | none |
 | `nn::time` | 16 (`ov_system.c`) | host clock and zone | none |
 | `nn::account` | 11 (`ov_system.c`, `ov_services.c`) | one local user; no network service account | none |
 | `nn::aoc` | 4 (`ov_system.c`, `ov_services.c`) | no add-on content | none |
@@ -134,17 +137,17 @@ writes it into that texture with the back end's `WriteTexels` and fences the syn
 buffer mode (format 4, NV12) is kept. The audio decoder runs the library's own code: its `Configure` succeeds and no
 service is reached in 600 frames.
 
-The nifm hold needs one too. Pikmin 4's BCAT pre-sync runnable (constructed at main+0x206a6d0) stores its status 1
-after `FRunnableThread::Create` returns, while the thread's `Run` (main+0x206a830) submits a network request, polls
+The nifm hold needs one too. On 2.0.0 the game's BCAT pre-sync runnable stores its status 1
+after `FRunnableThread::Create` returns, while the thread's `Run` submits a network request, polls
 `IsNetworkRequestOnHold` every 10 ms and stores status 6 when the request resolves without a network. A request that
 resolved at once let `Run` finish first in most runs; status 1 then overwrote the 6 and the boot sequence waited in its
 `WaitPreSyncBCAT` state forever. On a console the request is an IPC round trip and stays on hold while nifm evaluates
-it, so the creator always stores first.
+it, so the creator always stores first. 2.0.1 no longer has that runnable; the hold stays, as a console does the same.
 
 ## Past the title, v2.0.0
 
 With input (Milestone 5) the run goes on. `runtime/game_state.c` logs the boot sequence's state as the game changes it
-(`game: boot sequence <State> at present N`): the sequence object's update (main+0x1f585e0) keeps the state as a u32 at
+(`game: boot sequence <State> at present N`): the sequence object's update (main+0x1f58780) keeps the state as a u32 at
 +0xd4, an index into the game's own state names (main's rodata, "OnStart, OnFirstBoot, ..., MenuTitle, Finish"), and
 is reached only through indirect calls, so its dispatch slot is pointed at a host wrapper.
 
@@ -187,7 +190,7 @@ on the way: `IHardwareOpusDecoder` command 8 (the cutscene voices), RomFS reads 
 (`romfs.c` now thaws the buffer as `fs_host.c` does; with the Vulkan back end the first pak read after the title was
 fatal), and a function-discovery fix in `recomp/gen.py` (an ADRP+ADD pair across an overwrite of the register made a
 start inside a function of main, and one of its jump-table targets was unreachable: `rt_dispatch: no function at guest
-pc main+0x585fc10` on leaving the title).
+pc main+0x585f500` on leaving the title).
 
 ## Audio, v2.0.0
 
@@ -234,7 +237,7 @@ at 15 ms and nothing was skipped or dropped. With the renderer playing, `title_a
 
 ### Wwise source volume and focus
 
-On v2.0.0, `recomp/patches.py` hooks the linear gain store in `CAkVPLSrcCbxNode::ComputeVolumeRays`.
+`recomp/patches.py` hooks the linear gain store in `CAkVPLSrcCbxNode::ComputeVolumeRays`.
 `runtime/audio_sdl.c` applies the percentage in `rt_wwise_gain` before Wwise distributes the source to its
 connections. The behavioral context points to the sound. Parent traversal follows the first output bus override
 and then that bus's ancestors. The music and NPC dialogue branches were identified from bank routing.

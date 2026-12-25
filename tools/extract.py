@@ -12,6 +12,9 @@ differences stop it).
 The RomFS is extracted for the newest version of each game only, since each copy is the full game data (11 GB for
 Pikmin 4). An update's RomFS is a BKTR patch, rebuilt on top of the base game's RomFS, so the base game must be among
 the inputs. --verify checks the RomFS against its IVFC hash tree before extracting.
+
+--scan extracts nothing: it reads the list of titles in each input and prints one line per game or update (scan). The
+launcher shows the player with it which version a file holds as soon as it is chosen.
 """
 
 import argparse
@@ -219,6 +222,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=ROOT / "config.local.toml")
     parser.add_argument("--no-romfs", action="store_true", help="extract ExeFS only")
     parser.add_argument("--force", action="store_true", help="extract again over a finished extraction")
+    parser.add_argument("--scan", action="store_true", help="only say which titles and versions the inputs hold")
     parser.add_argument("--verify", action="store_true", help="check the RomFS against its IVFC hashes first")
     args = parser.parse_args()
 
@@ -236,25 +240,12 @@ def main() -> int:
         return 2
     known = json.loads(HASHES.read_text(encoding="utf-8"))
 
-    ok = True
     opened: list[FileStorage] = []
-    titles: list[Title] = []
     try:
         # Open every input first: an update's RomFS is rebuilt from the base game in another file.
-        for path in inputs:
-            print(f"{path.name}")
-            try:
-                storage = FileStorage(path)
-                opened.append(storage)
-                files = open_container(storage)
-                tks = title_keys(files)
-                for meta in content_metas(files, keys, tks):
-                    print(f"  {meta.type_name} {meta.title_id:016X} v{meta.version}")
-                    if meta.type_name in EXTRACTED_TYPES:
-                        titles.append(Title(meta, files, tks, path.name))
-            except (FormatError, OSError) as e:
-                print(f"  error: {e}")
-                ok = False
+        titles, ok = open_titles(inputs, keys, opened, quiet=args.scan)
+        if args.scan:
+            return 0 if ok else 1
 
         newest: dict[int, int] = {}
         for t in titles:
@@ -265,6 +256,33 @@ def main() -> int:
         for storage in opened:
             storage.close()
     return 0 if ok else 1
+
+
+def open_titles(inputs: list[Path], keys: Keys, opened: list[FileStorage], quiet: bool) -> tuple[list[Title], bool]:
+    """The games and updates in the input files, and whether every file could be read. The files stay open, in opened.
+
+    quiet is --scan: the lines are then for the launcher (installer/src/tasks.c scan_files), one per title as
+    `title <title id> v<version> <type> <file name>`, and `error: <file name>: <why>` for a file that cannot be read."""
+    titles, ok = [], True
+    for path in inputs:
+        if not quiet:
+            print(f"{path.name}")
+        try:
+            storage = FileStorage(path)
+            opened.append(storage)
+            files = open_container(storage)
+            tks = title_keys(files)
+            for meta in content_metas(files, keys, tks):
+                if quiet:
+                    print(f"title {meta.title_id:016X} v{meta.version} {meta.type_name} {path.name}")
+                else:
+                    print(f"  {meta.type_name} {meta.title_id:016X} v{meta.version}")
+                if meta.type_name in EXTRACTED_TYPES:
+                    titles.append(Title(meta, files, tks, path.name))
+        except (FormatError, OSError) as e:
+            print(f"error: {path.name}: {e}" if quiet else f"  error: {e}")
+            ok = False
+    return titles, ok
 
 
 def extract_title(t: Title, titles: list[Title], newest: int, keys: Keys, work: Path, known: dict, args) -> bool:

@@ -1,4 +1,4 @@
-# Drives the PC Settings page from the title screen of Pikmin 4 v2.0.0, with an empty profile:
+# Drives the PC Settings page from the title screen of Pikmin 4 v2.0.1, with an empty profile:
 #   PLUCKOMP_SHOTS_DIR=<dir> pluckomp.exe --frames 3000 --profile <empty> --input-script tests/input/pc_settings.txt
 # Past the logo (A at 310), + opens the title's Options, Down moves to PC Settings (runtime/game_settings.c) and A
 # opens the page, which is the game's own Settings widgets with our rows (runtime/settings_page.c), a group at a time.

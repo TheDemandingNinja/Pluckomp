@@ -35,7 +35,9 @@ your display's resolution, with PC settings, a gamepad or keyboard, and saves of
 > **No game files are included, and none are downloaded.** You need your own legally obtained copy of *Pikmin 4*
 > and the keys of your own console. Instructions for obtaining those files will not be provided.
 >
-> Pluckomp targets *Pikmin 4* version **2.0.0** (title ID `0100B7C00933A800`): the base game plus the v2.0.0 update.
+> Pluckomp supports only *Pikmin 4* version **2.0.1** (title ID `0100B7C00933A800`): the base game plus the 2.0.1
+> update. Coming from 2.0.0? See [Moving to 2.0.1](installer/README.md#moving-from-200-to-201).
+>
 > The game is built from your files on your machine, so the result contains the game. It is for your own use. Do not
 > share it.
 
@@ -79,7 +81,7 @@ your display's resolution, with PC settings, a gamepad or keyboard, and saves of
 | **Graphics** | A GPU with a Vulkan 1.3 driver |
 | **Disk** | About 20 GB free in the install folder |
 | **Memory** | 4 GB free while building (8 GB or more builds much faster) |
-| **Game** | Your own *Pikmin 4* base game (NSP or XCI) and the **2.0.0** update (NSP); NSZ / XCZ must be decompressed |
+| **Game** | Your own *Pikmin 4* base game (NSP or XCI) and the **2.0.1** update (NSP or XCI); NSZ / XCZ must be decompressed |
 | **Keys** | `prod.keys` dumped from your own console |
 
 No Python, compiler or other tools are needed: the launcher downloads its own build tools from the release.
@@ -92,7 +94,7 @@ No Python, compiler or other tools are needed: the launcher downloads its own bu
    - Linux / Steam Deck: `Pluckomp-<version>-linux-x64.zip`
 2. **Unzip** it into an empty folder, where you want the game to live.
 3. **Start the launcher**: `Pluckomp.exe` on Windows, `Pluckomp` on Linux.
-4. **Choose your files**: open **Game files**, then press **Choose** next to *Base game*, *Update 2.0.0* and *Keys*.
+4. **Choose your files**: open **Game files**, then press **Choose** next to *Base game*, *Update 2.0.1* and *Keys*.
 5. **Install**: the launcher unpacks your game, translates its code to C and compiles it. The first install takes
    about 20 to 30 minutes on a 10-core machine.
 6. **Play**.

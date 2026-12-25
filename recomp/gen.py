@@ -69,6 +69,7 @@ from check_content import GENERATED_MARKER  # noqa: E402
 from layout import layout, write as write_layout  # noqa: E402
 from lifter import hx  # noqa: E402
 from module import Module  # noqa: E402
+from retired import retired  # noqa: E402
 
 TERMINATORS = ('b', 'br', 'ret', 'trap')
 MUSTTAIL = '__attribute__((musttail)) return'
@@ -855,6 +856,9 @@ def main():
                     help=f'lift every chunk, also those whose inputs match <mod>/{CACHE_FILE} (it is written anew); '
                          'so does the environment variable PLUCKOMP_LIFT_CACHE=0')
     args = ap.parse_args()
+    if name := retired(args.exefs):
+        print(f'Pikmin 4 {name} is no longer built: nothing to generate', file=sys.stderr)
+        return 0
     if args.exefs is None or args.out is None:
         exefs, name = default_exefs()
         if exefs is None and args.exefs is None:
@@ -883,6 +887,13 @@ def main():
         t = time.perf_counter()
         path = args.exefs / name
         mod = Module(name, path, base, 'c')
+        if patches.PATCHES.get(name):
+            wrong = patches.misfits(name, mod.nso)
+            print(f'{name}: {len(patches.PATCHES[name]) - len(wrong)} of {len(patches.PATCHES[name])} patches fit',
+                  file=sys.stderr, flush=True)
+            if wrong:
+                print(f'WARNING: {len(wrong)} patches of recomp/patches.py are for another version of the game and are '
+                      f'left out, first {name}+{wrong[0]:#x} (tools/port_addresses.py)', file=sys.stderr, flush=True)
         starts, dstats = discover(mod)
         est = estimate_sizes(mod, starts)
         abs_starts = mod.lo + starts * 4

@@ -37,7 +37,7 @@ filtering, full volume, 10% dead zones, normal stick directions and background m
   group, and leaving the page with changes asks Apply, Keep editing or Discard in the game's own dialog. A failed save
   says why and keeps the changes. The game keeps running behind the page, and nothing on it writes the game's save or
   the game's own settings.
-- The PC Settings button exists on v2.0.0 only, where the menus' offsets are known; another version logs one line
+- The PC Settings button exists on v2.0.1 only, where the menus' offsets are known; another version logs one line
   and keeps settings.ini and the environment variables.
 - The hidden debug actions remain opt-in. Developer switches for renderer experiments and scheduler behavior stay
   outside the player menu.

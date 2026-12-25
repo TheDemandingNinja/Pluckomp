@@ -728,7 +728,7 @@ static void check_got(void) {
     plat_aligned_free(c);
 }
 
-// The crash of issue 3: v2.0.0 main+0x8ca6d8 calls setjmp on an object and, when an array in the object is full,
+// The crash of issue 3: v2.0.1 main+0x8ca6d8 calls setjmp on an object and, when an array in the object is full,
 // longjmps out of itself and returns 0x40. The longjmp goes to the return address of the setjmp call, inside the
 // lifted function (runtime/dispatch.c rt_sj_land). Here it runs with a crafted object through main's PLT stubs and
 // the lifted sdk setjmp and longjmp: a full array takes the longjmp, an array with room gets one entry and returns 0.

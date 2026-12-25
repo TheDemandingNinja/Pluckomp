@@ -1,4 +1,4 @@
-// The measurement mode for frame rate work (Pikmin 4 v2.0.0 only; docs/building.md, "Measuring at another frame
+// The measurement mode for frame rate work (Pikmin 4 v2.0.1 only; docs/building.md, "Measuring at another frame
 // rate"): PLUCKOMP_MEASURE=FILE writes what chosen actors do, frame by frame, so runs at two frame rates can be
 // compared (tools/compare_trace.py). Nothing is installed and nothing is read from the game without it. It pairs with
 // PLUCKOMP_FPS_EXACT (frame_rate.c), whose clock the times are in, and "@" lines of an input script (input.c).
@@ -11,11 +11,11 @@
 //   measure_age counts the presents since then. It goes on while the actor does not tick, as behind a full-screen menu,
 //   so an input script can press its way through one.
 // - the enter, update, contact and exit functions of the state in which a Pikmin jumps onto Oatchi (vtable
-//   main+0x89c1c18): one line per call, for every Pikmin.
-// - the player controller's per-frame virtual (main+0x58ce2b0, as in debug_warp.c, which may have it first): a "cam" line
+//   main+0x89bfc18): one line per call, for every Pikmin.
+// - the player controller's per-frame virtual (main+0x58cdba0, as in debug_warp.c, which may have it first): a "cam" line
 //   with the view of its camera manager, in the game and in cutscenes: the place, the angles (pitch, yaw, roll) as the
 //   speed, the field of view as the result * 1000. The manager made it at the end of the last frame, whose time it gets.
-// - the tick of a level sequence's actor, main+0x501d9b0: a "seq" line with where its player is, in seconds, as x.
+// - the tick of a level sequence's actor, main+0x501d2a0: a "seq" line with where its player is, in seconds, as x.
 // A state holds its actor at +0x60, the number of its updates at +0xc8, and this one its parameters at +0x90, with a
 // weak pointer to the actor it jumps to at +0x14 (index, serial number).
 //
@@ -31,21 +31,21 @@
 #include "platform/platform.h"
 
 #define AI_TICK 0xe47800u
-#define PC_TICK 0x58ce2b0u
-#define SEQ_TICK 0x501d9b0u
+#define PC_TICK 0x58cdba0u
+#define SEQ_TICK 0x501d2a0u
 #define CAM_MGR 0x2c0u            // APlayerController::PlayerCameraManager
 #define VIEW_TARGET 0xfa0u        // APlayerCameraManager::ViewTarget: the actor, then at +0x10 its FMinimalViewInfo
 #define SEQ_PLAYER 0x250u         // ALevelSequenceActor::SequencePlayer
 #define SEQ_RATE 0x580u           // the player's position: the rate it counts in (two ints), the frame at +0x14, its part
-#define JUMP_ENTER 0x16d47f0u
-#define JUMP_UPDATE 0x16d5400u
-#define JUMP_CONTACT 0x16d6240u
-#define JUMP_EXIT 0x16d6610u
-#define NAME_POOL 0x98bd640u      // FNamePool, entry blocks at +0x28
-#define OBJ_CHUNKS 0x98d75f0u     // GUObjectArray: chunks of 64K items of 0x18 bytes
-#define OBJ_COUNT 0x98d7604u
-#define GAME_CONFIG 0x93d1570u    // the game's GameConfig object
-#define CHECK2 0x8218d6au         // "MyPlayerController" in UTF-16, as debug_warp.c debug_install checks
+#define JUMP_ENTER 0x16d4810u
+#define JUMP_UPDATE 0x16d5420u
+#define JUMP_CONTACT 0x16d6260u
+#define JUMP_EXIT 0x16d6630u
+#define NAME_POOL 0x98ba640u      // FNamePool, entry blocks at +0x28
+#define OBJ_CHUNKS 0x98d45f0u     // GUObjectArray: chunks of 64K items of 0x18 bytes
+#define OBJ_COUNT 0x98d4604u
+#define GAME_CONFIG 0x93ce570u    // the game's GameConfig object
+#define CHECK2 0x82179aau         // "MyPlayerController" in UTF-16, as debug_warp.c debug_install checks
 #define ACTOR_POS 0x16e0u
 #define ACTOR_VEL 0x16b8u
 #define ACTOR_AIR_FRAMES 0x1cd8u  // physics frames since ground contact
@@ -237,7 +237,7 @@ void measure_install(void) {
     static const char check[] = "MyPlayerController";
     int ok = !strcmp(m->name, "main") && CHECK2 + 64 < m->size;
     for (size_t i = 0; ok && i < sizeof check; i++) ok = ((const uint16_t *)(uintptr_t)(m->base + CHECK2))[i] == (uint8_t)check[i];
-    if (!ok) rt_fatal("measure: not the v2.0.0 main");
+    if (!ok) rt_fatal("measure: not the v2.0.1 main");
     g_out = fopen(path, "w");
     if (!g_out) rt_fatal("measure: cannot write %s", path);
     g_base = m->base;

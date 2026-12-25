@@ -6,8 +6,8 @@ makes stays in the folder it sits in. Design: docs/architecture.md, Launcher. Bu
 ## What you need
 
 - Windows 10 or 11, 64-bit, or Linux (a Steam Deck too) with glibc 2.38 or newer, with a Vulkan 1.3 graphics driver
-- Your own dump of *Pikmin 4*: the base game (NSP or XCI) and the **2.0.0** update (NSP), from a cartridge or the
-  eShop. A base game file with the 2.0.0 update merged in works too: leave *Update* empty. Other versions are not
+- Your own dump of *Pikmin 4*: the base game (NSP or XCI) and the **2.0.1** update (NSP or XCI), from a cartridge or
+  the eShop. A base game file with the 2.0.1 update merged in works too: leave *Update* empty. Other versions are not
   supported. NSZ / XCZ files must be decompressed first.
 - The keys dumped from your own console (`prod.keys`)
 - About 20 GB of free disk space in the folder you choose, and at least 4 GB of free memory while it builds (8 GB or
@@ -20,8 +20,8 @@ GitHub release.
 
 1. Download `Pluckomp-<version>-windows-x64.zip` from the project's GitHub Releases and unzip it into an empty folder.
 2. Run `Pluckomp.exe`.
-3. Open **Game files** in the sidebar, press **Choose** next to *Base game*, *Update 2.0.0* and *Keys* and pick your
-   files.
+3. Open **Game files** in the sidebar, press **Choose** next to *Base game*, *Update 2.0.1* and *Keys* and pick your
+   files. Once the build tools are there, the *Update* row says whether your files hold 2.0.1.
 4. Press **Install** (on that page, or the big yellow button). The launcher downloads its build tools (about 190 MB, checked against their SHA-256), unpacks
    the game data from your files, turns the game code into C and compiles it. The first install takes 20 to 30
    minutes on a 10-core machine, longer on smaller ones; the Home page shows each step and the end of its log.
@@ -30,8 +30,23 @@ GitHub release.
 The window works with the mouse, the keyboard (arrows, Enter, Escape, Q and E for tabs) or a gamepad (d-pad or left
 stick, A, B, the shoulder buttons for tabs).
 
-If a step fails, the window says which step and why: a missing or damaged keys file, a game version other than 2.0.0,
+If a step fails, the window says which step and why: a missing or damaged keys file, a game version other than 2.0.1,
 not enough disk space or memory. The whole log is in `logs/task.log`.
+
+## Moving from 2.0.0 to 2.0.1
+
+Pluckomp now supports only *Pikmin 4* 2.0.1. If you installed it with 2.0.0:
+
+1. Update Pluckomp as usual (**Check for updates**). You get the new launcher and keep your 2.0.0 game. It still
+   plays, but it gets no more fixes.
+2. Dump the 2.0.1 update from your own console.
+3. On the Home page press **Choose the 2.0.1 update** and pick its file. The launcher looks into it and says which
+   version it holds.
+4. Press **Install 2.0.1**. The game is built again, which takes as long as the first install.
+
+Your 2.0.0 game stays in place until the new one is ready. Your saves, settings and shader cache are kept, and a copy
+of the saves from before the move goes to `profile/backup-2.0.0/`. Once 2.0.1 is installed the launcher deletes the
+2.0.0 data and build in `work/`, about 14 GB. Until then both need room, so have about 20 GB free.
 
 ## Linux and Steam Deck
 
@@ -78,7 +93,7 @@ button that opens the profile folder.
 
 **Check updates** asks GitHub for the newest release. When there is one, the button becomes **Update to X**: the
 launcher downloads it, checks its SHA-256, rebuilds the game with the new code from the files you chose before and
-then replaces itself. Your saves (`profile/`) and the shader cache (`game/shader-cache/`) are kept. If an update is
+then replaces itself. A game that is still 2.0.0 is not rebuilt (see Moving from 2.0.0 to 2.0.1). Your saves (`profile/`) and the shader cache (`game/shader-cache/`) are kept. If an update is
 stopped half way (you close the launcher, the power goes), the version you had keeps working; the next start
 finishes an update that had already reached its last step.
 
@@ -98,7 +113,7 @@ finishes an update that had already reached its last step.
 | `Pluckomp.exe` (Linux: `Pluckomp`) | the launcher |
 | `launcher.toml` | your file choices, the update source and whether you downloaded DLSS |
 | `game/` | the game, its shader cache and its logs |
-| `profile/` | your saves |
+| `profile/` | your saves and settings; `backup-2.0.0/` is the copy made before the move to 2.0.1 |
 | `work/` | the unpacked game data, the generated C and the compiled objects (about 15 GB); needed to rebuild |
 | `versions/`, `toolchain/` | the launcher's code and build tools |
 | `logs/` | the launcher's logs |
