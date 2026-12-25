@@ -6,7 +6,7 @@ Version 2.0.1 of *Pikmin 4*, the only one supported, is recompiled whole. 2.0.0 
 the story on Windows and Linux, and 2.0.1 changes no code but `main`. There is Vulkan rendering at the window's resolution
 with FSR 1, experimental FSR 3.1 and DLSS, the game's audio and movies, saves, gamepad and keyboard input with
 remapping, PC Settings inside the game's own Options, and a launcher that builds the game from the player's files and
-updates it from GitHub Releases. The latest release is 0.4.1; what each release brought is in [releases/](releases/).
+updates it from GitHub Releases. The latest release is 0.4.2; what each release brought is in [releases/](releases/).
 
 Below is what comes next, by area. Open items with an issue name it.
 
