@@ -150,9 +150,14 @@ def chunk_files(gen, mod):
     return files
 
 
-def exefs_hashes(title, version):
-    """{file: sha256} of the ExeFS this build expects, from tools/data/exefs_hashes.json."""
-    data = json.loads((ROOT / 'tools' / 'data' / 'exefs_hashes.json').read_text())
+def exefs_hashes(title, version, exefs):
+    """{file: sha256} of the ExeFS this build expects: as tools/extract.py unpacked it, which also accepts intact dumps
+    that are not in tools/data/exefs_hashes.json; from that table when the ExeFS has no manifest beside it."""
+    manifest = exefs.parent / 'manifest.json'
+    if manifest.is_file():
+        data = {title: {str(version): json.loads(manifest.read_text(encoding='utf-8'))['exefs']}}
+    else:
+        data = json.loads((ROOT / 'tools' / 'data' / 'exefs_hashes.json').read_text())
     # main.npdm is left out: releases of one version differ in its signature, and runtime/boot.c check_npdm checks
     # the launch settings it reads (tools/extract.py METADATA_FILES).
     hashes = {n: h for n, h in data.get(title, {}).get(str(version), {}).items() if n != 'main.npdm'}
@@ -335,7 +340,7 @@ def main():
     extract = ROOT / 'build' / 'extract' / title / f'v{version}'
     paths = {'exefs': (args.exefs or extract / 'exefs').resolve(), 'romfs': (args.romfs or extract / 'romfs').resolve()}
     if not args.runtime_only:
-        write_if_changed(out / 'modules.c', module_glue(layout, list(mods), exefs_hashes(title, version), paths))
+        write_if_changed(out / 'modules.c', module_glue(layout, list(mods), exefs_hashes(title, version, paths['exefs']), paths))
     cpus = os.cpu_count() or 4
     jobs = args.jobs or max(1, min(cpus, int((free_ram() - 2 * 2**30) // JOB_MEM)))
     cc, cxx = tool('clang'), tool('clang++')

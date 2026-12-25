@@ -23,7 +23,8 @@ over in design. The game-specific half (patches, version tables, renderer quirks
 
 - Base game and update, NSP or XCI, plus the keys of the user's console, from `config.local.toml`.
 - Extract ExeFS (`main`, `sdk`, `subsdk*`) and RomFS into `build/`.
-- Verify the dump by SHA-256 of each ExeFS module; record known-good hashes per game version in `tools/data/`.
+- Verify the dump by SHA-256 of each ExeFS module; record known-good hashes per game version in `tools/data/`. A module
+  that is not in the table is checked against its NCA's own hash tree, and only a damaged one is refused.
 
 ### 2. CPU: lift ARM64 to C (`recomp/`)
 

@@ -13,6 +13,8 @@ SIGNATURE_SPAN = {
 
 def read_ticket(data: bytes) -> tuple[bytes, bytes]:
     """Return (rights id, encrypted title key) of a common ticket."""
+    if len(data) < 4:
+        raise FormatError("ticket is truncated")
     sig_type = struct.unpack_from("<I", data, 0)[0]
     span = SIGNATURE_SPAN.get(sig_type)
     if span is None:

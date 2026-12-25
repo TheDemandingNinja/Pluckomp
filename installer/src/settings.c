@@ -100,7 +100,7 @@ int settings_save(const Settings *s, const char *path) {
                    "# Paths to your own files. The launcher passes the keys file's path to the tools and never\n"
                    "# copies, prints or uploads what is in it.\n\n[game]\n# Base game (NSP or XCI)\nbase = ");
     put_str(&b, s->base);
-    buf_printf(&b, "\n# Update files (NSP)\nupdates = [");
+    buf_printf(&b, "\n# Update files (NSP or XCI)\nupdates = [");
     for (int i = 0; i < s->update_count; i++) {
         if (i) buf_add(&b, ", ", 2);
         put_str(&b, s->updates[i]);

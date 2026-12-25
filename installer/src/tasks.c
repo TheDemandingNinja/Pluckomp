@@ -680,6 +680,8 @@ static int explain(const char *what, long long code, const Tail *t) {
         has(t, "winerror 112") || has(t, "disk full"))
         return fail("out of disk space on the launcher's drive: %.1f GB free. Free some space and try again",
                     (double)plat_free_disk(g_dir) / GIB);
+    if ((i = has(t, "damaged:")))
+        return fail("the update in your files is damaged (%s). Dump it again", strstr(t->tail[i - 1], "DAMAGED:") + 9);
     if ((i = has(t, "keys file is not usable")))
         return fail("%s", strstr(t->tail[i - 1], "the keys") ? strstr(t->tail[i - 1], "the keys") : t->tail[i - 1]);
     if ((i = has(t, "keys file")) || (i = has(t, "expected 'name = hex'")) || (i = has(t, "is not hex")))
@@ -688,9 +690,6 @@ static int explain(const char *what, long long code, const Tail *t) {
         return fail("a title key is missing (keys file or ticket): %s", t->tail[i - 1]);
     if ((i = has(t, "decompress")))
         return fail("%s", t->tail[i - 1]);
-    if ((i = has(t, "mismatch")))
-        return fail("the game files do not match the known-good dump of this version (%s). Dump them again",
-                    t->tail[i - 1]);
     if ((i = has(t, "error:")))
         return fail("%s failed (exit code %lld): %s", what, code, t->tail[i - 1]);
     return fail("%s failed (exit code %lld): %s", what, code, t->n ? t->tail[t->n - 1] : "no output");
@@ -878,8 +877,9 @@ static void toml_str(Buf *b, const char *v) {
     buf_add(b, "\"", 1);
 }
 
-// tools/extract.py reads its inputs from a config file; this one is written for each run from launcher.toml.
-static int write_extract_config(void) {
+// tools/extract.py reads its inputs from a config file; this one is written for each run from launcher.toml. [build] is
+// the update to extract whatever else the files hold; the extract.py of releases up to 0.4.1 does not look at it.
+static int write_extract_config(const Game *g) {
     Buf b = {0};
     buf_printf(&b, "# Written by the launcher from launcher.toml for tools/extract.py.\n[input]\nbase = ");
     toml_str(&b, g_settings.base);
@@ -892,7 +892,7 @@ static int write_extract_config(void) {
     toml_str(&b, g_settings.keys);
     buf_printf(&b, "\n\n[work]\ndir = ");
     toml_str(&b, P("work"));
-    buf_printf(&b, "\n");
+    buf_printf(&b, "\n\n[build]\ntitle = \"%s\"\nversion = %ld\n", g->update_id, g->version);
     int rc = write_file(P("work/extract.toml"), b.s, b.n);
     buf_free(&b);
     return rc ? fail("cannot write work/extract.toml") : 0;
@@ -928,7 +928,7 @@ static FilesState scan_files(const char *ver, const char *tc, const Game *g) {
         if (*c == '\\') *c = '/';
     str_copy(cfg, sizeof cfg, P("work/extract.toml"));
     Tail t = {0};
-    int failed = write_extract_config() ||
+    int failed = write_extract_config(g) ||
                  run_py(tc, "Reading the game files", script, (const char *[]){"--config", cfg, "--scan", NULL}, PK_NONE,
                         g->romfs_bytes, &t, NULL);
     if (failed) {   // what is wrong goes beside the files, not into the task's error
@@ -937,7 +937,7 @@ static FilesState scan_files(const char *ver, const char *tc, const Game *g) {
         g_status.error[0] = 0;
         SDL_UnlockMutex(g_status.mu);
     }
-    int base = 0;
+    int base = 0, right = 0;
     long update = -1;
     char bad[200] = "";
     for (int i = 0; i < t.n; i++) {
@@ -945,14 +945,18 @@ static FilesState scan_files(const char *ver, const char *tc, const Game *g) {
         long v;
         if (sscanf(t.tail[i], "title %19s v%ld", id, &v) == 2) {
             if (!strcmp(id, g->base_id)) base = 1;
-            else if (!strcmp(id, g->update_id) && v > update) update = v;
+            else if (!strcmp(id, g->update_id)) {
+                if (v == g->version) right = 1;
+                if (v > update) update = v;
+            }
         } else if (!strncmp(t.tail[i], "error: ", 7) && !bad[0]) str_copy(bad, sizeof bad, t.tail[i] + 7);
     }
     char name[32];
-    if (bad[0]) set_files(FILES_UNREADABLE, "%s", bad);
+    // Another version, or something unreadable, beside the right game and update does no harm.
+    if (base && right) set_files(FILES_RIGHT, "Update %s found", g->display);
+    else if (bad[0]) set_files(FILES_UNREADABLE, "%s", bad);
     else if (failed && !base && update < 0) return FILES_UNKNOWN;
     else if (!base) set_files(FILES_WRONG, "No Pikmin 4 base game in these files");
-    else if (update == g->version) set_files(FILES_RIGHT, "Update %s found", g->display);
     else if (update > g->version)
         set_files(FILES_WRONG, "%s is newer than Pluckomp supports: choose %s", version_name(update, name, sizeof name),
                   g->display);
@@ -1055,7 +1059,7 @@ static int build_and_install(const char *ver, int first, int total, const char *
     mkdirs(P("work"));
     if (sync_tree(P("versions/%s", ver), P("work/src"), &changed)) return fail("cannot sync work/src: %s", SDL_GetError());
     ui_log("work/src synced from versions/%s: %d files changed", ver, changed);
-    if (write_extract_config()) return -1;
+    if (write_extract_config(&g)) return -1;
 
     char exefs[PATH_CAP], romfs[PATH_CAP], gen[PATH_CAP], out[PATH_CAP], cfg[PATH_CAP];
     str_copy(exefs, sizeof exefs, P("work/extract/%s/v%ld/exefs", g.update_id, g.version));

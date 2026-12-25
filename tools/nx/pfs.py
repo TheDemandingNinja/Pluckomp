@@ -8,7 +8,9 @@ from .storage import Storage
 ENTRY_SIZES = {b"PFS0": 0x18, b"HFS0": 0x40}
 
 
-def read_partition(storage: Storage) -> dict[str, Storage]:
+def read_partition(storage: Storage, clip: bool = False) -> dict[str, Storage]:
+    """The files by name. clip: an entry that reaches past the end of the container is cut there instead of refused,
+    for an XCI's partitions, whose padding a trimmed image leaves out."""
     magic = storage.read(0, 4)
     entry_size = ENTRY_SIZES.get(magic)
     if entry_size is None:
@@ -24,5 +26,12 @@ def read_partition(storage: Storage) -> dict[str, Storage]:
         offset, size, name_offset = struct.unpack_from("<QQI", table, i * entry_size)
         end = strings.find(b"\0", name_offset)
         name = strings[name_offset:end if end >= 0 else len(strings)].decode("utf-8")
-        files[name] = storage.sub(data_start + offset, size)
+        start = data_start + offset
+        if clip:
+            start = min(start, storage.size)
+            size = min(size, storage.size - start)
+        elif start + size > storage.size:
+            raise FormatError(f"the file is cut short: {name} ends {start + size - storage.size:#x} bytes past its end. "
+                              "Copy or dump it again")
+        files[name] = storage.sub(start, size)
     return files

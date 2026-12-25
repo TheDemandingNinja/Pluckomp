@@ -120,12 +120,15 @@ BLOCK = 0x4000  # IVFC block size used by the builders
 
 
 def pfs0_section(image: bytes):
-    """(fs header, plain section): one SHA-256 layer (dummy) then the PFS0 at 0x200."""
+    """(fs header, plain section): the table of the PFS0's block hashes, then the PFS0. The last block is short."""
+    table = b"".join(hashlib.sha256(image[i:i + 0x1000]).digest() for i in range(0, len(image), 0x1000))
+    at = align(len(table), 0x200)
     fs = bytearray(0x200)
     fs[2], fs[3], fs[4] = 1, 2, 3
+    fs[0x8:0x28] = hashlib.sha256(table).digest()
     struct.pack_into("<II", fs, 0x8 + 0x20, 0x1000, 2)
-    struct.pack_into("<QQQQ", fs, 0x8 + 0x28, 0, 0x20, 0x200, len(image))
-    return fs, (bytes(0x200) + image).ljust(align(0x200 + len(image), 0x200), b"\0")
+    struct.pack_into("<QQQQ", fs, 0x8 + 0x28, 0, len(table), at, len(image))
+    return fs, (table.ljust(at, b"\0") + image).ljust(align(at + len(image), 0x200), b"\0")
 
 
 def romfs_section(image: bytes):
@@ -306,8 +309,16 @@ def game_and_update_files(keys: dict[str, bytes]) -> tuple[dict[str, bytes], dic
     return base, update
 
 
-def xci(files: dict[str, bytes], key_area: bool) -> bytes:
-    root = partition({"update": partition({}, b"HFS0"), "secure": partition(files, b"HFS0")}, b"HFS0")
+def damaged(files: dict[str, bytes]) -> dict[str, bytes]:
+    """The files with one bit of the program's ExeFS flipped, in the first module's data."""
+    name = next(n for n in files if n.endswith(".nca") and not n.endswith(".cnmt.nca"))
+    data = bytearray(files[name])
+    data[0xC00 + 0x200 + 0x800] ^= 1
+    return {**files, name: bytes(data)}
+
+
+def xci(files: dict[str, bytes], key_area: bool, update: bytes = partition({}, b"HFS0")) -> bytes:
+    root = partition({"update": update, "secure": partition(files, b"HFS0")}, b"HFS0")
     header = bytearray(0x200)
     header[0x100:0x104] = b"HEAD"
     struct.pack_into("<QQ", header, 0x130, 0xF000, 0x200)
@@ -332,12 +343,14 @@ class ExtractTest(unittest.TestCase):
     def tearDown(self):
         extract.HASHES = self._old_hashes
 
-    def run_extract(self, game: Path, *flags: str, updates: tuple[Path, ...] = ()) -> tuple[int, str]:
+    def run_extract(self, game: Path, *flags: str, updates: tuple[Path, ...] = (),
+                    build: int | None = None) -> tuple[int, str]:
         config = self.dir / "config.toml"
         work = (self.dir / "work").as_posix()
         listed = ", ".join(f"'{u.as_posix()}'" for u in updates)
         config.write_text(f"[input]\nbase = '{game.as_posix()}'\nupdates = [{listed}]\n"
-                          f"keys = '{self.keys_path.as_posix()}'\n[work]\ndir = '{work}'\n")
+                          f"keys = '{self.keys_path.as_posix()}'\n[work]\ndir = '{work}'\n" +
+                          (f"[build]\ntitle = '{PATCH_ID:016X}'\nversion = {build}\n" if build is not None else ""))
         out = io.StringIO()
         argv = sys.argv
         sys.argv = ["extract.py", "--config", str(config), *flags]
@@ -386,10 +399,33 @@ class ExtractTest(unittest.TestCase):
         code, log = self.run_extract(game, "--no-romfs")
         self.assertEqual(code, 0, log)
         self.assertIn("matches the known-good hashes", log)
-        self.hashes.write_text(json.dumps({f"{TITLE_ID:016X}": {str(VERSION): {**good, "sdk": "0" * 64}}}))
-        code, log = self.run_extract(game)
-        self.assertEqual(code, 1)
-        self.assertIn("MISMATCH sdk", log)
+        # An intact dump the table does not know is accepted, and its hashes are named; so is an unknown version.
+        table = {f"{TITLE_ID:016X}": {str(VERSION): {**good, "sdk": "0" * 64}}}
+        for known, note in ((table, "sdk differs from the known-good hash"), ({}, f"v{VERSION} is not in ")):
+            self.hashes.write_text(json.dumps(known))
+            for flags in (("--force",), ()):    # extracted now, and extracted before
+                code, log = self.run_extract(game, *flags)
+                self.assertEqual(code, 0, log)
+                self.assertIn(note, log)
+                self.assertIn("intact dump", log)
+
+    def test_a_damaged_dump_is_refused_until_a_good_one_is_chosen(self):
+        files = game_files(self.keys)
+        game = self.dir / "game.nsp"
+        good = {n: hashlib.sha256(c).hexdigest() for n, c in EXEFS.items()}
+        for known in ({f"{TITLE_ID:016X}": {str(VERSION): good}}, {}):
+            self.hashes.write_text(json.dumps(known))
+            game.write_bytes(partition(damaged(files)))
+            for _ in range(2):
+                code, log = self.run_extract(game, "--no-romfs", "--force")
+                self.assertEqual(code, 1, log)
+                self.assertIn("DAMAGED: the code of", log)
+            # The bad extraction is still in the work folder: it must not stand in for the new file.
+            game.write_bytes(partition(files))
+            code, log = self.run_extract(game, "--no-romfs")
+            self.assertEqual(code, 0, log)
+            self.assertIn("extracting again", log)
+            self.assertEqual((self.out_dir() / "exefs" / "main").read_bytes(), EXEFS["main"])
 
     def test_metadata_and_unbuilt_versions_may_differ(self):
         base, update = self.write_game_and_update()
@@ -400,14 +436,14 @@ class ExtractTest(unittest.TestCase):
                                            f"{PATCH_ID:016X}": {str(PATCH_VERSION): {**good_v2, "main.npdm": "5" * 64}}}))
         code, log = self.run_extract(base, "--no-romfs", updates=(update,))
         self.assertEqual(code, 0, log)
-        self.assertNotIn("MISMATCH", log)
+        self.assertNotIn("DAMAGED", log)
         self.assertIn("note: main.npdm differs", log)
         self.assertIn(f"v{VERSION}'s code is not built", log)
-        # The built version's code must match.
-        self.hashes.write_text(json.dumps({f"{PATCH_ID:016X}": {str(PATCH_VERSION): {**good_v2, "main": "6" * 64}}}))
-        code, log = self.run_extract(base, "--no-romfs", updates=(update,))
+        # The built version's code must be intact.
+        update.write_bytes(partition(damaged(game_and_update_files(self.keys)[1])))
+        code, log = self.run_extract(base, "--no-romfs", "--force", updates=(update,))
         self.assertEqual(code, 1)
-        self.assertIn("MISMATCH main", log)
+        self.assertIn("DAMAGED", log)
 
     def test_wrong_header_key_fails_without_printing_keys(self):
         game = self.dir / "game.nsp"
@@ -425,7 +461,7 @@ class ExtractTest(unittest.TestCase):
         container = extract.FileStorage(self._write(partition(files)))
         self.addCleanup(container.close)
         storage = extract.read_partition(container)
-        tks = extract.title_keys(storage)
+        tks = extract.title_keys(storage, extract.Keys.load(self.keys_path))
         program = next(n for n in storage if n.endswith(".nca") and not n.endswith(".cnmt.nca"))
         nx_nca = extract.Nca(storage[program], extract.Keys.load(self.keys_path), tks)
         data = nx_nca.data(nx_nca.sections[1])
@@ -486,6 +522,110 @@ class ExtractTest(unittest.TestCase):
         self.assertIn("error: bad.nsz: ", log)
         self.assertFalse((self.dir / "work").exists())
 
+    def assert_updated(self):
+        out = self.out_dir(PATCH_ID, PATCH_VERSION)
+        self.assertEqual((out / "exefs" / "main").read_bytes(), EXEFS_V2["main"])
+        for path, content in ROMFS_V2.items():
+            self.assertEqual((out / "romfs" / path).read_bytes(), content, path)
+
+    def test_xci_shapes(self):
+        base, update = game_and_update_files(self.keys)
+        junk = b"\xff" * 0x300     # a system update partition cut or emptied by a tool; never opened
+        merged = xci({**base, **update}, True, junk)
+        shapes = {
+            "merged": ({"merged.XCI": merged}, ()),
+            "padded": ({"padded.xci": merged + b"\xff" * 0x4000}, ()),
+            "update in an XCI, base in an NSP": ({"g.nsp": partition(base), "u.xci": xci(update, False)}, ("u.xci",)),
+            "swapped": ({"u.xci": xci(update, False), "g.xci": xci(base, True)}, ("g.xci",)),
+            "wrong and no extension": ({"game.nsp": xci(base, False), "update": partition(update)}, ("update",)),
+        }
+        for name, (files, updates) in shapes.items():
+            with self.subTest(name):
+                for file, data in files.items():
+                    (self.dir / file).write_bytes(data)
+                code, log = self.run_extract(self.dir / next(iter(files)), "--force",
+                                             updates=tuple(self.dir / u for u in updates), build=PATCH_VERSION)
+                self.assertEqual(code, 0, log)
+                self.assert_updated()
+        # Trimmed past the end: the secure partition's padding is gone, none of its files is.
+        image = bytearray(xci(update, False))
+        size_at = 0xF000 + 0x10 + 0x40 + 8      # the root's second entry: secure
+        struct.pack_into("<Q", image, size_at, struct.unpack_from("<Q", image, size_at)[0] + 0x10000)
+        (self.dir / "u.xci").write_bytes(image)
+        code, log = self.run_extract(self.dir / "g.nsp", "--force", updates=(self.dir / "u.xci",), build=PATCH_VERSION)
+        self.assertEqual(code, 0, log)
+        # A copy that stopped half way says so.
+        (self.dir / "u.xci").write_bytes(image[:-0x3000])
+        code, log = self.run_extract(self.dir / "g.nsp", "--scan", updates=(self.dir / "u.xci",), build=PATCH_VERSION)
+        self.assertEqual(code, 1)
+        self.assertIn("error: u.xci: the file is cut short", log)
+
+    def test_build_takes_its_version_among_others(self):
+        base, update = game_and_update_files(self.keys)
+        newer = title_files(self.keys, PATCH_ID, PATCH_VERSION * 2, 0x81, [pfs0_section(partition(EXEFS))])
+        other = title_files(self.keys, 0x0100BBBB00000000, 0, 0x80, [pfs0_section(partition(EXEFS))])
+        foreign = title_files({**self.keys, "header_key": os.urandom(32)}, 0x0100CCCC00000000, 0, 0x80,
+                              [pfs0_section(partition(EXEFS))])     # as with a key the player's console lacks
+        game = self.dir / "all.xci"
+        game.write_bytes(xci({**foreign, **newer, **other, **base, **update}, False))
+        junk = self.dir / "junk.nsp"
+        junk.write_bytes(b"x" * 64)
+        code, log = self.run_extract(game, "--scan", updates=(junk,), build=PATCH_VERSION)
+        self.assertIn(f"title {PATCH_ID:016X} v{PATCH_VERSION} Patch all.xci\n", log)
+        self.assertNotIn("0100BBBB", log)
+        self.assertIn("error: junk.nsp: this is not a Switch game file", log)
+        code, log = self.run_extract(game, updates=(junk,), build=PATCH_VERSION)
+        self.assertEqual(code, 0, log)
+        self.assert_updated()
+        extracted = sorted(p.parent.name + "/" + p.name for p in (self.dir / "work" / "extract").glob("*/*"))
+        self.assertEqual(extracted, [f"{PATCH_ID:016X}/v{PATCH_VERSION}"])
+        # A damaged copy of the update beside a good one
+        bad = self.dir / "bad.nsp"
+        bad.write_bytes(partition({**base, **damaged(update)}))
+        good = self.dir / "good.nsp"
+        good.write_bytes(partition(update))
+        code, log = self.run_extract(bad, "--force", updates=(good,), build=PATCH_VERSION)
+        self.assertEqual(code, 0, log)
+        self.assert_updated()
+
+    def test_title_key_from_title_keys_and_untidy_keys_file(self):
+        files = game_files(self.keys)
+        tik = next(n for n in files if n.endswith(".tik"))
+        rid, key = extract.read_ticket(files[tik])
+        personal = bytearray(files[tik])
+        personal[4 + 0x13C + 0x141] = 1
+        game = self.dir / "game.nsp"
+        lines = self.keys_path.read_text()
+        for name, change in (("no ticket", None), ("personalized ticket", bytes(personal)), ("empty ticket", b"")):
+            with self.subTest(name):
+                game.write_bytes(partition({n: change if n == tik else c for n, c in files.items()
+                                            if n != tik or change is not None}))
+                (self.dir / "title.keys").unlink(missing_ok=True)
+                code, log = self.run_extract(game, "--scan")
+                self.assertEqual(code, 1)
+                self.assertIn(f"no title key for rights id {rid.hex()}", log)
+                (self.dir / "title.keys").write_text(f"{rid.hex().upper()} = {key.hex()}\n")
+                code, log = self.run_extract(game, "--force")
+                self.assertEqual(code, 0, log)
+                self.assert_extracted()
+        for encoding in ("utf-8-sig", "utf-16"):
+            self.keys_path.write_text("Keys of my console\nbroken = xyz\n" + lines, encoding=encoding)
+            code, log = self.run_extract(game, "--force")
+            self.assertEqual(code, 0, log)
+        self.keys_path.write_bytes(files[tik])
+        code, log = self.run_extract(game)
+        self.assertEqual(code, 2)
+        self.assertIn("error: the keys file is not usable: the keys file prod.keys has no header_key", log)
+
+    def test_compressed_input_is_named_at_once(self):
+        files = {n.replace(".nca", ".ncz") if not n.endswith(".cnmt.nca") else n: c
+                 for n, c in game_files(self.keys).items()}
+        game = self.dir / "game.nsz"
+        game.write_bytes(partition(files))
+        code, log = self.run_extract(game, "--scan")
+        self.assertEqual(code, 1)
+        self.assertIn("decompress it to NSP or XCI first", log)
+
     def test_update_without_base_game_fails(self):
         _, update = self.write_game_and_update()
         code, log = self.run_extract(update)
@@ -496,8 +636,8 @@ class ExtractTest(unittest.TestCase):
         container = extract.FileStorage(self._write(partition(game_files(self.keys))))
         self.addCleanup(container.close)
         files = extract.read_partition(container)
-        tks = extract.title_keys(files)
-        meta = extract.content_metas(files, extract.Keys.load(self.keys_path), tks)[0]
+        tks = extract.title_keys(files, extract.Keys.load(self.keys_path))
+        meta = extract.content_metas(files, extract.Keys.load(self.keys_path), tks, [])[0]
         nx_nca = extract.program_nca(files, meta, extract.Keys.load(self.keys_path), tks)
         info = extract.romfs_section(nx_nca)
         self.assertEqual(nx_nca.verify_ivfc(info), 0)

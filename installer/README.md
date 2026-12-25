@@ -7,8 +7,9 @@ makes stays in the folder it sits in. Design: docs/architecture.md, Launcher. Bu
 
 - Windows 10 or 11, 64-bit, or Linux (a Steam Deck too) with glibc 2.38 or newer, with a Vulkan 1.3 graphics driver
 - Your own dump of *Pikmin 4*: the base game (NSP or XCI) and the **2.0.1** update (NSP or XCI), from a cartridge or
-  the eShop. A base game file with the 2.0.1 update merged in works too: leave *Update* empty. Other versions are not
-  supported. NSZ / XCZ files must be decompressed first.
+  the eShop. A base game file with the 2.0.1 update merged in works too: leave *Update* empty. Trimmed XCIs, other
+  file names and other updates in the same files are fine. The build needs 2.0.1. NSZ / XCZ files must be decompressed
+  first.
 - The keys dumped from your own console (`prod.keys`)
 - About 20 GB of free disk space in the folder you choose, and at least 4 GB of free memory while it builds (8 GB or
   more makes the build much faster)

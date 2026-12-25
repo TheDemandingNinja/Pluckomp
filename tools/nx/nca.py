@@ -104,7 +104,8 @@ class Nca:
         if any(rights_id):
             encrypted = title_keys.get(rights_id)
             if encrypted is None:
-                raise FormatError(f"no ticket for rights id {rights_id.hex()} in the input")
+                raise FormatError(f"no title key for rights id {rights_id.hex()}: the file has no ticket that can be "
+                                  "used. Dump it again with a common ticket, or put your title.keys beside prod.keys")
             self._ctr_key = ecb_decrypt(keys.get(f"titlekek_{master:02x}"), encrypted)
         else:
             kind = KEY_AREA_KEYS.get(header[0x207])
@@ -184,6 +185,32 @@ class Nca:
                     progress(first + n, count)
             parent = bytes(data)
         return bad
+
+    def verify_sha256(self, info: SectionInfo) -> bool:
+        """Check a PFS0 section's hash layers, from the master hash in the fs header down to every data block. The
+        header hash of the section was checked when the NCA was opened. A short last block is hashed as it is."""
+        if info.hash_type != HASH_SHA256:
+            raise FormatError(f"section {info.index} has no SHA-256 hash layers")
+        section = self.open_section(info)
+        hash_data = info.fs_header[0x8:0x100]
+        block, layers = struct.unpack_from("<II", hash_data, 0x20)
+        if not block or not 2 <= layers <= 5:
+            raise FormatError(f"section {info.index}: {layers} SHA-256 hash layers of {block:#x}-byte blocks")
+        parent = hash_data[:0x20]
+        for layer in range(layers):
+            offset, size = struct.unpack_from("<QQ", hash_data, 0x28 + layer * 0x10)
+            span = block if layer else max(size, 1)     # the master hash covers the whole first table
+            if len(parent) < -(-size // span) * 0x20:
+                return False
+            table = bytearray()
+            for i in range(-(-size // span)):
+                piece = section.read(offset + i * span, min(span, size - i * span))
+                if hashlib.sha256(piece).digest() != parent[i * 0x20:(i + 1) * 0x20]:
+                    return False
+                if layer < layers - 1:
+                    table += piece
+            parent = bytes(table)
+        return True
 
     def data(self, info: SectionInfo, section: Storage | None = None) -> Storage:
         """The filesystem inside a section, past its hash layers: a PFS0 or a RomFS image.
