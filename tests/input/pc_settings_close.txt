@@ -1,0 +1,58 @@
+# Closes the field's whole Options menu from inside the PC Settings page, twice, and opens the page again each time
+# (issue 29), on Pikmin 4 v2.0.1 with a profile whose story is past the prologue (Continue lands in the field):
+#   pluckomp.exe --frames 3700 --profile <copy> --input-script tests/input/pc_settings_close.txt
+# A continues the story, - opens Options, four Downs and A open PC Settings (runtime/game_settings.c). - then closes the
+# menu while the page is open, which skips the page's own close (runtime/settings_page.c menu_close); the second time a
+# change waits for Apply. The third time B closes the page and then the menu. The log shows "settings_page: PC Settings
+# open" three times, "PC Settings closed with the menu" twice, "1 changed setting not applied, dropped" and "PC Settings
+# closed" once, and the run reaches its last frame with exit code 0. Without menu_close it stops with exit code 71.
+310-315 A
+370-375 A
+430-435 A
+490-495 A
+550-555 A
+1000-1004 A
+1060-1064 A
+1120-1124 A
+1180-1184 A
+1240-1244 A
+1300-1304 A
+1360-1364 A
+1420-1424 A
+1480-1484 A
+1540-1544 A
+1600-1604 A
+1660-1664 A
+1720-1724 A
+1780-1784 A
+1840-1844 A
+1900-1904 A
+1960-1964 A
+2200-2204 MINUS
+2300-2304 DOWN
+2340-2344 DOWN
+2380-2384 DOWN
+2420-2424 DOWN
+2460-2464 A
+2540 SHOT=close-1-page
+2560-2564 MINUS
+2640 SHOT=close-2-field
+2700-2704 MINUS
+2800-2804 DOWN
+2840-2844 DOWN
+2880-2884 DOWN
+2920-2924 DOWN
+2960-2964 A
+3020-3024 RIGHT
+3050 SHOT=close-3-page
+3070-3074 MINUS
+3200-3204 MINUS
+3300-3304 DOWN
+3340-3344 DOWN
+3380-3384 DOWN
+3420-3424 DOWN
+3460-3464 A
+3540 SHOT=close-4-page
+3560-3564 B
+3620-3624 B
+3680 SHOT=close-5-field

@@ -174,6 +174,8 @@ static void title_confirm(Cpu *c) {
 // handler sees five rows while the presenter's widget has nine buttons.
 static GuestFn pause_open_original, pause_step_original;
 static uint64_t g_pause_return;        // the presenter whose grid comes back from PC Settings
+// settings_page.c: the menu closed with PC Settings open, so the grid does not come back; it starts afresh next time.
+void game_settings_menu_closed(void) { g_pause_return = 0; }
 static int32_t *g_rows;                // PAUSE_ROWS' storage once grown to five rows (GMalloc), else NULL
 
 static void pause_add(Cpu *c, uint64_t w) {

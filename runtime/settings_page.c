@@ -57,6 +57,7 @@
 #define LIST_INPUT 0x249aad0u       // USettingsMenuWidget's input handler (list, code), every code's delegate
 #define MENU_CLOSED 0x28fe680u      // UGameMenuPresenter's callback when its open page closes (presenter, FName, int)
 #define MENU_TICK 0x28ff340u        // UGameMenuPresenter vtable slot 92: its per-frame update
+#define MENU_CLOSE 0x28ffae0u       // UGameMenuPresenter vtable slot 94: the whole menu closes, whatever page it shows
 #define LIST_FOCUS 0x2492980u       // USettingsMenuWidget: unfocus the row at +0x544, focus the one at +0x540, scroll
 #define MENU_FINISH 0x2900f30u      // UGameMenuPresenter: what its close callback runs when +0x179 is set
 #define MENU_LEAVE 0x28fe8f0u       // UGameMenuPresenter: leaves the open page
@@ -99,7 +100,7 @@
 #define CODE_Y 7
 
 static uint64_t g_base;
-static GuestFn set_close_original, list_input_original, menu_closed_original, menu_tick_original;
+static GuestFn set_close_original, list_input_original, menu_closed_original, menu_tick_original, menu_close_original;
 
 static uint64_t rd64(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
 static int32_t rd32(uint64_t a) { return *(const int32_t *)(uintptr_t)a; }
@@ -258,6 +259,7 @@ typedef struct {
 static Page g_pages[2];    // the field's Settings list and the title screen's
 static volatile int g_want;   // PC Settings was chosen: the next Settings page to open is ours
 
+void game_settings_menu_closed(void);   // game_settings.c
 void settings_page_request(void) { __atomic_store_n(&g_want, 1, __ATOMIC_RELEASE); }
 // Any thread: 1 while one of the game's Settings pages shows our rows. menu.c greys out the F1 panel's PC Settings
 // then, as the host page would edit the same changes.
@@ -1161,6 +1163,9 @@ static void enter(Cpu *c, uint64_t list) {
             return;
         }
     }
+    // What a menu closed over a prompt or an Apply left (menu_close): it would take this page's input or close it.
+    g_ask.ask = ASK_NONE, g_ask.w = 0, g_wait_apply = g_leave_after = g_leave_now = 0;
+    __atomic_store_n(&g_applied, 0, __ATOMIC_RELEASE);
     p->v = 0, p->map = 0;   // the first group
     show(c, p, 1);
     p->game_nsec = rd32(list + 0x5b0), p->game_nrows = rd32(list + 0x5e0), p->game_cursor = rd32(list + 0x540);
@@ -1206,6 +1211,10 @@ static void leave(Cpu *c, Page *p) {
     if (sb && p->heights && rd64(sb + 0x518) == p->heights) {
         wr64(sb + 0x518, p->game_heights), wr32(sb + 0x520, p->game_hnum), wr32(sb + 0x524, p->game_hmax);
         wr32(sb + 0x548, p->game_hcount), *(float *)(uintptr_t)(sb + 0x550) = p->game_htotal;
+    } else {
+        // The game empties the scroll box's heights each time it lays the list out (main+0x2492100), which frees the
+        // array it finds there. If that was ours it is gone, and enter makes another.
+        p->heights = 0;
     }
     wr32(p->list + 0x540, p->game_cursor), wr32(p->list + 0x544, p->game_cursor);
     __atomic_store_n(&p->active, 0, __ATOMIC_RELAXED);
@@ -1357,6 +1366,27 @@ static void menu_closed(Cpu *c) {
     rt_log("settings_page: PC Settings closed");
 }
 
+// The whole menu closes, which the game can do while a page is open, without the page's own close (menu_closed). For its
+// Settings page (state 3) it then writes the rows into the game's settings (main+0x249ba60) and keeps the widgets, so
+// our page leaves first. With our arrays left in, that would write our rows as the game's settings, and the next open
+// would free our item heights, which enter then wrote into: the heap was damaged and the game crashed later in an
+// allocation (issue 29). Changes not applied are dropped, as when the F1 panel's page closes; an Apply on its way to
+// the window thread keeps them.
+static void menu_close(Cpu *c) {
+    uint64_t gm = c->x[0], w = rd64(gm + 0x90), list = w ? rd64(w + 0x4e0) : 0;
+    Page *p = list ? page_of(list) : NULL;
+    if (p && p->active) {
+        Regs r;
+        regs_save(c, &r);
+        leave(c, p);
+        if (!g_wait_apply) settings_discard();
+        game_settings_menu_closed();
+        rt_log("settings_page: PC Settings closed with the menu");
+        regs_load(c, &r);
+    }
+    __attribute__((musttail)) return menu_close_original(c);
+}
+
 // L and R switch group, going round, as on the F1 panel's page: presses taken from input.c (so they follow the
 // player's bindings), acted on while the list takes input (+0x4e8 1) on a group with nothing else out.
 static void page_switch(Cpu *c, Page *p) {
@@ -1418,6 +1448,7 @@ int settings_page_install(uint64_t base) {
     g_base = base;
     if (!reroute(SET_CLOSE, set_close, &set_close_original) || !reroute(LIST_INPUT, list_input, &list_input_original) ||
         !reroute(MENU_CLOSED, menu_closed, &menu_closed_original) || !reroute(MENU_TICK, menu_tick, &menu_tick_original) ||
+        !reroute(MENU_CLOSE, menu_close, &menu_close_original) ||
         !reroute(DLG_RESULT, dlg_result, &dlg_result_original) || !reroute(DLG_TICK, dlg_widget_tick, &dlg_tick_original))
         return 0;
     return 1;

@@ -460,7 +460,9 @@ included, as `<name>.png` in `PLUCKOMP_SHOTS_DIR`.
 skips the intro movie and the opening cutscenes and has the first level in control by present 4000.
 `tests/input/load_save.txt` continues the story a `level_skip.txt` run saved (see Saves). `tests/input/pc_settings.txt`
 opens the PC Settings page from the title screen, works it with the keyboard alone (Q and E switch group), saves a shot
-of each group, Map controls and the leave prompt, and leaves without applying (its header says what the log shows). They expect what they were written for: `title_a.txt`,
+of each group, Map controls and the leave prompt, and leaves without applying (its header says what the log shows).
+`tests/input/pc_settings_close.txt` closes the field's menu from inside that page and opens it again (issue 29); it needs
+a copy of a profile whose story is past the prologue. They expect what they were written for: `title_a.txt`,
 `level_skip.txt` and `pc_settings.txt` an empty profile, `load_save.txt` one with that save, so give each check its own
 `--profile`. `pc_settings.txt` needs a window (not `--null-gfx`) for its shots:
 
