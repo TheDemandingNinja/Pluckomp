@@ -294,6 +294,8 @@ typedef struct {
     uint64_t frames;                                       // --frames N: exit 0 at the Nth present (0 = no limit)
     int null_gfx;                                          // --null-gfx: the null graphics back end (gfx_null.c)
     const char *shot;                                      // --shot PATH: the last present of --frames N as a PNG
+    const char *mods;                                      // --mods DIR: the player's mods (mods.c); NULL none
+    int no_mods;                                           // --no-mods: all of them off for this run
 } RtConfig;
 const RtConfig *rt_config(void);
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot

@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../runtime/mods_scan.h"
+
 #ifndef PLUCKOMP_VERSION
 #define PLUCKOMP_VERSION "0.0.0"
 #endif
@@ -152,7 +154,7 @@ FILE *plat_fopen_shared(const char *path, const char *mode);   // others may rea
 
 // ---- tasks.c: install, update, play
 
-typedef enum { TASK_NONE, TASK_INSTALL, TASK_UPDATE, TASK_CHECK, TASK_PLAY, TASK_DLSS, TASK_SCAN } TaskKind;
+typedef enum { TASK_NONE, TASK_INSTALL, TASK_UPDATE, TASK_CHECK, TASK_PLAY, TASK_DLSS, TASK_SCAN, TASK_MOD } TaskKind;
 
 // What the chosen game files hold (tasks.c scan_files). FILES_WRONG: read, without the version Pluckomp builds.
 typedef enum { FILES_UNKNOWN, FILES_RIGHT, FILES_WRONG, FILES_UNREADABLE } FilesState;
@@ -188,6 +190,7 @@ extern const char *g_game_args[32];   // extra arguments for the game (after -- 
 
 void tasks_startup(void);           // finish a journal, clean up, read current.txt
 int tasks_installed(void);          // game/GAME_EXE is there
+int tasks_game_has_mods(void);      // the installed game was built with mod support: Play may pass --mods
 int dlss_wanted(void);              // the player said yes to DLSS and the driver can run it
 int tasks_can_scan(void);           // files are chosen and the toolchain that reads them is there
 int task_start(TaskKind kind);      // on a thread; 0 when started
@@ -202,6 +205,7 @@ int relaunch(void);                 // start LAUNCHER_EXE from g_dir
 enum {
     ICON_PLAY, ICON_SPROUT, ICON_FOLDER, ICON_GEAR, ICON_REFRESH, ICON_DOWNLOAD, ICON_CHECK, ICON_LEFT, ICON_RIGHT,
     ICON_CLOSE, ICON_ALERT, ICON_INFO, ICON_KEY, ICON_CART, ICON_LAYERS, ICON_BACK,
+    ICON_UP, ICON_DOWN,
 };
 // The garden scene, w x h pixels at s pixels per logical unit (the window is 1280 x 720 units).
 SDL_Texture *art_background(SDL_Renderer *ren, int w, int h, float s);
@@ -228,6 +232,17 @@ void text_right(float rx, float cy, float size, SDL_Color c, const char *s);
 const char *text_fit(float size, const char *s, float max_w, int keep_end, char *buf, size_t cap);
 int text_wrap(float x, float baseline, float max_w, float size, float line_h, SDL_Color c, const char *s, int max_lines,
               int draw);
+
+// ---- mods.c: the mods folder and profile/mods.txt on the Mods page. All but mods_add_queued: the window's thread
+
+void mods_refresh(void);                  // reads both again
+const ModList *mods_list(void);
+int mods_switch(int i, int on);           // one mod, or all of them with i < 0; saved at once, 0 on success
+int mods_move(int i, int d);              // up (-1) or down (1); the same
+void mods_queue(const char *path);        // a .zip, folder or .pak to add with TASK_MOD; any thread
+int mods_waiting(void);                   // how many are queued
+// TASK_MOD: adds what is queued. added: their names; err: a line for each that was not, whose number it returns.
+int mods_add_queued(void (*progress)(uint64_t, uint64_t), char *added, size_t acap, char *err, size_t ecap);
 
 // ---- prefs.c: the game's PC settings (profile/settings.ini) on the Settings page; t is a tab, r a row of it
 

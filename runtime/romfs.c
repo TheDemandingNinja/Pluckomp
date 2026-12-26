@@ -1,12 +1,14 @@
 // The read-only RomFS: nn::fs::MountRom and the RomFS half of the nn::fs file calls (fs.h), served from the RomFS
 // directory tools/extract.py writes (build/extract/<title>/v<version>/romfs). The interface is TotK Recomp's
 // runtime/romfs.c (MIT); TotK reads a packed romfs.bin with an index, Pikmin 4 reads the extracted tree in place.
+// The player's mods (mods.c) lie over it: their files win over the game's and show in its folders.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "fs.h"
 #include "host.h"
+#include "mods.h"
 #include "platform/platform.h"
 #include "romfs_path.h"
 
@@ -56,19 +58,31 @@ uint32_t romfs_mount(const char *name) {
     return 0;
 }
 
-int romfs_host_path(const char *path, char *out, size_t n) {
-    if (!romfs_owns(path)) return 0;
+// The path inside the RomFS, "" for its root; NULL when path is not a valid one on the mount.
+static const char *rel_path(const char *path) {
+    if (!romfs_owns(path)) return NULL;
     const char *p = path + strlen(mount_name) + 1;
     while (*p == '/') p++;
-    if (*p && !romfs_path_valid_relative(p)) return 0;
-    return snprintf(out, n, "%s%s%s", root, *p ? "/" : "", p) < (int)n;
+    return *p && !romfs_path_valid_relative(p) ? NULL : p;
+}
+
+// The host path of the game's own file or folder at rel.
+static int game_path(const char *rel, char *out, size_t n) {
+    return snprintf(out, n, "%s%s%s", root, *rel ? "/" : "", rel) < (int)n;
+}
+
+// The host path of the file the game gets for rel, a mod's or its own.
+static int file_path(const char *rel, char *out, size_t n) {
+    const char *mod = mods_file(rel);
+    return (mod ? snprintf(out, n, "%s", mod) < (int)n : game_path(rel, out, n)) && plat_file_exists(out);
 }
 
 uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     if (!out) return FS_R_INVALID;
     if (mode != FS_OPEN_READ) return FS_R_UNSUPPORTED_OPEN;
     char p[PLAT_PATH_MAX];
-    if (!romfs_host_path(path, p, sizeof p) || !plat_file_exists(p)) {
+    const char *rel = rel_path(path);
+    if (!rel || !file_path(rel, p, sizeof p)) {
         fs_trace("missing", path);
         return FS_R_PATH_NOT_FOUND;
     }
@@ -128,11 +142,38 @@ void romfs_close(uint64_t h) {
 uint32_t romfs_entry_type(int *out, const char *path) {
     if (!out) return FS_R_INVALID;
     char p[PLAT_PATH_MAX];
-    if (!romfs_host_path(path, p, sizeof p)) return FS_R_PATH_NOT_FOUND;
-    if (plat_file_exists(p)) *out = FS_ENTRY_FILE;
-    else if (plat_dir_exists(p)) *out = FS_ENTRY_DIRECTORY;
+    const char *rel = rel_path(path);
+    if (!rel) return FS_R_PATH_NOT_FOUND;
+    if (file_path(rel, p, sizeof p)) *out = FS_ENTRY_FILE;
+    else if (mods_folder(rel) || (game_path(rel, p, sizeof p) && plat_dir_exists(p))) *out = FS_ENTRY_DIRECTORY;
     else return FS_R_PATH_NOT_FOUND;
     return 0;
+}
+
+typedef struct {
+    const char *rel;
+    int (*cb)(const char *name, int kind, uint64_t size, void *ctx);
+    void *ctx;
+} GameList;
+
+static int game_entry(const char *name, int kind, uint64_t size, void *ctx) {   // but what mods_each names itself
+    const GameList *l = ctx;
+    char p[PLAT_PATH_MAX];
+    size_t n = strlen(l->rel);
+    snprintf(p, sizeof p, "%s%s%s", l->rel, n && l->rel[n - 1] != '/' ? "/" : "", name);
+    return mods_file(p) || mods_folder(p) ? 1 : l->cb(name, kind, size, l->ctx);
+}
+
+int romfs_list(const char *path, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx) {
+    char p[PLAT_PATH_MAX];
+    const char *rel = rel_path(path);
+    if (!rel) return PLAT_FS_NOT_FOUND;
+    int game = game_path(rel, p, sizeof p) && plat_dir_exists(p);
+    if (!game && !mods_folder(rel)) return PLAT_FS_NOT_FOUND;
+    GameList l = {rel, cb, ctx};
+    int e = game ? plat_fs_list(p, game_entry, &l) : 0;
+    if (!e) mods_each(rel, cb, ctx);
+    return e;
 }
 
 // ---- overrides

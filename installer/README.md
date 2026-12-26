@@ -90,6 +90,13 @@ bindings are not touched), **Reset all settings** (asks first, then
 removes every setting from `profile/settings.ini`, bindings included, and keeps its comments and the saves) and a
 button that opens the profile folder.
 
+## Mods
+
+**Mods** lists what is in the `mods/` folder. **Add file** takes a `.zip`, **Add folder** an unpacked mod, and either
+can be dropped on the window. Each mod has a switch, and the arrows set which one wins when two change the same thing.
+Only mods that change the game's files work, not ones that change its code; the page says why a mod is off. Your save is
+copied to `profile/save-mods/` before the first start with other mods. All of it is in [docs/mods.md](../docs/mods.md).
+
 ## Update
 
 **Check updates** asks GitHub for the newest release. When there is one, the button becomes **Update to X**: the
@@ -114,7 +121,8 @@ finishes an update that had already reached its last step.
 | `Pluckomp.exe` (Linux: `Pluckomp`) | the launcher |
 | `launcher.toml` | your file choices, the update source and whether you downloaded DLSS |
 | `game/` | the game, its shader cache and its logs |
-| `profile/` | your saves and settings; `backup-2.0.0/` is the copy made before the move to 2.0.1 |
+| `profile/` | your saves and settings; `backup-2.0.0/` is the copy made before the move to 2.0.1, `save-mods/` the ones made before a change of mods |
+| `mods/` | your mods, one folder each |
 | `work/` | the unpacked game data, the generated C and the compiled objects (about 15 GB); needed to rebuild |
 | `versions/`, `toolchain/` | the launcher's code and build tools |
 | `logs/` | the launcher's logs |

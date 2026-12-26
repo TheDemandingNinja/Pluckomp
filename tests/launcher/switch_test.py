@@ -18,7 +18,8 @@ VERSION = "9.9.9"
 def main() -> None:
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as temp:
         folder = Path(temp)
-        exe, env = build(folder, "switch_test", [f'-DPLUCKOMP_VERSION="{VERSION}"', '-DPLUCKOMP_REPO="none/none"'])
+        exe, env = build(folder, "switch_test", [f'-DPLUCKOMP_VERSION="{VERSION}"', '-DPLUCKOMP_REPO="none/none"'],
+                         [ROOT / "installer" / "src" / "mods.c", ROOT / "runtime" / "mods_scan.c"])
         d = folder / "install"
         for sub in ("game", "profile/save/user", f"versions/{VERSION}"):
             (d / sub).mkdir(parents=True)

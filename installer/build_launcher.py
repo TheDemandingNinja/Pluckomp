@@ -2,7 +2,7 @@
 
     python installer/build_launcher.py [--out DIR] [--version X.Y.Z] [--repo OWNER/NAME]
 
-Compiles installer/src/*.c (plat_win.c or plat_linux.c), and runtime/settings_schema.c for the Settings page's rows
+Compiles installer/src/*.c (plat_win.c or plat_linux.c), runtime/mods_scan.c for the Mods page, and runtime/settings_schema.c for the Settings page's rows
 (with SETTINGS_TABLE_ONLY: the table alone, installer/src/schema_stubs.c gives its hooks), with the same clang and libraries as tools/build_game.py:
 on Windows the CLANG64 ones (PLUCKOMP_TOOLCHAIN when set, else MSYS2), on Linux those of the player's toolchain
 (installer/toolchain_linux.py, PLUCKOMP_TOOLCHAIN) or else the system's, as tools/setup_linux.sh installs them. The Linux launcher looks for libraries in its own folder first (an RPATH of $ORIGIN), where SDL3 and its
@@ -25,6 +25,8 @@ from build_game import CLANG64, ROOTFS, SYSROOT, system_so, tool  # noqa: E402
 SRC = ROOT / "installer" / "src"
 # The game's settings table, which the launcher's Settings page shows (installer/src/prefs.c).
 SCHEMA = ROOT / "runtime" / "settings_schema.c"
+# The game's scan of the mods folder, which the Mods page shows (installer/src/mods.c).
+MODS = ROOT / "runtime" / "mods_scan.c"
 WIN = os.name == "nt"
 DLLS = ["SDL3.dll", "libiconv-2.dll"]
 # Linux: SDL3 beside the launcher, as tools/build_game.py bundles it with the game, with its licence as
@@ -35,7 +37,7 @@ SDL_LICENSE = ROOTFS / "usr" / "local" / "share" / "licenses" / "SDL3" / "LICENS
 
 def sources() -> list[str]:
     other = "plat_linux.c" if WIN else "plat_win.c"
-    return [str(p) for p in sorted(SRC.glob("*.c")) if p.name != other] + [str(SCHEMA)]
+    return [str(p) for p in sorted(SRC.glob("*.c")) if p.name != other] + [str(SCHEMA), str(MODS)]
 
 
 def build_linux(a, out: Path) -> None:

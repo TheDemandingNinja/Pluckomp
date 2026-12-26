@@ -57,6 +57,13 @@ over in design. The game-specific half (patches, version tables, renderer quirks
   (`audio_sdl.c`) and gives buffers back as the device takes them; UE4's own mixer plays the movie sound through the
   renderer, whose mix goes to a second stream on the same device. What is reached and how it is answered: [coverage.md](coverage.md).
 - File system serves the extracted RomFS directory in place, so the engine's pak loader reads the user's own files.
+- Mods ([mods.md](mods.md)) lie over that directory. `mods_scan.c` finds what is in the mods folder and what the game
+  cannot use; the launcher compiles the same file, so its page and the game agree. `mods.c` then makes one table of
+  the active mods' files before the guest starts, and `romfs.c` asks it first for every open, type query and folder
+  listing. Container sets are not unpacked: each shows up as `Content/Paks/~mods/mod_<n>_P`, with n rising from the
+  bottom of the player's list to the top, and the engine's own pak loader mounts them. It gives the highest `_<n>_P`
+  the last word, which was checked in the game for `.pak` files and for `.utoc` containers. `fs_host.c` copies the save
+  to `save-mods/` before a run whose active mods differ from the last one's.
 - `boot.c` runs the game's `nn::init::Start` with rtld's three callbacks, the second of which runs every module's
   constructors, and ends the checkpoint modes: `--boot` at the first NVN call, `--frames N` at the Nth present.
 - Window, input and audio output through SDL3.
@@ -116,6 +123,8 @@ One program the player keeps. It installs, starts and updates the game, all in t
   because a new translator changes `pluckomp_xlate.id` and that already sets the stale entries aside.
 - Settings: the game's PC settings, by tab, from the same table the in-game page uses, written to the profile's
   `settings.ini` for the next start.
+- Mods: adds them to `mods/`, orders and switches them (`profile/mods.txt`), and passes the folder to the game with
+  `--mods`. A game that an older Pluckomp built does not know that option, so it is started without it.
 - Look: a sunlit garden seen from the ground, painted by the launcher at start (`installer/src/art.c`), under a
   sidebar and pages of dark green glass, in a rounded font (Baloo 2). It has to be original art; nothing taken from
   the game or its packaging goes in the repository.
@@ -186,6 +195,7 @@ The launcher's folder:
 | `work/extract/`, `work/generated/`, `work/build/` | extracted, generated and compiled game files |
 | `game/` | `pluckomp.exe`, its DLLs and the translator; beside them `shader-cache/`, the pipeline caches and `logs/` |
 | `profile/` | saves |
+| `mods/` | the player's mods, one folder each; installs, updates and Reset leave it alone |
 | `logs/` | `launcher.log` and the log of the last install or update |
 
 The toolchain's deepest file is Windows' MAX_PATH limit for the folder: Python and Clang open files with no long path

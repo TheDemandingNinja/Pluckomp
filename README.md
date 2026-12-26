@@ -64,6 +64,7 @@ your display's resolution, with PC settings, a gamepad or keyboard, and saves of
 - **F1** or **Start + Back** opens a quick panel to resume, quit or change settings
 - Saves kept across runs and updates
 - A launcher that builds the game from your files, starts it and updates it in place from GitHub Releases
+- Mods that change the game's files, managed in the launcher (new; [what works](docs/mods.md))
 - Steam Deck support, including playing from Game Mode as a non-Steam game
 
 > [!NOTE]
@@ -115,6 +116,7 @@ saves, settings and shader cache.
 | Topic | Where |
 |---|---|
 | Using the launcher | [installer/README.md](installer/README.md) |
+| Mods | [docs/mods.md](docs/mods.md) |
 | Controls and input | [docs/building.md#input](docs/building.md#input) |
 | Settings guide and tested configurations | [docs/settings-review.md](docs/settings-review.md) |
 | How the recompilation works | [docs/architecture.md](docs/architecture.md) |

@@ -27,6 +27,13 @@ body:
       description: Attach screenshots. If you can, add one from the Switch or an emulator for comparison.
     validations:
       required: true
+  - type: input
+    id: mods
+    attributes:
+      label: Mods in use
+      description: Their names, or "none". If you use mods, please check first whether it also happens with all mods off.
+    validations:
+      required: true
   - type: textarea
     id: log
     attributes:

@@ -53,6 +53,16 @@ Below is what comes next, by area. Open items with an issue name it.
 - Listen to long runs on real devices. Every check so far measured the output; none had a person listening.
 - Voices covers dialogue only; calls and vocal sounds routed with actions follow Effects.
 
+## Mods
+
+Mods that change files work ([mods.md](mods.md)). Next:
+
+- Run published mods, and correct what [mods.md](mods.md) says from what they show. So far a font and a
+  translation have run, to the title screen; models, levels and tables have not been seen in play.
+- Code patches (`.ips`, `.pchtxt`). The game's code is recompiled ahead of time, so a patch has to be known when the
+  game is built, or be redone as a hook in the runtime. `subsdk` plugins need the second.
+- List what two mods both change inside plain `.pak` files too.
+
 ## Launcher and releases
 
 - Check each update path from the previous release on a real install: saves, settings and shader cache kept, and the

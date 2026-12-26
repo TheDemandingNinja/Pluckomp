@@ -65,16 +65,17 @@ if [ -n "$game" ] && { [ ! -d "$exefs" ] || [ ! -d "$romfs" ]; }; then
     exit 1
 fi
 if [ -n "$game" ]; then
-    exec "$here/pluckomp" --exefs "$exefs" --romfs "$romfs" --profile "$here/profile" "$@"
+    exec "$here/pluckomp" --exefs "$exefs" --romfs "$romfs" --profile "$here/profile" --mods "$here/mods" "$@"
 fi
-exec "$here/pluckomp" --profile "$here/profile" "$@"
+exec "$here/pluckomp" --profile "$here/profile" --mods "$here/mods" "$@"
 '''
 
 README = '''Pluckomp for Linux (built {built}).
 
 Run ./pluckomp.sh. It needs the game's exefs/ and romfs/ folders, which are not in this folder: copy them to ./game/
 (./game/exefs, ./game/romfs), or write the path of the folder that holds them into game-dir.txt, or pass it as the
-first argument. Settings and saves go to ./profile, the log to ./logs/pluckomp.log.
+first argument. Settings and saves go to ./profile, mods in ./mods
+(one folder each), the log to ./logs/pluckomp.log.
 
 As a non-Steam game in Steam: Games > Add a Non-Steam Game to My Library, Browse, pick pluckomp.sh.
 
@@ -119,9 +120,9 @@ def main():
     if out.exists():
         if not (out / 'pluckomp.sh').is_file():
             sys.exit(f'{out} exists and was not made by this tool (no pluckomp.sh): pick another --out')
-        # keep what the user put there: the game, its path, the profile and logs
+        # keep what the user put there: the game, its path, the profile, mods and logs
         for p in out.iterdir():
-            if p.name in ('game', 'game-dir.txt', 'profile', 'logs', 'mesa-cache'):
+            if p.name in ('game', 'game-dir.txt', 'profile', 'mods', 'logs', 'mesa-cache'):
                 continue
             shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
     out.mkdir(parents=True, exist_ok=True)
@@ -147,7 +148,7 @@ def main():
     (out / 'README.txt').write_text(README.format(built=time.strftime('%Y-%m-%d', time.localtime(stamp))), newline='\n')
 
     size = sum(p.stat().st_size for p in out.rglob('*') if p.is_file() and p.parts[len(out.parts)] not in
-               ('game', 'profile', 'logs', 'mesa-cache'))
+               ('game', 'profile', 'mods', 'logs', 'mesa-cache'))
     print(f'{out}: {size / 2**20:.0f} MiB')
 
 

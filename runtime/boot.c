@@ -22,6 +22,7 @@
 #include "host.h"
 #include "fps_overlay.h"
 #include "menu.h"
+#include "mods.h"
 #include "osk.h"
 #include "input.h"
 #include "nvn.h"
@@ -275,6 +276,7 @@ void rt_boot(void) {
     check_npdm();
     const RtConfig *cfg = rt_config();
     rt_log("boot: graphics back end %s", gfx_backend()->name);
+    mods_start();
     PlatThread *warm = NULL;
     if (!cfg->null_gfx) {
         if (!cfg->shot) vk_pipeline_async_enable();   // a --shot image must not depend on build timing

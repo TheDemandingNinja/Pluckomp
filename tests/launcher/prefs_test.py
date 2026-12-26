@@ -17,10 +17,11 @@ import build_launcher as bl  # noqa: E402
 PROFILE = "# my comment\nfps_limit = 117\nvolume = 40   # quieter\nkey_a = 12\n"
 
 
-def build(folder: Path, test: str, flags: list[str] = []) -> tuple[Path, dict]:
-    """Compile tests/launcher/<test>.c with the launcher's units into folder: the program, and the environment for it."""
+def build(folder: Path, test: str, flags: list[str] = [], units: list[Path] = []) -> tuple[Path, dict]:
+    """Compile tests/launcher/<test>.c with the launcher's units (and more of them) into folder: the
+    program, and the environment for it."""
     src = ROOT / "installer" / "src"
-    units = [src / "prefs.c", src / "util.c", src / "schema_stubs.c", src / ("plat_win.c" if bl.WIN else "plat_linux.c"),
+    units = [*units, src / "prefs.c", src / "util.c", src / "schema_stubs.c", src / ("plat_win.c" if bl.WIN else "plat_linux.c"),
              bl.SCHEMA, ROOT / "tests" / "launcher" / f"{test}.c"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("PLUCKOMP_")}
     env.update(SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SteamDeck="0")

@@ -10,6 +10,7 @@
 //   <profile>/save-tx/                 the save mount's working copy and Commit's staging (section "save
 //                                      transactions")
 //   <profile>/save-backup/<time>/      the three committed saves before the current one
+//   <profile>/save-mods/<time>/        the save as it was before the active mods changed (mods.c)
 //   <profile>/temp/                    emptied at start
 //   <profile>/cache/<index>/           cache storage
 //
@@ -96,6 +97,7 @@ static char *join(const char *dir, const char *name) {
 static volatile int32_t save_writers, save_dirty;
 static volatile int64_t save_changed_ns;
 static void save_wait_commit(void);
+static void ready(void);
 static void save_touched(void) {
     save_wait_commit();   // every change to save data comes here first: none lands in a commit's snapshot
     plat_xchg64(&save_changed_ns, (int64_t)plat_now_ns());
@@ -380,11 +382,11 @@ static int same_tree(const char *a, const char *b) {
 
 static int name_cmp(const void *a, const void *b) { return strcmp(a, b); }
 
-// The backups' folder names (digits first), sorted: oldest first, as rotate_backup names them in creation order.
-static int backup_names(char (*names)[48]) {
+// The backups' folder names in dir (digits first), sorted: oldest first, as backup_name makes them in creation order.
+static int backup_names(const char *dir, char (*names)[48]) {
     int n = 0;
     Listing l;
-    list_dir(backup_root, &l);
+    list_dir(dir, &l);
     for (int i = 0; i < l.n; i++)
         if (l.e[i].kind == PLAT_FS_DIR && l.e[i].name[0] >= '0' && l.e[i].name[0] <= '9' && strlen(l.e[i].name) < 48 &&
             n < 64)
@@ -394,34 +396,38 @@ static int backup_names(char (*names)[48]) {
     return n;
 }
 
-// Move old to save-backup/<UTC time> and delete all backups but the newest SAVE_BACKUPS. The name always sorts after
-// every existing one: a commit in the same millisecond as the newest backup (or after the clock went back) takes its
-// time and the next -NNN suffix. A name that sorted lower would be the first one pruned, losing the backup just made.
-static void rotate_backup(void) {
-    if (!exists(old_root)) return;
-    static char names[64][48];
-    int n = backup_names(names);
+// A new backup's name: the UTC time. It always sorts after every existing one (names, n of them): a commit in the same
+// millisecond as the newest backup (or after the clock went back) takes its time and the next -NNN suffix. A name that
+// sorted lower would be the first one pruned, losing the backup just made.
+static void backup_name(char name[48], char (*names)[48], int n) {
     uint64_t ns = plat_unix_time_ns();
     struct tm t;
     plat_gmtime((int64_t)(ns / 1000000000u), &t);
-    char name[48];
-    int len = snprintf(name, sizeof name, "%04d%02d%02d-%02d%02d%02d-%03u", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+    int len = snprintf(name, 48, "%04d%02d%02d-%02d%02d%02d-%03u", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
                        t.tm_hour, t.tm_min, t.tm_sec, (unsigned)(ns / 1000000u % 1000u));
     const char *newest = n ? names[n - 1] : "";
     if (strcmp(name, newest) <= 0 && strlen(newest) >= (size_t)len) {
         unsigned k = 0;
         sscanf(newest + len, "-%u", &k);   // no suffix: k stays 0
         do   // until it sorts after newest, even after an unpadded "-1" of older builds
-            snprintf(name, sizeof name, "%.*s-%03u", len, newest, ++k);
+            snprintf(name, 48, "%.*s-%03u", len, newest, ++k);
         while (strcmp(name, newest) <= 0 && k < 100000);
     }
+}
+
+// Move old to save-backup/<UTC time> and delete all backups but the newest SAVE_BACKUPS.
+static void rotate_backup(void) {
+    if (!exists(old_root)) return;
+    static char names[64][48];
+    char name[48];
+    backup_name(name, names, backup_names(backup_root, names));
     char *dst = join(backup_root, name);
     if (move_dir(old_root, dst, MOVE_TRIES)) {
         rt_log("fs: cannot move the replaced save to save-backup; deleted");
         remove_tree(old_root);
     }
     free(dst);
-    n = backup_names(names);
+    int n = backup_names(backup_root, names);
     for (int i = 0; i + SAVE_BACKUPS < n; i++) {
         char *p = join(backup_root, names[i]);
         remove_tree(p);
@@ -626,6 +632,55 @@ int fs_save_copy_slot(const char *slot, const char *dst) {
     int bad = plat_fs_kind(src) != PLAT_FS_DIR || remove_tree(dst) || copy_tree(src, dst, NULL, 1, &n, &linked, &bytes);
     plat_mutex_unlock(&tx_lock);
     free(src);
+    return bad ? -1 : 0;
+}
+
+// ---- mods.c: the save as it was before the active mods changed. save-mods/<UTC time>/ holds the save's folder under
+// its own name, so putting one back is copying that folder over the one in save/. The first copy is the save from
+// before any mod and is never deleted; of the others the newest MODS_COPIES stay.
+#define MODS_COPIES 5
+int fs_save_copy_for_mods(void) {
+    ready();
+    save_wait_commit();
+    plat_mutex_lock(&tx_lock);
+    static char names[64][48];
+    char name[48], dir[PATH_CAP];
+    const char *src = newest_save();
+    Listing l;
+    int bad = list_dir(src, &l) != 0, empty = !bad && !l.n;
+    listing_free(l.e, l.n);
+    if (empty) {
+        plat_mutex_unlock(&tx_lock);
+        return 0;
+    }
+    snprintf(dir, sizeof dir, "%s/save-mods", profile);
+    plat_fs_mkdir(dir);   // not make_dirs, which is fatal: when this fails, so does the next step, and mods stay off
+    char *part = join(dir, ".partial"), *part_save = join(part, strrchr(save_root, '/') + 1), *dst = NULL;
+    int files = 0, linked = 0;
+    uint64_t bytes = 0;
+    if (!bad) bad = remove_tree(part) || plat_fs_mkdir(part) || copy_tree(src, part_save, NULL, 1, &files, &linked, &bytes);
+    if (!bad) {
+        plat_fs_sync_dir(part);
+        backup_name(name, names, backup_names(dir, names));
+        dst = join(dir, name);
+        bad = move_dir(part, dst, MOVE_TRIES);
+    }
+    if (bad) {
+        rt_log("fs: cannot copy the save to %s (OS error %d)", dir, plat_fs_os_error());
+        remove_tree(part);
+    } else {
+        rt_log("fs: the active mods changed; the save as it was is in %s (%d files, %.1f MiB)", dst, files, bytes / 1048576.0);
+        int n = backup_names(dir, names);
+        for (int i = 1; i + MODS_COPIES < n; i++) {
+            char *p = join(dir, names[i]);
+            remove_tree(p);
+            free(p);
+        }
+    }
+    plat_mutex_unlock(&tx_lock);
+    free(part);
+    free(part_save);
+    free(dst);
     return bad ? -1 : 0;
 }
 
@@ -1164,17 +1219,19 @@ static uint32_t delete_recursive(const char *path) {
 
 static uint32_t open_directory(uint64_t *out, const char *path, int mode) {
     char p[PATH_CAP];
-    if (romfs_owns(path)) {   // the RomFS is a host directory here (romfs.c): list it like host storage
-        if (!romfs_host_path(path, p, sizeof p)) return FS_R_PATH_NOT_FOUND;
-    } else {
+    int romfs = romfs_owns(path);
+    if (!romfs) {
         uint32_t r = host_path(path, p, sizeof p);
         if (r) return r;
     }
     if (!out || mode < 1 || mode > 3) return FS_R_INVALID_ARGUMENT;
-    if (plat_fs_kind(p) != PLAT_FS_DIR) return FS_R_PATH_NOT_FOUND;
-    Listing l;
-    int e = list_dir(p, &l);
-    if (e) return fs_result(e);
+    if (!romfs && plat_fs_kind(p) != PLAT_FS_DIR) return FS_R_PATH_NOT_FOUND;
+    Listing l = {0};
+    int e = romfs ? romfs_list(path, listing_add, &l) : list_dir(p, &l);
+    if (e) {
+        listing_free(l.e, l.n);
+        return fs_result(e);
+    }
     plat_mutex_lock(&lock);
     for (int i = 0; i < NDIRS; i++)
         if (!dirs[i].used) {

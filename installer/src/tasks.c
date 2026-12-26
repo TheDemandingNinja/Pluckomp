@@ -401,6 +401,7 @@ void tasks_startup(void) {
     remove_old_files(g_dir);
     remove_old_files(P("game"));
     cleanup_versions();
+    remove_tree(P("mods/.adding"));   // a mod whose adding was cut off (mods.c add)
     if (replaced > 0) g_status.restart = 1;
     refresh_game();
     Game g;
@@ -1332,6 +1333,26 @@ static int do_update(void) {
     return 0;
 }
 
+// ---- mods
+
+// Whether the game in game/ knows --mods. It was built from versions/<g_version>, unless it still waits for the switch
+// to another version of Pikmin 4, which an older Pluckomp built. A game without mod support would refuse to start.
+int tasks_game_has_mods(void) {
+    return tasks_installed() && !g_status.outdated && file_exists(P("versions/%s/runtime/mods.h", g_version));
+}
+
+static int do_mod(void) {
+    char added[400], err[1600];
+    step(1, 1, "Adding mods");
+    int bad = mods_add_queued(zip_progress, added, sizeof added, err, sizeof err);
+    if (added[0]) {
+        SDL_LockMutex(g_status.mu);
+        snprintf(g_status.notice, sizeof g_status.notice, "Added %s", added);
+        SDL_UnlockMutex(g_status.mu);
+    }
+    return bad ? fail("%s", err) : 0;
+}
+
 // ---- play
 
 static int do_play(void) {
@@ -1341,7 +1362,7 @@ static int do_play(void) {
     if (!tasks_installed()) return fail("the game is not installed yet: press Install");
     const char *args[48];
     int n = 0;
-    char exefs[PATH_CAP], romfs[PATH_CAP], profile[PATH_CAP];
+    char exefs[PATH_CAP], romfs[PATH_CAP], profile[PATH_CAP], mods[PATH_CAP];
     long v = installed_version();   // not the target's while an older game waits for the switch
     str_copy(exefs, sizeof exefs, P("work/extract/%s/v%ld/exefs", g.update_id, v));
     str_copy(romfs, sizeof romfs, P("work/extract/%s/v%ld/romfs", g.update_id, v));
@@ -1349,6 +1370,8 @@ static int do_play(void) {
     mkdirs(profile);
     args[n++] = "--exefs", args[n++] = exefs, args[n++] = "--romfs", args[n++] = romfs;
     args[n++] = "--profile", args[n++] = profile;
+    str_copy(mods, sizeof mods, P("mods"));
+    if (tasks_game_has_mods()) args[n++] = "--mods", args[n++] = mods;
     for (int i = 0; g_game_args[i] && n < 47; i++) args[n++] = g_game_args[i];
     args[n] = NULL;
     if (ensure_dlss()) {
@@ -1383,6 +1406,7 @@ static const char *task_name(TaskKind k) {
     return k == TASK_INSTALL ? "install" : k == TASK_UPDATE ? "update" : k == TASK_CHECK ? "check"
            : k == TASK_DLSS  ? "dlss"
            : k == TASK_SCAN  ? "scan"
+           : k == TASK_MOD   ? "mod"
                              : "play";
 }
 
@@ -1405,6 +1429,7 @@ int task_run(TaskKind kind) {
              : kind == TASK_CHECK  ? do_check()
              : kind == TASK_DLSS   ? do_dlss()
              : kind == TASK_SCAN   ? do_scan()
+             : kind == TASK_MOD    ? do_mod()
                                    : do_play();
     launcher_log("task %s %s", task_name(kind), rc ? "failed" : "done");
     if (rc) launcher_log("%s", g_status.error);

@@ -1,6 +1,6 @@
-// The launcher's window: the garden art (art.c), a sidebar with Play and the pages, and three pages: Home (what the
+// The launcher's window: the garden art (art.c), a sidebar with Play and the pages, and four pages: Home (what the
 // launcher is doing: ready, the running task's progress and log, an error), Game files (the three file choices and
-// Install) and Settings (the game's PC settings by tab, prefs.c, and a Launcher tab with NVIDIA DLSS, Safe display and
+// Install), Mods (the player's mods, their order and switches, mods.c) and Settings (the game's PC settings by tab, prefs.c, and a Launcher tab with NVIDIA DLSS, Safe display and
 // Reset). The mouse, the keyboard and a gamepad all work it. Also a headless mode for scripts and tests:
 //
 //   Pluckomp.exe (Pluckomp on Linux)               the window
@@ -8,7 +8,7 @@
 //   Pluckomp.exe --headless --do TASK              no window; the exit code says how it went (log: logs/)
 //   ... -- ARGS                                    with play: extra arguments for the game
 //   --shot FILE.bmp [--shot-after MS]              save the window once to a BMP (for docs and checks)
-//   --page home|files|settings [--tab N]           open that page (and Settings tab, 0 Display .. 5 Launcher) at start
+//   --page home|files|mods|settings [--tab N]           open that page (and Settings tab, 0 Display .. 5 Launcher) at start
 //   --settings                                     the same as --page settings --tab 5 (the Launcher tab)
 //   --preview-install [STEP]                       show made-up install progress from STEP (1-8); nothing runs
 //   --after PID                                    wait up to 15 s for that process to end first (relaunch)
@@ -282,12 +282,9 @@ static int set_safe_display(int on) {
     return 1;
 }
 
-// A switch, as on a phone: returns 1 when flipped (a click, OK, or left / right towards the other side).
-static int toggle(SDL_FRect r, int on, int enabled) {
-    int id = focus_id(r);
-    int focused = id == g_focus, hover = enabled && hit(r);
-    static float knob_at[64];   // eases the knob to its side; indexed by focus id
-    float *k = &knob_at[id & 63], want = on ? 1.f : 0.f;
+// A switch, as on a phone; *k eases its knob to its side.
+static void draw_switch(SDL_FRect r, int on, int enabled, int hover, float *k) {
+    float want = on ? 1.f : 0.f;
     *k += (want - *k) * 0.3f;
     if (SDL_fabsf(want - *k) < 0.01f) *k = want;
     SDL_Color off_c = {255, 255, 255, (Uint8)(hover ? 46 : 30)};
@@ -300,6 +297,14 @@ static int toggle(SDL_FRect r, int on, int enabled) {
     draw_shadow((SDL_FRect){cx - rad, cy - rad, rad * 2, rad * 2}, rad, 6, 2, (SDL_Color){0, 20, 0, 90});
     draw_circle(cx, cy, rad, enabled ? (SDL_Color){255, 255, 255, 255} : (SDL_Color){200, 210, 200, 160});
     if (*k > 0.5f) draw_icon(ICON_CHECK, cx, cy, rad * 0.95f, C_LEAF_DARK);
+}
+
+// The same as a control: returns 1 when flipped (a click, OK, or left / right towards the other side).
+static int toggle(SDL_FRect r, int on, int enabled) {
+    int id = focus_id(r);
+    int focused = id == g_focus, hover = enabled && hit(r);
+    static float knob_at[64];   // indexed by focus id
+    draw_switch(r, on, enabled, hover, &knob_at[id & 63]);
     if (focused && g_kb && enabled) focus_ring(r, r.h / 2);
     int flip = enabled && ((g_click && hover) || (focused && g_activate) ||
                            (focused && ((g_step > 0 && !on) || (g_step < 0 && on))));
@@ -330,11 +335,11 @@ static int reset_game_settings(int *count) {
 
 // ---- pages
 
-enum { PAGE_HOME, PAGE_FILES, PAGE_SETTINGS };
+enum { PAGE_HOME, PAGE_FILES, PAGE_MODS, PAGE_SETTINGS };
 static int g_page = PAGE_HOME, g_leave_to = -1;
 static int g_tab;   // the Settings tab: 0 .. prefs_tabs() - 1, then the Launcher tab
 #define TAB_LAUNCHER prefs_tabs()
-#define SIDEBAR_FOCUS 6   // Play and the five sidebar items come first in the focus order
+#define SIDEBAR_FOCUS 7   // Play and the six sidebar items come first in the focus order
 
 static void go(int page) {
     if (page == g_page) return;
@@ -347,6 +352,7 @@ static void go(int page) {
         return;
     }
     if (page == PAGE_SETTINGS) prefs_load();
+    if (page == PAGE_MODS) mods_refresh();
     prefs_typing_done();
     g_page = page;
     g_focus = page != PAGE_HOME ? SIDEBAR_FOCUS : g_focus < SIDEBAR_FOCUS ? g_focus : 0;
@@ -429,6 +435,8 @@ static void sidebar(const Status *st, const Settings *se) {
     if (nav_item(y, 50, "Game files", ICON_CART, g_page == PAGE_FILES, 1,
                  st->outdated ? need : files_chosen(se) || installed ? NULL : "Start here"))
         go(PAGE_FILES);
+    y += 56;
+    if (nav_item(y, 50, "Mods", ICON_LAYERS, g_page == PAGE_MODS, 1, NULL)) go(PAGE_MODS);
     y += 56;
     if (nav_item(y, 50, "Settings", ICON_GEAR, g_page == PAGE_SETTINGS, 1, NULL)) go(PAGE_SETTINGS);
     y += 56;
@@ -904,6 +912,212 @@ static void page_settings(const Status *st) {
         text_draw(x + 8, text_base(by + 22, 14), 14, C_FAINT, "These act at once. In the game: Options, PC Settings.");
 }
 
+// ---- Mods: the player's list (mods.c), the top one first
+
+#define MOD_ROWS 5          // rows that fit; the wheel or the focus scrolls the rest
+#define MOD_PITCH 72.0f
+static int g_mods_top;      // the first row shown
+static int g_mods_focus = -1;   // the row to focus next frame: a moved mod keeps the focus
+static float g_wheel;       // this frame's wheel steps, up positive
+static int g_mod_shift;     // this frame: Q / E or a shoulder button moves the focused mod
+
+static void SDLCALL mods_picked(void *ud, const char *const *files, int filter) {
+    (void)ud, (void)filter;
+    for (int i = 0; files && files[i]; i++) mods_queue(files[i]);
+}
+
+static void mods_size(char *out, size_t cap, uint64_t bytes) {
+    double mb = (double)bytes / 1048576.0;
+    if (mb >= 1024) snprintf(out, cap, "%.1f GB", mb / 1024);
+    else if (mb >= 1) snprintf(out, cap, "%.0f MB", mb);
+    else snprintf(out, cap, "%.0f KB", (double)(bytes + 1023) / 1024.0);
+}
+
+static void mods_saved(int bad) {
+    if (bad) toast(1, "Could not write profile/mods.txt. Check that the folder is writable.");
+}
+
+// One mod. Returns the move asked for (-1 up, 1 down), or 0.
+static int mod_row(SDL_FRect r, const ModList *l, int i, int focused, int locked) {
+    const Mod *m = &l->m[i];
+    int hover = hit(r), bad = m->problem[0] != 0, used = mods_active(l, m), move = 0;
+    draw_rrect(r, 16, (SDL_Color){255, 255, 255, (Uint8)(focused && g_kb ? 24 : hover ? 18 : 10)});
+    draw_rrect_line(r, 16, 1, (SDL_Color){255, 255, 255, 16});
+    if (focused && g_kb) draw_rrect_line(r, 16, 2, alpha(C_GOLD, 220));
+    float cy = r.y + r.h / 2;
+    // Up and down, at the left where the order reads from top to bottom.
+    for (int side = 0; side < 2; side++) {
+        SDL_FRect b = {r.x + 14, side ? cy + 1 : cy - 27, 26, 26};
+        int can = !locked && (side ? i < l->n - 1 : i > 0), hv = can && hit(b);
+        draw_rrect(b, 8, (SDL_Color){255, 255, 255, (Uint8)(hv ? 50 : can ? 18 : 6)});
+        draw_icon(side ? ICON_DOWN : ICON_UP, b.x + 13, b.y + 13, 14, can ? C_TEXT : alpha(C_FAINT, 90));
+        if (hv && g_click) move = side ? 1 : -1;
+    }
+    char fit[700], line[700];
+    float tx = r.x + 56, tw = r.w - 56 - 110;
+    text_draw(tx, text_base(cy - 12, 18), 18, used ? C_TEXT : C_FAINT, text_fit(18, m->name, tw, 0, fit, sizeof fit));
+    SDL_Color c = C_FAINT;
+    if (bad) c = C_AMBER, snprintf(line, sizeof line, "Off: %s", m->problem);
+    else if (used && m->note[0]) c = m->warn ? C_AMBER : C_DIM, snprintf(line, sizeof line, "%s", m->note);
+    else {
+        char size[32], paks[32] = "", files[32] = "";
+        mods_size(size, sizeof size, m->bytes);
+        if (m->npaks) snprintf(paks, sizeof paks, "%d pak%s, ", m->npaks, m->npaks == 1 ? "" : "s");
+        if (m->nfiles) snprintf(files, sizeof files, "%d file%s, ", m->nfiles, m->nfiles == 1 ? "" : "s");
+        snprintf(line, sizeof line, "%s%s%s", paks, files, size);
+    }
+    float ix = 0;
+    if (bad || (used && m->warn)) draw_icon(ICON_ALERT, tx + 8, cy + 14, 15, C_AMBER), ix = 22;
+    text_draw(tx + ix, text_base(cy + 14, 14), 14, c, text_fit(14, line, tw - ix, 0, fit, sizeof fit));
+    // The switch shows what the player chose; a mod with a problem stays off whatever it says.
+    SDL_FRect sw = {r.x + r.w - 84, cy - 17, 68, 34};
+    static float knob[64];
+    int enabled = !locked && !bad, hv = enabled && hit(sw);
+    draw_switch(sw, m->on && !bad, enabled && l->on, hv, &knob[i & 63]);
+    if (enabled && ((g_click && hv) || (focused && g_activate))) {
+        if (focused) g_activate = 0;
+        mods_saved(mods_switch(i, !m->on));
+    }
+    return move;
+}
+
+static void page_mods(const Status *st) {
+    SDL_FRect c = {408, 24, 848, 672};
+    card(c, 26);
+    int busy = st->running != TASK_NONE && st->running != TASK_SCAN;
+    const ModList *l = mods_list();
+    float x = c.x + 24, w = c.w - 48;
+    text_draw(x + 8, text_base(c.y + 46, 30), 30, C_TEXT, "Mods");
+    int old = tasks_installed() && !tasks_game_has_mods();
+    const char *state = st->running == TASK_PLAY  ? "Close the game to change mods"
+                        : st->running == TASK_MOD ? "Adding..."
+                        : busy                    ? "Wait for the task to finish"
+                        : st->outdated            ? "Mods need the new game: see Home"
+                        : old                     ? "Update Pluckomp to play with mods"
+                                                  : "Changes apply the next time you play";
+    int amber = busy || old;
+    float cw = text_width(14, state) + 40;
+    SDL_FRect chip = {x + w - cw, c.y + 30, cw, 30};
+    draw_rrect(chip, 15, amber ? (SDL_Color){255, 196, 92, 40} : (SDL_Color){255, 255, 255, 16});
+    draw_icon(amber ? ICON_ALERT : ICON_INFO, chip.x + 17, chip.y + 15, 15, amber ? C_AMBER : C_DIM);
+    text_draw(chip.x + 30, text_base(chip.y + 15, 14), 14, amber ? C_AMBER : C_DIM, state);
+
+    // The switch over all of them.
+    int used = 0;
+    for (int i = 0; i < l->n; i++) used += mods_active(l, &l->m[i]);
+    char s[256];
+    if (!l->n) snprintf(s, sizeof s, "Mods change how the game looks and sounds. Yours stay in the mods folder.");
+    else if (!l->on) snprintf(s, sizeof s, "All mods are off: the game plays unmodified.");
+    else snprintf(s, sizeof s, "%d of %d in use. When two change the same thing, the higher one wins.", used, l->n);
+    text_draw(x + 8, text_base(c.y + 94, 15), 15, C_DIM, s);
+    if (l->n) {
+        text_right(x + w - 96, c.y + 94, 15, l->on ? C_LEAF : C_FAINT, l->on ? "Mods on" : "Mods off");
+        if (toggle((SDL_FRect){x + w - 84, c.y + 77, 68, 34}, l->on, !busy)) mods_saved(mods_switch(-1, !l->on));
+    }
+    draw_rect((SDL_FRect){x, c.y + 124, w, 1}, C_LINE);
+
+    SDL_FRect area = {x, c.y + 136, w, MOD_ROWS * MOD_PITCH};
+    const Mod *told = NULL;   // whose full text the help box shows
+    if (!l->n) {
+        float cx = area.x + area.w / 2;
+        draw_circle(cx, area.y + 110, 44, alpha(C_LEAF, 40));
+        draw_icon(ICON_LAYERS, cx, area.y + 110, 44, C_LEAF);
+        text_center(cx, area.y + 184, 22, C_TEXT, "No mods yet");
+        text_center(cx, area.y + 216, 15, C_DIM, "Add a .zip or a folder, or drop one on this window.");
+        text_center(cx, area.y + 240, 15, C_DIM, "Use mods made for the Switch version of Pikmin 4.");
+    } else {
+        if (g_wheel != 0) g_mods_top -= g_wheel > 0 ? 1 : -1;
+        int first = g_fcount;
+        if (g_mods_focus >= 0) g_focus = first + g_mods_focus, g_mods_focus = -1;
+        int sel = g_focus - first;
+        if (g_kb && sel >= 0 && sel < l->n) {   // keep the focused row in view
+            if (sel < g_mods_top) g_mods_top = sel;
+            if (sel >= g_mods_top + MOD_ROWS) g_mods_top = sel - MOD_ROWS + 1;
+        }
+        if (g_mods_top > l->n - MOD_ROWS) g_mods_top = l->n - MOD_ROWS;
+        if (g_mods_top < 0) g_mods_top = 0;
+        int from = -1, by = 0, n = l->n;
+        float rw = n > MOD_ROWS ? w - 16 : w;
+        for (int i = 0; i < l->n; i++) {   // a row scrolled away still counts in the focus order
+            int shown = i >= g_mods_top && i < g_mods_top + MOD_ROWS;
+            SDL_FRect r = {area.x, shown ? area.y + MOD_PITCH * (float)(i - g_mods_top) : -1000, rw, MOD_PITCH - 6};
+            int focused = focus_id(r) == g_focus;
+            if (!shown) continue;
+            int d = mod_row(r, l, i, focused, busy);
+            if (focused && g_mod_shift && !busy) d = g_mod_shift;
+            if (d) from = i, by = d;
+            if (hit(r) || (focused && g_kb)) told = &l->m[i];
+        }
+        if (n > MOD_ROWS) {
+            SDL_FRect bar = {area.x + w - 6, area.y, 6, area.h - 6};
+            float bh = bar.h * MOD_ROWS / (float)n;
+            draw_rrect(bar, 3, (SDL_Color){255, 255, 255, 16});
+            draw_rrect((SDL_FRect){bar.x, bar.y + (bar.h - bh) * (float)g_mods_top / (float)(n - MOD_ROWS), 6, bh}, 3,
+                       (SDL_Color){255, 255, 255, 70});
+        }
+        if (from >= 0 && from + by >= 0 && from + by < n) {
+            mods_saved(mods_move(from, by));
+            if (g_kb) g_mods_focus = from + by;
+            told = NULL;
+        }
+    }
+
+    // The whole text of the mod under the pointer or focus, else how the page works.
+    SDL_FRect hb = {x, c.y + c.h - 168, w, 88};
+    int warn = told && (told->problem[0] || (mods_active(l, told) && told->warn));
+    const char *help = !told                                       ? NULL
+                       : told->problem[0]                          ? told->problem
+                       : mods_active(l, told) && told->note[0]     ? told->note
+                                                                   : NULL;
+    if (!help && l->n)
+        help = g_kb ? "Enter or A switches a mod on or off. Q and E, or LB and RB, move it up and down."
+                    : "Your save is shared by all mods. It is copied to profile/save-mods before the first game with other mods.";
+    if (help) {
+        draw_rrect(hb, 16, warn ? (SDL_Color){255, 196, 92, 26} : (SDL_Color){0, 0, 0, 60});
+        draw_icon(warn ? ICON_ALERT : ICON_INFO, hb.x + 24, hb.y + 22, 18, warn ? C_AMBER : C_LEAF);
+        text_wrap(hb.x + 44, hb.y + 27, hb.w - 60, 15, 20, warn ? (SDL_Color){255, 226, 170, 255} : C_DIM, help, 3, 1);
+    }
+
+    float by = c.y + c.h - 64;
+    static const SDL_DialogFileFilter kinds[] = {{"Mods (ZIP, PAK)", "zip;pak"}, {"All files", "*"}};
+    if (button((SDL_FRect){x, by, 150, 44}, "Add file", ICON_DOWNLOAD, BTN_PRIMARY, !busy))
+        SDL_ShowOpenFileDialog(mods_picked, NULL, g_win, kinds, 2, NULL, true);
+    if (button((SDL_FRect){x + 162, by, 160, 44}, "Add folder", ICON_FOLDER, BTN_GLASS, !busy))
+        SDL_ShowOpenFolderDialog(mods_picked, NULL, g_win, NULL, true);
+    if (button((SDL_FRect){x + w - 220, by, 220, 44}, "Open mods folder", ICON_FOLDER, BTN_GHOST, 1)) {
+        char dir[PATH_CAP];
+        path_join(dir, sizeof dir, g_dir, "mods");
+        mkdirs(dir);
+        plat_open_folder(dir);
+    }
+}
+
+// A file or folder dropped on the window is a mod to add, on any page.
+static void dropped(const char *path) {
+    if (g_status.running && g_status.running != TASK_SCAN && g_status.running != TASK_MOD) {
+        toast(1, g_status.running == TASK_PLAY ? "Close the game to add mods." : "Wait for the task to finish, then add mods.");
+        return;
+    }
+    mods_queue(path);
+    if (!g_modal.what) go(PAGE_MODS);
+}
+
+// TASK_MOD ended: the new mods are in the list, on and on top; what could not be added is said in a dialog.
+static void mods_added(void) {
+    SDL_LockMutex(g_status.mu);
+    char notice[sizeof g_status.notice], error[sizeof g_modal.text];
+    int failed = g_status.failed;
+    str_copy(notice, sizeof notice, g_status.notice);
+    str_copy(error, sizeof error, g_status.error);
+    SDL_UnlockMutex(g_status.mu);
+    g_mods_top = 0;
+    if (notice[0]) toast(0, notice);
+    if (!failed) return;
+    dismiss_error();
+    const char *text = strstr(error, ": ");   // without the step's name, which fail puts first
+    modal(MODAL_RESULT, "Not added", text ? text + 2 : error, "OK", NULL, NULL, 0, 0);
+}
+
 // ---- the dialog and the toast over everything
 
 static void modal_answer(int b) {
@@ -1027,6 +1241,8 @@ static void handle_nav(void) {
         else if (n == NAV_BACK && g_page != PAGE_HOME) go(PAGE_HOME);
         else if (g_page == PAGE_SETTINGS && (n == NAV_TAB_PREV || n == NAV_TAB_NEXT))
             set_tab(g_tab + (n == NAV_TAB_NEXT ? 1 : -1));
+        else if (g_page == PAGE_MODS && (n == NAV_TAB_PREV || n == NAV_TAB_NEXT))
+            g_mod_shift = n == NAV_TAB_NEXT ? 1 : -1;
     }
     g_nav_n = 0;
 }
@@ -1117,6 +1333,7 @@ static void frame(void) {
     sidebar(&st, &se);
     if (g_page == PAGE_HOME) page_home(&st, &se);
     else if (g_page == PAGE_FILES) page_files(&st, &se);
+    else if (g_page == PAGE_MODS) page_mods(&st);
     else page_settings(&st);
     g_fcount_last = g_fcount;
     if (g_focus >= g_fcount) g_focus = g_fcount - 1;
@@ -1134,7 +1351,8 @@ static void frame(void) {
         g_shot = NULL;
     }
     SDL_RenderPresent(g_ren);
-    g_click = g_rclick = g_moved = g_activate = g_step = 0;
+    g_click = g_rclick = g_moved = g_activate = g_step = g_mod_shift = 0;
+    g_wheel = 0;
     g_digit = -2;
 }
 
@@ -1234,7 +1452,7 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--page") && i + 1 < argc) {
             const char *p = argv[++i];
-            page = !strcmp(p, "files") ? PAGE_FILES : !strcmp(p, "settings") ? PAGE_SETTINGS : PAGE_HOME;
+            page = !strcmp(p, "files") ? PAGE_FILES : !strcmp(p, "mods") ? PAGE_MODS : !strcmp(p, "settings") ? PAGE_SETTINGS : PAGE_HOME;
         } else if (!strcmp(argv[i], "--tab") && i + 1 < argc) tab = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--after") && i + 1 < argc) after = strtoul(argv[++i], NULL, 10);
     }
@@ -1272,6 +1490,7 @@ int main(int argc, char **argv) {
     draw_init(g_ren);
     update_scale(1);
     prefs_load();
+    mods_refresh();
     g_ngx = plat_ngx_core();
     launcher_log("NVIDIA NGX core: %s", g_ngx ? "found, DLSS is offered" : "not found");
     g_page = page;
@@ -1301,6 +1520,13 @@ int main(int argc, char **argv) {
                     g_mx = e.button.x, g_my = e.button.y, g_moved = 1;
                     if (e.button.button == SDL_BUTTON_LEFT) g_click = 1;
                     if (e.button.button == SDL_BUTTON_RIGHT) g_rclick = 1;
+                } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+                    if (!g_modal.what) g_wheel += e.wheel.y;
+                } else if (e.type == SDL_EVENT_DROP_FILE) {
+                    dropped(e.drop.data);
+                } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+                    // Back from the file manager, where the player may have changed the mods folder.
+                    if (g_page == PAGE_MODS && g_status.running != TASK_MOD) mods_refresh();
                 } else if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
                     SDL_OpenGamepad(e.gdevice.which);
                 } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -1322,8 +1548,10 @@ int main(int argc, char **argv) {
             SDL_SetAtomicInt(&g_scan, 0);
             if (tasks_can_scan()) task_start(TASK_SCAN);
         }
+        if (!g_status.running && mods_waiting()) task_start(TASK_MOD);
         // The game or a task ended: settings.ini may have changed under the Settings page.
-        if (was_running && !g_status.running) prefs_load();
+        if (was_running && !g_status.running) prefs_load(), mods_refresh();
+        if (was_running == TASK_MOD && !g_status.running) mods_added();
         was_running = g_status.running;
         check_answer();
         if (g_status.restart && !g_status.running) {

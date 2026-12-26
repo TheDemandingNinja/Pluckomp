@@ -35,7 +35,8 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
 uint32_t romfs_size(int64_t *out, uint64_t h);
 void romfs_close(uint64_t h);
 uint32_t romfs_entry_type(int *out, const char *path);
-int romfs_host_path(const char *path, char *out, size_t n);   // host path of a RomFS path; 0 when not one
+// The entries of a RomFS folder, the mods' included (kind PLAT_FS_*, as plat_fs_list); 0 or a PLAT_FS_* error.
+int romfs_list(const char *path, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx);
 void fs_trace(const char *what, const char *path);         // PLUCKOMP_TRACE=fs: one line per open
 
 // ---- fs_host.c
@@ -50,6 +51,8 @@ int fs_save_flush_ms(uint32_t ms);                         // the same for the f
 uint32_t fs_save_commits(char *slot, size_t cap);          // commits that changed save files; slot: the save folder
                                                            // (slot_00 ...) the last one wrote first
 int fs_save_copy_slot(const char *slot, const char *dst);  // a folder of the newest save copied to dst (replaced)
+int fs_save_copy_for_mods(void);                           // the newest save copied to save-mods/<time>; 0 also when
+                                                           // there is no save yet
 void fs_save_read_from(const char *dir);                   // quick load: reads of save:/slot_NN/<file> open dir/<file>
                                                            // while dir is set; NULL ends it
 int fs_save_read_from_hits(void);                          // opens redirected since the last fs_save_read_from(dir)

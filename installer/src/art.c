@@ -518,6 +518,10 @@ static float sd_icon(int icon, float x, float y) {
         return fminf(cap(x, y, 0.62f, 0.2f, 0.34f, 0.5f, 0.08f), cap(x, y, 0.34f, 0.5f, 0.62f, 0.8f, 0.08f));
     case ICON_RIGHT:
         return fminf(cap(x, y, 0.38f, 0.2f, 0.66f, 0.5f, 0.08f), cap(x, y, 0.66f, 0.5f, 0.38f, 0.8f, 0.08f));
+    case ICON_UP:
+        return fminf(cap(x, y, 0.2f, 0.62f, 0.5f, 0.34f, 0.08f), cap(x, y, 0.5f, 0.34f, 0.8f, 0.62f, 0.08f));
+    case ICON_DOWN:
+        return fminf(cap(x, y, 0.2f, 0.38f, 0.5f, 0.66f, 0.08f), cap(x, y, 0.5f, 0.66f, 0.8f, 0.38f, 0.08f));
     case ICON_CLOSE:
         return fminf(cap(x, y, 0.25f, 0.25f, 0.75f, 0.75f, 0.075f), cap(x, y, 0.75f, 0.25f, 0.25f, 0.75f, 0.075f));
     case ICON_ALERT: {

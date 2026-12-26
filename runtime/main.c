@@ -8,6 +8,8 @@
 //     --frames N        run the game until its Nth present
 //     --null-gfx        no GPU: the null graphics back end, presents are logged
 //     --shot PATH       with --frames N: the Nth present's picture as a PNG
+//     --mods DIR        the folder of the player's mods (mods.c); without it the game runs unmodified
+//     --no-mods         leave the mods in DIR off for this run
 //     (no mode)         run the game
 //
 // Also here: the runtime services the generated code calls besides rt_dispatch and rt_svc (rt_brk, rt_udf,
@@ -715,7 +717,7 @@ static int selftest(void) {
 }
 
 static int usage(const char *argv0) {
-    fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] "
+    fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] [--mods DIR] [--no-mods] "
                     "[--null-gfx] [--shot PATH] [--input-script FILE] [--selftest | --probe-loader | --boot | --frames N]\n", argv0);
     return 2;
 }
@@ -736,12 +738,14 @@ int main(int argc, char **argv) {
     const char *mode = NULL, *script = NULL;
     for (int i = 1; i < argc; i++) {
         const char **path = !strcmp(argv[i], "--exefs") ? &cfg.exefs : !strcmp(argv[i], "--romfs") ? &cfg.romfs
-                          : !strcmp(argv[i], "--profile") ? &cfg.profile : NULL;
+                          : !strcmp(argv[i], "--profile") ? &cfg.profile : !strcmp(argv[i], "--mods") ? &cfg.mods : NULL;
         if (path) {
             if (++i == argc) return usage(argv[0]);
             *path = argv[i];
         } else if (!strcmp(argv[i], "--null-gfx")) {
             cfg.null_gfx = 1;
+        } else if (!strcmp(argv[i], "--no-mods")) {
+            cfg.no_mods = 1;
         } else if (!strcmp(argv[i], "--shot")) {
             if (++i == argc) return usage(argv[0]);
             cfg.shot = argv[i];

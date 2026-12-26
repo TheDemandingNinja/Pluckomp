@@ -95,6 +95,8 @@ the executable.
 - `PLUCKOMP_SHOTS=FIRST-LAST[/STEP]` - save every STEP-th present from FIRST through LAST as `shot-<present>.png` in
   `PLUCKOMP_SHOTS_DIR` (default the working directory), to follow a change over frames; each shot waits for the GPU,
   so the run slows while it lasts
+- `--mods DIR` - load the mods in DIR, as the profile's `mods.txt` orders and switches them ([mods.md](mods.md));
+  `--no-mods` turns them all off for the run (see Mods)
 - `--input-script FILE` - press controller buttons on given presents, for headless runs (see Input)
 - `PLUCKOMP_VK_VALIDATION=1` - the Khronos validation layer, when installed; `PLUCKOMP_TRACE=gfx` adds a line per frame
   with its submits, passes, draws recorded of those seen, clears, copies and dispatches; `PLUCKOMP_TRACE=perf` the
@@ -393,7 +395,7 @@ into `game/` (pinned to the commit of tag v310.9.16 and checked against its SHA-
 `game/nvngx_dlss.dll` is there, whoever put it there, and disabled where NVIDIA's driver has no NGX core (the same
 registry key). After a download `launcher.toml` has `dlss = 'yes'`, and an install, update or Play that finds the DLL
 gone fetches it again (`installer/src/tasks.c` ensure_dlss); that download failing does not fail the task, the game
-runs and FSR 1 stands in. `--settings` opens that tab at start (for `--shot`; `--page home|files|settings` and
+runs and FSR 1 stands in. `--settings` opens that tab at start (for `--shot`; `--page home|files|mods|settings` and
 `--tab N` open any page and tab). FSR 1 and FSR 3.1 need nothing downloaded: their code and
 shaders are in this repository and the launcher's toolchain compiles them with the game.
 
@@ -506,10 +508,26 @@ rate an AI state should count 30 updates per second, and an actor that leaves th
 identical, and their spread is what a difference has to exceed. Give each run its own copy of the profile, since the game
 writes to it.
 
+## Mods
+
+`python tests/launcher/mods_test.py` checks the scanner (`runtime/mods_scan.c`) and the launcher's page model
+(`installer/src/mods.c`) on made-up mods, without the game: every folder layout, every reason to refuse one, the order,
+`mods.txt` and adding. For the game itself, `python tests/make_test_mod.py` makes test mods in `build/test-mods/` from
+your extracted RomFS: two that change the title's "Press Any Button", two that repaint the title logo (white, and
+transparent) as `.utoc` containers, a loose file, and four the game must refuse. Then, with a profile of its own:
+
+```
+pluckomp.exe --mods ..\test-mods --profile ..\modtest --frames 480 --shot title.png
+```
+
+The log lists the mods and why one is off, and names the file behind each `mod_<n>_P`; the picture shows the logo and
+the text of whichever mod is higher in `..\modtest\mods.txt`. The test mods hold game data and stay in `build/`.
+
 ## Saves
 
 Saves live in the profile (`build/profile`, `--profile DIR`): the committed save under `save/<user>/`, the working
-copy and the commit in progress under `save-tx/`, the three saves before the current one under `save-backup/`
+copy and the commit in progress under `save-tx/`, the three saves before the current one under `save-backup/`,
+the copies made before the active mods changed under `save-mods/`
 (docs/coverage.md, Saves). The game saves slot A when the prologue level loads (present 1040 of `level_skip.txt`) and
 `config.sav` on the title. Two runs check that a save loads:
 
@@ -708,7 +726,7 @@ is translated again there from its stored input (`shader-cache/in/`), and the bo
 here from `pipeline-keys.bin`. `pipeline-cache.bin` is not copied: it is the driver's own blob, which another GPU or
 driver rejects by its header.
 
-`pluckomp.sh [GAME_DIR] [options]` passes `--exefs`, `--romfs` and `--profile ./profile`; the binary's own default
+`pluckomp.sh [GAME_DIR] [options]` passes `--exefs`, `--romfs`, `--profile ./profile` and `--mods ./mods`; the binary's own default
 paths point into the checkout it was built from (`modules.c` `rt_default_exefs`, `rt_default_romfs`). GAME_DIR holds
 the game's `exefs/` and `romfs/` (`build/extract/<title>/<version>/`, 11 GB, copied separately); without it
 the first line of `game-dir.txt` beside the script names it, else `./game`. A `--profile` among the options wins. The
