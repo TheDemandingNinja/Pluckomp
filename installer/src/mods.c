@@ -99,6 +99,31 @@ static int ends(const char *s, const char *tail) {
     return n >= t && !SDL_strcasecmp(s + n - t, tail);
 }
 
+typedef struct { const char *stem, *ext; char *out; size_t cap; int found; } Beside;
+
+static SDL_EnumerationResult beside_entry(void *ud, const char *dir, const char *name) {
+    Beside *b = ud;
+    size_t n = strlen(b->stem);
+    if (strncmp(name, b->stem, n) || SDL_strcasecmp(name + n, b->ext)) return SDL_ENUM_CONTINUE;
+    path_join(b->out, b->cap, dir, name);
+    b->found = file_exists(b->out);
+    return b->found ? SDL_ENUM_SUCCESS : SDL_ENUM_CONTINUE;
+}
+
+// The file beside path with its name but the extension ext, in capitals or not: on Linux X.pak and X.UTOC are a set
+// only when somebody looks for it. 0 when there is none.
+static int beside(const char *path, const char *ext, char *out, size_t cap) {
+    char dir[PATH_CAP], stem[PATH_CAP];
+    const char *leaf = strrchr(path, '/'), *dot = strrchr(path, '.');
+    str_copy(dir, sizeof dir, leaf ? path : ".");
+    if (leaf) dir[leaf - path + (leaf == path)] = 0;
+    leaf = leaf ? leaf + 1 : path;
+    snprintf(stem, sizeof stem, "%.*s", (int)(dot - leaf), leaf);
+    Beside b = {stem, ext, out, cap, 0};
+    SDL_EnumerateDirectory(dir, beside_entry, &b);
+    return b.found;
+}
+
 void mods_queue(const char *path) {
     char p[PATH_CAP];
     if (strlen(path) >= sizeof p - 8) return;
@@ -109,10 +134,7 @@ void mods_queue(const char *path) {
     while (n > 1 && p[n - 1] == '/') p[--n] = 0;
     // A container set dropped file by file is one mod, named by its .pak.
     char pak[PATH_CAP];
-    if (ends(p, ".utoc") || ends(p, ".ucas")) {
-        snprintf(pak, sizeof pak, "%.*s.pak", (int)n - 5, p);
-        if (file_exists(pak)) str_copy(p, sizeof p, pak);
-    }
+    if ((ends(p, ".utoc") || ends(p, ".ucas")) && beside(p, ".pak", pak, sizeof pak)) str_copy(p, sizeof p, pak);
     SDL_LockMutex(g_status.mu);
     int known = 0;
     for (int i = 0; i < g_queued; i++) known |= !strcmp(g_queue[i], p);
@@ -225,10 +247,9 @@ static int add(const char *from, void (*progress)(uint64_t, uint64_t), char *nam
     } else if (pak) {
         for (int i = 0; i < PAK_PARTS && !bad; i++) {
             char src[PATH_CAP], to[PATH_CAP];
-            snprintf(src, sizeof src, "%.*s%s", (int)strlen(from) - 4, from, mods_pak_ext[i]);
-            const char *file = strrchr(src, '/');
-            path_join(to, sizeof to, tmp, file ? file + 1 : src);
-            if (file_exists(src)) bad = copy_file(src, to);
+            if (!beside(from, mods_pak_ext[i], src, sizeof src)) continue;
+            path_join(to, sizeof to, tmp, strrchr(src, '/') + 1);
+            bad = copy_file(src, to);
         }
         if (bad) snprintf(why, cap, "It could not be copied (disk full?): %s", SDL_GetError());
     } else bad = unzip(from, tmp, progress, why, cap);

@@ -4,6 +4,7 @@ launcher's Mods page model (installer/src/mods.c), on made-up mods. Built as pre
     python tests/launcher/mods_test.py
 """
 
+import shutil
 import struct
 import subprocess
 import sys
@@ -183,6 +184,15 @@ def main() -> None:
         check("whole set", sorted(p.name for p in (m / "Trio_P").iterdir()) == ["Trio_P.pak", "Trio_P.ucas", "Trio_P.utoc"], r["raw"])
         same = [p.relative_to(away) for p in (away / "Folder Mod").rglob("*") if p.is_file()]
         check("same bytes", len(same) == 3 and all((m / p).read_bytes() == (away / p).read_bytes() for p in same), same)
+        for name, exts in {"Caps_P": (".PAK", ".UTOC", ".UCAS"), "Mixed_P": (".pak", ".UTOC", ".Ucas")}.items():
+            store(away / name, 3, [3])   # one set on Windows, which ignores case; on Linux only if the launcher does
+            for ext in exts:
+                (away / (name + ext.lower())).rename(away / (name + ext))
+            r = run(d, "add", *(away / (name + ext) for ext in reversed(exts)))
+            got = sorted(p.name for p in (m / name).iterdir())
+            check(f"extensions in capitals: {name}", "queued 1" in r["raw"] and r["mods"][name]["used"]
+                  and got == sorted(name + ext for ext in exts), (r["raw"], got))
+            shutil.rmtree(m / name)
         for name, text in {"Folder Mod": "already has one", "evil.zip": "refusing entry", "junk.zip": "no romfs folder",
                            "code.zip": "changes the game's code", "mod.7z": "Unpack it yourself", "mod.rar": "Unpack it yourself",
                            "mod.txt": "A mod is a .zip", "torn.zip": "not a zip", "nothing": "no romfs folder"}.items():
