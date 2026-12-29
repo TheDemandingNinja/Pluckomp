@@ -1,7 +1,7 @@
 // The launcher's Mods page model: the mods folder beside the launcher, read with the game's own scanner
 // (runtime/mods_scan.c), so the page shows what the game will do; profile/mods.txt, written at every change; and adding
 // mods from .zip archives, folders and .pak files (tasks.c TASK_MOD). The list belongs to the window's thread. Adding
-// runs on the task's thread and only touches files: the window reads the folder again afterwards.
+// runs on the task's thread and only touches files, mods.txt among them: the window reads both again afterwards.
 #include "launcher.h"
 
 #include <stdio.h>
@@ -267,9 +267,30 @@ static int add(const char *from, void (*progress)(uint64_t, uint64_t), char *nam
     return bad ? -1 : 0;
 }
 
+// Names the mods that are there in profile/mods.txt, so one added next is the only one the list does not name and goes
+// on top of them. Only a changed list is written; when that fails the mods are added all the same.
+static void name_all(void) {
+    char mods[PATH_CAP], dir[PATH_CAP], path[PATH_CAP];
+    at(mods, "mods");
+    at(dir, "profile");
+    at(path, "profile/mods.txt");
+    char *old = read_file(path, NULL);
+    ModList l;
+    mods_scan(&l, &g_io, mods, old);
+    if (l.n || old) {
+        char *text = mods_state(&l);
+        if ((!old || strcmp(old, text)) && (mkdirs(dir) || write_file_atomic(path, text, strlen(text))))
+            ui_log("cannot save the order of the mods: %s", SDL_GetError());
+        free(text);
+    }
+    mods_free(&l);
+    free(old);
+}
+
 int mods_add_queued(void (*progress)(uint64_t, uint64_t), char *added, size_t acap, char *err, size_t ecap) {
     int n = 0, failed = 0;
     added[0] = err[0] = 0;
+    name_all();
     for (;;) {
         char from[PATH_CAP], name[PATH_CAP], why[1024];
         SDL_LockMutex(g_status.mu);

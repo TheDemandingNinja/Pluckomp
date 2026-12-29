@@ -219,6 +219,28 @@ def main() -> None:
         check("a folder around the launcher", r["rc"] == 1 and "own folder" in r["raw"], r["raw"])
         check("nothing left behind", sorted(p.name for p in m.iterdir()) == ["Folder Mod", "Trio_P", "Zip Mod"]
               and not (folder / "out.txt").exists() and not (d / "out.txt").exists(), list(m.iterdir()))
+
+        # ---- an added mod is on and on top, whether or not an order was saved before
+        d = folder / "on top"
+        m = d / "mods"
+        for i, name in enumerate(("b", "c")):
+            store(m / name / "X_P", 60 + i, [60 + i])
+        for i, name in enumerate(("z", "m")):
+            store(away / "new" / name / "X_P", 70 + i, [70 + i])
+        r = run(d, "add", away / "new/z")
+        check("the first one added goes on top", r["names"] == ["z", "b", "c"], r["raw"])
+        r = run(d, "add", away / "new/m")
+        check("the next one above it", r["names"] == ["m", "z", "b", "c"], r["raw"])
+        run(d, "off", "z")
+        run(d, "off")
+        shutil.rmtree(m / "m")
+        r = run(d, "add", away / "new/m")
+        check("switches kept", r["names"] == ["m", "z", "b", "c"] and "mods off" in r["raw"] and not r["mods"]["z"]["on"], r["raw"])
+        shutil.rmtree(m / "z")
+        r = run(d, "add", away / "new/z")
+        check("one deleted and added again is new", r["names"] == ["z", "m", "b", "c"] and r["mods"]["z"]["on"], r["raw"])
+        r = run(d, "add", away / "mod.7z")
+        check("a refused one changes nothing", r["rc"] == 1 and r["names"] == ["z", "m", "b", "c"], r["raw"])
     print(f"mods test passed ({count} checks)")
 
 
