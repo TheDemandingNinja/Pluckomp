@@ -253,6 +253,11 @@ static void child_exec(const char *exe, char *const *argv, const char *cwd, char
     signal(SIGINT, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
     signal(SIGHUP, SIG_DFL);
+    // SDL blocks these and more in the threads it makes, and tasks.c forks on one. The mask would outlast execve, and
+    // the game would ignore SIGTERM. Only now, so that on_signal cannot run in the child.
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
     execve(exe, argv, envp ? envp : environ);
     _exit(127);
 }
