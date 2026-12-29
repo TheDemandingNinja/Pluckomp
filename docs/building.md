@@ -54,7 +54,7 @@ Edit `config.local.toml` to point at your own game dump and keys.
 
 2. `python recomp/gen.py` - lift `main`, `subsdk0` and `sdk` of the newest extracted version to C in
    `generated/<title id>-v<version>/`, one chunk file per few thousand functions plus a function table per module.
-   `--exefs` / `--out` pick another version; `--jobs` sets the worker count (default: by free memory, about 1.5 GB
+   `--exefs` / `--out` pick another version; `--jobs` sets the worker count (default: by free memory, about 1 GB
    per worker). Unchanged chunks are reused on the next run (`--no-cache` lifts all).
 
 3. `python tools/build_game.py` - compile the generated C and `runtime/` into

@@ -134,7 +134,7 @@ One program the player keeps. It installs, starts and updates the game, all in t
 Building the game takes, on our machines: Python 3.12+ with `cryptography` (extract), `lz4` and `numpy` (generator);
 clang, lld and Ninja, with the headers and libraries the runtime links (Vulkan headers and loader, SDL3, VMA, libvpx,
 Opus, zlib, and libiconv for SDL3); the .NET 10 SDK and the MSVC build tools for the NativeAOT translator; about
-1.5 GB of free memory per generator worker and 400 MB per compile job (both tools pick their job count by free memory,
+1 GB of free memory per generator worker and 400 MB per compile job (both tools pick their job count by free memory,
 so 4 GB available is a working minimum and 16 GB a comfortable one); and disk: 11 GB of RomFS, 2 GB of generated C,
 1.2 GB of objects and the game, 0.7 GB of toolchain, so 20 GB free before the first install. A player has none of the
 tools, so a release carries them:
