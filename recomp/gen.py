@@ -509,23 +509,21 @@ def polling_loops(insns, entry):
     atomic or host call: C lets clang keep such a load in a register across passes, and a loop waiting for another
     thread to change the word then never ends (runtime/cpu.h rt_poll_barrier)."""
     out = set()
+    stop = load = -1   # last instruction so far that ends such a loop, and last one with a plain load
     for i, ins in enumerate(insns):
-        if ins.kind not in ('b', 'bcond'):
+        kind = ins.kind
+        if kind in ('bl', 'blr', 'br', 'ret', 'trap', 'asm'):
+            stop = i
             continue
-        t = (ins.target - entry) // 4
-        if not 0 <= t <= i or (ins.target - entry) % 4:
-            continue
-        loads = False
-        for j in range(t, i + 1):
-            x = insns[j]
-            if x.kind in ('bl', 'blr', 'br', 'ret', 'trap', 'asm'):
-                break
-            text = x.code if x.kind == 'op' else (x.cond if x.kind == 'bcond' else '')
-            if MEM_STORE.search(text or ''):
-                break
-            loads = loads or bool(MEM_LOAD.search(text or ''))
-        else:
-            if loads:
+        text = ins.code if kind == 'op' else (ins.cond if kind == 'bcond' else '')
+        if text:
+            if MEM_STORE.search(text):
+                stop = i
+            elif MEM_LOAD.search(text):
+                load = i
+        if kind in ('b', 'bcond'):
+            t, off = divmod(ins.target - entry, 4)
+            if not off and 0 <= t <= i and stop < t <= load:
                 out.add(i)
     return out
 
@@ -787,8 +785,8 @@ def cache_text(name, results):
                       separators=(',', ':')) + '\n'
 
 
-# Peak memory of one emit worker on TotK's largest module was 1.3 GiB (1.5 GiB with margin).
-WORKER_MEM = 1536 << 20
+# Peak commit of one emit worker on Pikmin 4's main is 0.8 GiB (1 GiB with margin).
+WORKER_MEM = 1024 << 20
 MEM_SHARE = 0.8  # of the free memory the workers may take, the rest is for the system and other programs
 
 

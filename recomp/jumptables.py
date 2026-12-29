@@ -604,17 +604,21 @@ def _branch_index(mod):
     """(targets, sources) of every direct branch in .text, sorted by target; cached per module."""
     r = _INDEX.get(mod)
     if r is None:
-        w = mod.words.astype(np.int64)
-        pc = mod.lo + 4 * np.arange(len(w), dtype=np.int64)
-        b = (w & 0xFC000000) == 0x14000000
-        c = ((w & 0xFF000010) == 0x54000000) | ((w & 0x7E000000) == 0x34000000)
-        t = (w & 0x7E000000) == 0x36000000
-        off = np.zeros(len(w), dtype=np.int64)
-        off[b] = ((w[b] & 0x3FFFFFF) ^ 0x2000000) - 0x2000000
-        off[c] = (((w[c] >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000
-        off[t] = (((w[t] >> 5) & 0x3FFF) ^ 0x2000) - 0x2000
-        m = b | c | t
-        src, dst = pc[m], pc[m] + 4 * off[m]
+        srcs, dsts = [], []
+        for at in range(0, len(mod.words), 1 << 20):   # in slices: all of .text at once takes 0.9 GiB for a moment
+            w = mod.words[at:at + (1 << 20)].astype(np.int64)
+            pc = mod.lo + 4 * np.arange(at, at + len(w), dtype=np.int64)
+            b = (w & 0xFC000000) == 0x14000000
+            c = ((w & 0xFF000010) == 0x54000000) | ((w & 0x7E000000) == 0x34000000)
+            t = (w & 0x7E000000) == 0x36000000
+            off = np.zeros(len(w), dtype=np.int64)
+            off[b] = ((w[b] & 0x3FFFFFF) ^ 0x2000000) - 0x2000000
+            off[c] = (((w[c] >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000
+            off[t] = (((w[t] >> 5) & 0x3FFF) ^ 0x2000) - 0x2000
+            m = b | c | t
+            srcs.append(pc[m])
+            dsts.append(pc[m] + 4 * off[m])
+        src, dst = np.concatenate(srcs), np.concatenate(dsts)
         order = np.argsort(dst, kind='stable')
         r = _INDEX[mod] = (dst[order], src[order])
     return r

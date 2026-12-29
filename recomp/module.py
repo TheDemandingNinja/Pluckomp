@@ -44,7 +44,7 @@ class Module:
         self.nso = Nso(str(path))
         self.base = base
         n = self.nso
-        self.image = bytes(n.image)
+        self.image = n.image = bytes(n.image)
         self.lo = base + n.text[0]
         self.hi = self.lo + n.text[1]
         self.words = np.frombuffer(self.image, dtype='<u4', count=n.text[1] // 4, offset=n.text[0])
@@ -141,8 +141,8 @@ class Module:
                if typ == R_AARCH64_JUMP_SLOT and sym < len(n.syms) and n.syms[sym][0] in SETJMP}
         if got:
             w = self.words
-            i = np.flatnonzero(((w[:-3] & 0x9F00001F) == 0x90000010) & ((w[1:-2] & 0xFFC003FF) == 0xF9400211)
-                               & (w[3:] == 0xD61F0220))
+            i = np.flatnonzero(w[3:] == 0xD61F0220)   # the rarest word first: masks of all of .text take 300 MiB
+            i = i[((w[i] & 0x9F00001F) == 0x90000010) & ((w[i + 1] & 0xFFC003FF) == 0xF9400211)]
             for k in i.tolist():
                 a, x = self.lo + 4 * k, int(w[k])
                 imm = ((x >> 5) & 0x7FFFF) << 2 | ((x >> 29) & 3)

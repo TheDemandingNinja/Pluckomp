@@ -673,7 +673,7 @@ static int explain(const char *what, long long code, const Tail *t) {
     unsigned long long c = (unsigned long long)code & 0xffffffffull;
     if (c == 0xC0000017ull || c == 0xC000012Dull || has(t, "memoryerror") || has(t, "out of memory") ||
         has(t, "bad_alloc") || has(t, "cannot allocate memory") || has(t, "not enough memory"))
-        return fail("out of memory. %s needs about 1.5 GB per worker and %.1f GB are free now; close other programs "
+        return fail("out of memory. %s needs about 1 GB per worker and %.1f GB are free now; close other programs "
                     "and try again (log: logs/task.log)",
                     what, (double)plat_avail_memory() / GIB);
     if (has(t, "no space left") || has(t, "not enough space on the disk") || has(t, "errno 28") ||
