@@ -193,6 +193,20 @@ def main() -> None:
             check(f"extensions in capitals: {name}", "queued 1" in r["raw"] and r["mods"][name]["used"]
                   and got == sorted(name + ext for ext in exts), (r["raw"], got))
             shutil.rmtree(m / name)
+        store(away / "Alone_P", 4, [4])
+        r = run(d, "add", away / "Alone_P.utoc")
+        check("a set dropped by its .utoc alone", r["rc"] == 0 and r["mods"]["Alone_P"]["used"]
+              and len(list((m / "Alone_P").iterdir())) == 3, r["raw"])
+        shutil.rmtree(m / "Alone_P")
+        if sys.platform == "win32":   # where names that differ in case are one name, before the extension too
+            store(away / "Case_P", 5, [5])
+            (away / "Case_P.utoc").rename(away / "case_p.utoc")
+            (away / "Case_P.ucas").rename(away / "CASE_P.UCAS")
+            r = run(d, "add", away / "case_p.utoc", away / "CASE_P.UCAS", away / "Case_P.pak")
+            got = sorted(p.name for p in (m / "Case_P").iterdir())
+            check("a set named in different cases", "queued 1" in r["raw"] and r["mods"]["Case_P"]["used"]
+                  and got == ["Case_P.UCAS", "Case_P.pak", "Case_P.utoc"], (r["raw"], got))
+            shutil.rmtree(m / "Case_P")
         for name, text in {"Folder Mod": "already has one", "evil.zip": "refusing entry", "junk.zip": "no romfs folder",
                            "code.zip": "changes the game's code", "mod.7z": "Unpack it yourself", "mod.rar": "Unpack it yourself",
                            "mod.txt": "A mod is a .zip", "torn.zip": "not a zip", "nothing": "no romfs folder"}.items():

@@ -99,13 +99,19 @@ static int ends(const char *s, const char *tail) {
     return n >= t && !SDL_strcasecmp(s + n - t, tail);
 }
 
-typedef struct { const char *stem, *ext; char *out; size_t cap; int found; } Beside;
+typedef struct { const char *dir, *stem, *ext; char *out; size_t cap; int found; } Beside;
 
 static SDL_EnumerationResult beside_entry(void *ud, const char *dir, const char *name) {
     Beside *b = ud;
     size_t n = strlen(b->stem);
-    if (strncmp(name, b->stem, n) || SDL_strcasecmp(name + n, b->ext)) return SDL_ENUM_CONTINUE;
-    path_join(b->out, b->cap, dir, name);
+    (void)dir;   // on Windows SDL ends it in a backslash, and the queue's paths are compared and split at slashes
+#ifdef _WIN32
+    if (SDL_strncasecmp(name, b->stem, n)) return SDL_ENUM_CONTINUE;
+#else
+    if (strncmp(name, b->stem, n)) return SDL_ENUM_CONTINUE;
+#endif
+    if (SDL_strcasecmp(name + n, b->ext)) return SDL_ENUM_CONTINUE;
+    path_join(b->out, b->cap, b->dir, name);
     b->found = file_exists(b->out);
     return b->found ? SDL_ENUM_SUCCESS : SDL_ENUM_CONTINUE;
 }
@@ -119,7 +125,7 @@ static int beside(const char *path, const char *ext, char *out, size_t cap) {
     if (leaf) dir[leaf - path + (leaf == path)] = 0;
     leaf = leaf ? leaf + 1 : path;
     snprintf(stem, sizeof stem, "%.*s", (int)(dot - leaf), leaf);
-    Beside b = {stem, ext, out, cap, 0};
+    Beside b = {dir, stem, ext, out, cap, 0};
     SDL_EnumerateDirectory(dir, beside_entry, &b);
     return b.found;
 }
@@ -248,7 +254,9 @@ static int add(const char *from, void (*progress)(uint64_t, uint64_t), char *nam
         for (int i = 0; i < PAK_PARTS && !bad; i++) {
             char src[PATH_CAP], to[PATH_CAP];
             if (!beside(from, mods_pak_ext[i], src, sizeof src)) continue;
-            path_join(to, sizeof to, tmp, strrchr(src, '/') + 1);
+            // Named like the .pak: the scanner pairs a set by its exact names, which Windows may hold in another case.
+            path_join(to, sizeof to, tmp, leaf ? leaf + 1 : from);
+            str_copy(to + strlen(to) - 4, sizeof to - strlen(to) + 4, strrchr(src, '.'));
             bad = copy_file(src, to);
         }
         if (bad) snprintf(why, cap, "It could not be copied (disk full?): %s", SDL_GetError());
