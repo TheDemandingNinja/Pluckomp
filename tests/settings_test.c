@@ -36,6 +36,33 @@ static int click_at(int type, float u, float v, int button) {
 #define CLICK(u, v) assert(click_at(SDL_EVENT_MOUSE_BUTTON_DOWN, u, v, SDL_BUTTON_LEFT))
 #define RCLICK(u, v) assert(click_at(SDL_EVENT_MOUSE_BUTTON_DOWN, u, v, SDL_BUTTON_RIGHT))
 
+// The pointer goes with the gamepad and comes back with the mouse, not with a drifting stick or a still mouse.
+static void test_pointer(void) {
+    SDL_Event motion = {.motion = {.type = SDL_EVENT_MOUSE_MOTION}};
+    SDL_Event axis = {.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION, .value = 8000}};
+    SDL_Event button = {.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN}};
+    SDL_Event wheel = {.wheel = {.type = SDL_EVENT_MOUSE_WHEEL}};
+    assert(SDL_CursorVisible());
+    button.gbutton.which = pad_id + 1;   // a gamepad that is not the selected one
+    handle(&button);
+    assert(SDL_CursorVisible());
+    button.gbutton.which = axis.gaxis.which = pad_id;
+    handle(&axis);
+    assert(SDL_CursorVisible());
+    axis.gaxis.value = -32768;
+    handle(&axis);
+    assert(!SDL_CursorVisible());
+    handle(&motion);
+    assert(!SDL_CursorVisible());
+    motion.motion.xrel = 1;
+    handle(&motion);
+    assert(SDL_CursorVisible());
+    handle(&button);
+    assert(!SDL_CursorVisible());
+    handle(&wheel);
+    assert(SDL_CursorVisible());
+}
+
 // The launcher's Reset game settings (installer/src/main.c reset_game_settings) and Save display use these.
 static void test_ini_reset(void) {
     char text[] = "\xef\xbb\xbf# my notes\nvolume = 80\n\nPLUCKOMP_KEY_A = V # jump\nnot a setting\nmusic_volume=10";
@@ -243,6 +270,7 @@ int main(int argc, char **argv) {
     g_window_tid = plat_thread_id();
     g_win = SDL_CreateWindow("Settings test", 640, 360, SDL_WINDOW_HIDDEN);
     assert(g_win);
+    test_pointer();
     // The display prompt: it reverts when it times out (menu_check_display), and its Keep keeps the new size
     settings_apply();
     assert(menu_previewing() && gfx_cfg_window_mode() == WINDOW_MODE_WINDOWED);

@@ -161,6 +161,9 @@ These are the defaults: the PC Settings page's Map controls (below) changes them
 layout (SDL scancodes), so on AZERTY the left stick is Z Q S D. F11 switches between a window and fullscreen (the
 fullscreen kind last used, borderless at first) and saves the choice as the window mode.
 
+The mouse pointer is hidden from a press on the gamepad, or a stick or trigger moved past halfway, until the mouse
+moves, clicks or scrolls (`runtime/gfx_window_sdl.c` pointer_event). The keyboard leaves it as it is.
+
 F1 opens and closes a small panel over the game picture with Resume, PC Settings and Quit game. On a gamepad Start and Back (+ and -) pressed together do the same, and so does the Guide button where the system
 leaves it to the game (Steam Deck keeps it). The game sees the first of Start and Back before the second comes. While
 the panel is open the game gets no input and keeps running behind it. Up / Down (W / S, the d-pad, the left stick)

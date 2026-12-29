@@ -174,6 +174,29 @@ static void density_update(void) {
     __atomic_store_n(&g_density_milli, (int32_t)((d > 0 ? d : 1) * 1000 + 0.5f), __ATOMIC_RELAXED);
 }
 
+// ---- the mouse pointer
+// Hidden from a press on the gamepad until the mouse is used again. A stick or trigger counts from halfway, so that a
+// drifting stick does not hide the pointer from a player on the mouse.
+#define POINTER_AXIS 16384
+
+static void pointer_event(const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (abs(e->gaxis.value) < POINTER_AXIS) return;
+        // fall through
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (SDL_CursorVisible()) SDL_HideCursor();
+        return;
+    case SDL_EVENT_MOUSE_MOTION:
+        if (e->motion.xrel == 0 && e->motion.yrel == 0) return;   // the window moved under it, not the mouse
+        // fall through
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (!SDL_CursorVisible()) SDL_ShowCursor();
+        return;
+    }
+}
+
 // ---- the window thread
 static void handle(const SDL_Event *e) {
     if (e->type == g_ev_base + EV_RUN) {
@@ -185,6 +208,7 @@ static void handle(const SDL_Event *e) {
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
     // The software keyboard first, then the host's panels: while open each takes the keys and buttons
     if (!input_selected_event(e)) return;
+    pointer_event(e);
     if (!osk_sdl_event(e) && !menu_sdl_event(e)) input_sdl_event(e);
     // A newly opened controller and a focus regain both resync held inputs. Keep that state out of
     // gameplay while an overlay owns the controls, even on a hotplug or task switch.
