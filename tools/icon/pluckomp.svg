@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- The app icon, 48 px and up: the wordmark's P, sprouting, planted in its garden. Original art. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4FA3CB"/><stop offset=".75" stop-color="#C4E8EE"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="212" cy="50" r="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF3B8" stop-opacity=".95"/><stop offset="1" stop-color="#FFF3B8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="near" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5DB54F"/><stop offset="1" stop-color="#2F8440"/>
+    </linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFF6"/><stop offset="1" stop-color="#E6EBCB"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#B4E858"/><stop offset="1" stop-color="#5DBB3B"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="8" y="8" width="240" height="240" rx="54"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="256" height="256" fill="url(#sky)"/>
+    <rect width="256" height="256" fill="url(#sun)"/>
+    <path d="M0 176C50 146 110 150 150 164S220 176 256 156V256H0Z" fill="#9BD77C"/>
+    <path d="M0 204C60 184 100 190 140 198S220 204 256 192V256H0Z" fill="url(#near)"/>
+    <ellipse cx="108" cy="224" rx="62" ry="15" fill="#4A2D1C"/>
+    <ellipse cx="108" cy="221" rx="54" ry="10" fill="#75492C"/>
+  </g>
+  <!-- P and sprout: the outline first, then the fills, so that they join without a seam -->
+  <g stroke="#1C5230" stroke-linejoin="round" stroke-linecap="round">
+    <g id="shape" fill="#1C5230" stroke-width="22">
+      <path d="M126 100C129 84 129 74 124 62" fill="none" stroke-width="28"/>
+      <path d="M124 66C100 72 66 64 54 34C84 24 116 34 124 66Z"/>
+      <path d="M124 66C122 36 150 14 192 24C190 56 158 76 124 66Z"/>
+      <path d="M84 100H136C172 100 192 118 192 147S172 194 136 194H122V222H84Z"/>
+    </g>
+  </g>
+  <path d="M84 100H136C172 100 192 118 192 147S172 194 136 194H122V222H84Z" fill="url(#cream)"/>
+  <path d="M122 131H133C145 131 152 137 152 147S145 163 133 163H122Z" fill="#1C5230"/>
+  <path d="M126 100C129 84 129 74 124 62" fill="none" stroke="#6CC043" stroke-width="10"/>
+  <path d="M124 66C100 72 66 64 54 34C84 24 116 34 124 66Z" fill="url(#leaf)"/>
+  <path d="M124 66C122 36 150 14 192 24C190 56 158 76 124 66Z" fill="url(#leaf)"/>
+  <path d="M116 60C102 50 88 43 72 40M132 58C144 44 158 36 174 32" fill="none" stroke="#3C9434" stroke-width="4" stroke-linecap="round"/>
+  <!-- the front of the soil, over the foot of the P -->
+  <path d="M58 222C74 212 88 216 102 215S140 212 158 223C148 238 68 238 58 222Z" fill="#75492C"/>
+</svg>

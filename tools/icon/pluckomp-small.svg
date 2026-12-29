@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The app icon below 48 px: the same P and sprout, bolder and without the scenery, on the 32-unit pixel grid. -->
+  <rect width="32" height="32" rx="7" fill="#1F6B3A"/>
+  <path d="M8 12H18C23.5 12 26 15 26 19.500S23.500 27 18 27H14V30H8Z" fill="#FFFFF2"/>
+  <path d="M14 17H17.500C19.500 17 20 18 20 19.500S19.500 22 17.500 22H14Z" fill="#1F6B3A"/>
+  <path d="M15 12V8" stroke="#A9E64E" stroke-width="2.400"/>
+  <path d="M15.500 9.500C10 10.500 5 8 4 2.500C10 1.500 15 4 15.500 9.500Z" fill="#A9E64E"/>
+  <path d="M15 9.500C15 4 19.500 .8 27 2C26.500 7.500 21.500 10.800 15 9.500Z" fill="#A9E64E"/>
+</svg>

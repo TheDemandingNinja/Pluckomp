@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+from app_icon import write_res  # noqa: E402
 from build_game import CLANG64, ROOTFS, SYSROOT, system_so, tool  # noqa: E402
 
 SRC = ROOT / "installer" / "src"
@@ -78,11 +79,12 @@ def main() -> None:
         build_linux(a, out)
         return
     cc = tool("clang")
+    res = write_res(ROOT / "build" / "launcher" / "pluckomp.res")
     cmd = [cc, "-std=gnu11", "-O2", "-g0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
            "-D_WIN32_WINNT=0x0A00", "-DUNICODE", f'-DPLUCKOMP_VERSION="{a.version}"', f'-DPLUCKOMP_REPO="{a.repo}"',
            "-DSETTINGS_TABLE_ONLY",
            "-idirafter", str(CLANG64 / "include"), "-fuse-ld=lld", "-L", str(CLANG64 / "lib"),
-           *sources(), "-o", str(out / "Pluckomp.exe"),
+           *sources(), str(res), "-o", str(out / "Pluckomp.exe"),
            "-lSDL3", "-l:libz.a", "-lwinhttp", "-ladvapi32", "-lshell32", "-lole32", "-luser32", "-l:libwinpthread.a",
            "-static-libgcc", "-mconsole" if a.console else "-mwindows"]
     print(" ".join(cmd), flush=True)

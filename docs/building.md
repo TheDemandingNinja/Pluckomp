@@ -559,7 +559,10 @@ calls are in `installer/src/plat_win.c` and `installer/src/plat_linux.c`.
   console program for debugging (Windows). The window draws everything itself, anti-aliased at the screen's pixel
   density (`installer/src/draw.c`): text in Baloo 2 (`installer/fonts/`, SIL Open Font License) through stb_truetype
   (`installer/src/third_party/`), and the garden art and icons painted at start from shapes in
-  `installer/src/art.c`, so the launcher carries no image files.
+  `installer/src/art.c`, so the launcher carries no image files but the icon of its exe.
+- `python tools/app_icon.py` - draws `tools/icon/pluckomp.ico`, the icon of `Pluckomp.exe` and `pluckomp.exe` on Windows,
+  again after an edit of `tools/icon/pluckomp.svg` (48 px and up) or `pluckomp-small.svg` (below). Needs `rsvg-convert`
+  (MSYS2 CLANG64 `librsvg`); the builds use the committed `.ico`.
 - `python installer/toolchain.py --out build/launcher/toolchain` - the player's toolchain from the MSYS2 CLANG64
   packages pinned in `installer/toolchain.lock` (each checked against its SHA-256), with the licences in
   `share/licenses/`. `--cache DIR` keeps the downloaded packages; `--lock` resolves the packages again from the

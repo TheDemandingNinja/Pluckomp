@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from app_icon import write_res  # noqa: E402
 from build_shaders import stale as stale_shaders  # noqa: E402
 from check_content import GENERATED_MARKER  # noqa: E402
 from retired import keep_built, retired  # noqa: E402
@@ -258,6 +259,8 @@ def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
         lines.append(f'build {ninja_path(o)}: {rule} {ninja_path(src)}')
         rt_objs.append(o)
     every = gen_objs + rt_objs
+    if WIN and not runtime_only:
+        every.append(write_res(out / 'pluckomp.res'))   # the exe's icon
     lines.append('build runtime: phony ' + ' '.join(ninja_path(o) for o in rt_objs))
     if runtime_only:
         lines += ['default runtime', '']
