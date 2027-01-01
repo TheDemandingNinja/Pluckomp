@@ -444,9 +444,9 @@ static void check_setjmp(void) {
     printf("setjmp: longjmp back into a lifted frame: %s\n", failures > before ? "FAIL" : "ok");
 }
 
-// The instruction set build_game.py --cpu compiled for: v3 (AVX2/FMA/BMI2, the default) or v2 (SSE4.2/POPCNT).
+// The instruction set build_game.py --cpu compiled for: v2 (SSE4.2/POPCNT, the default) or v3 (AVX2/FMA/BMI2).
 #ifndef RT_CPU_LEVEL
-#define RT_CPU_LEVEL 3
+#define RT_CPU_LEVEL 2
 #endif
 
 static void check_cpu(void) {

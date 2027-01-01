@@ -12,7 +12,7 @@
 #define PLUCKOMP_VERSION "0.0.0"
 #endif
 #ifndef PLUCKOMP_REPO
-#define PLUCKOMP_REPO "TheDemandingNinja/Pluckomp"
+#define PLUCKOMP_REPO "hydradosantos-code/Pluckomp-no-AVX2"
 #endif
 #define PLUCKOMP_API "https://api.github.com"
 

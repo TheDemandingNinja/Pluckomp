@@ -70,7 +70,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=ROOT / "build" / "launcher" / "bin")
     ap.add_argument("--version", default=(ROOT / "VERSION").read_text().strip())
-    ap.add_argument("--repo", default="TheDemandingNinja/Pluckomp")
+    ap.add_argument("--repo", default="hydradosantos-code/Pluckomp-no-AVX2")
     ap.add_argument("--console", action="store_true", help="a console program (for debugging) instead of a window one")
     a = ap.parse_args()
     out = a.out.resolve()
