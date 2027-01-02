@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheDemandingNinja/Pluckomp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/TheDemandingNinja/Pluckomp?include_prereleases&label=release"></a>
+  <a href="https://github.com/hydradosantos-code/Pluckomp-no-AVX2/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/hydradosantos-code/Pluckomp-no-AVX2?include_prereleases&label=release"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Steam%20Deck-blue">
   <img alt="Graphics" src="https://img.shields.io/badge/graphics-Vulkan%201.3-red">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
@@ -79,6 +79,7 @@ your display's resolution, with PC settings, a gamepad or keyboard, and saves of
 | | |
 |---|---|
 | **System** | Windows 10 or 11 (64-bit), or Linux / SteamOS with glibc 2.38 or newer |
+| **CPU** | x86-64-v2 (SSE4.2 and POPCNT); AVX and AVX2 are not required |
 | **Graphics** | A GPU with a Vulkan 1.3 driver |
 | **Disk** | About 20 GB free in the install folder |
 | **Memory** | 4 GB free while building (8 GB or more builds much faster) |
@@ -90,7 +91,7 @@ No Python, compiler or other tools are needed: the launcher downloads its own bu
 ### Steps
 
 1. **Download** the latest release from
-   [GitHub Releases](https://github.com/TheDemandingNinja/Pluckomp/releases/latest):
+   [GitHub Releases](https://github.com/hydradosantos-code/Pluckomp-no-AVX2/releases/latest):
    - Windows: `Pluckomp-<version>-windows-x64.zip`
    - Linux / Steam Deck: `Pluckomp-<version>-linux-x64.zip`
 2. **Unzip** it into an empty folder, where you want the game to live.
@@ -153,7 +154,7 @@ The toolchain for Windows and Linux and the build steps are in [docs/building.md
 Bug reports and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first: nothing that came out
 of the game may enter the repository, and CI enforces this with
 [tools/check_content.py](tools/check_content.py). Use the
-[issue templates](https://github.com/TheDemandingNinja/Pluckomp/issues/new/choose) and attach logs whole.
+[issue templates](https://github.com/hydradosantos-code/Pluckomp-no-AVX2/issues/new/choose) and attach logs whole.
 
 ## Credits
 

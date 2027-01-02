@@ -413,11 +413,14 @@ static int create_device(void) {
     {
         const char *e = cfg_get("PLUCKOMP_FEEDBACK");
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;
+        int force_layout = e && strcmp(e, "restart") && strcmp(e, "0");
+        int radv_fallback = vk_caps.radv_polaris_6fdf && !force_layout;
         g_vk.feedback = e && !strcmp(e, "0") ? VK_FEEDBACK_OFF
-                      : layout_ok && !(e && !strcmp(e, "restart")) ? VK_FEEDBACK_LAYOUT : VK_FEEDBACK_RESTART;
-        rt_log("vk: feedback loops: %s (attachmentFeedbackLoopLayout %d, dynamicRenderingLocalRead %d)",
+                      : layout_ok && !(e && !strcmp(e, "restart")) && !radv_fallback ? VK_FEEDBACK_LAYOUT : VK_FEEDBACK_RESTART;
+        rt_log("vk: feedback loops: %s%s (attachmentFeedbackLoopLayout %d, dynamicRenderingLocalRead %d)",
                g_vk.feedback == VK_FEEDBACK_LAYOUT ? "feedback layout + by-region barrier"
                : g_vk.feedback == VK_FEEDBACK_RESTART ? "pass restart + full barrier" : "off (PLUCKOMP_FEEDBACK=0)",
+               radv_fallback ? " (RADV Polaris compatibility fallback)" : "",
                has_fbl && c->fbl.attachmentFeedbackLoopLayout, has_lr && c->lr.dynamicRenderingLocalRead);
     }
 

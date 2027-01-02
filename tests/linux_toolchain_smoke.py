@@ -60,10 +60,17 @@ def main() -> None:
         gen.mkdir()
         (gen / "layout.json").write_text('{"modules": []}\n')
         (gen / "layout.h").write_text(LAYOUT_H)
+        out = Path(tmp) / "out"
         rc = subprocess.call([sys.executable, "-E", "-s", str(ROOT / "tools" / "build_game.py"), "--runtime-only",
-                              "--gen", str(gen), "--out", str(Path(tmp) / "out")])
+                              "--cpu", "v2", "--gen", str(gen), "--out", str(out)])
         if rc:
             sys.exit(f"tools/build_game.py --runtime-only failed ({rc})")
+        flags = (out / "build.ninja").read_text()
+        flag_lines = {line.partition(" = ")[0]: line for line in flags.splitlines()}
+        if any("-march=x86-64-v2" not in flag_lines.get(name, "") for name in ("genflags", "rtflags", "cxxflags")):
+            sys.exit("runtime-only build did not compile every target for x86-64-v2")
+        if "-DRT_CPU_LEVEL=2" not in flag_lines.get("rtflags", "") or "-march=x86-64-v3" in flags:
+            sys.exit("runtime-only build did not target x86-64-v2")
     print("runtime/ compiled with the toolchain: ok")
 
 

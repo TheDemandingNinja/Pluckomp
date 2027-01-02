@@ -65,13 +65,13 @@ BUNDLED_LICENSES = [] if WIN else [
 ]
 
 # Flags for generated code as TotK Recomp builds it (LAS Recomp's GENFLAGS plus -march for the FP/SIMD lowering).
-GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', '-fvisibility=hidden',
-             '-march=x86-64-v3']
-RT_FLAGS = ['-O2', '-g', '-Wall', '-Wno-unused-function', '-fno-strict-aliasing', '-march=x86-64-v3', '-std=gnu11']
+GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', '-fvisibility=hidden']
+RT_FLAGS = ['-O2', '-g', '-Wall', '-Wno-unused-function', '-fno-strict-aliasing', '-std=gnu11']
 if WIN:
     RT_FLAGS.append('-D_WIN32_WINNT=0x0A00')   # Windows 10 APIs (CPU sets, stack limits); llvm-mingw defaults lower
 LINK_FLAGS = ['-fuse-ld=lld'] + (['-Wl,--stack,8388608'] if WIN else ['-pthread'])
-CXX_FLAGS = ['-O2', '-g', '-march=x86-64-v3', '-std=c++17', '-Wno-nullability-completeness']   # vk_vma.cpp, vk_fsr3.cpp, the FidelityFX SDK
+CXX_FLAGS = ['-O2', '-g', '-std=c++17', '-Wno-nullability-completeness']   # vk_vma.cpp, vk_fsr3.cpp, the FidelityFX SDK
+CPU_TARGETS = {'v2': ('x86-64-v2', 2), 'v3': ('x86-64-v3', 3)}
 if WIN:
     RT_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
     CXX_FLAGS += ['-idirafter', str(CLANG64 / 'include'), '-idirafter', str(CLANG64 / 'include' / 'vma')]
@@ -216,17 +216,17 @@ def write_if_changed(path, text):
         path.write_text(text, encoding='utf-8')
 
 
-def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only):
+def ninja_file(gen, out, mods, depth, cc, cxx, runtime_only, gen_flags, rt_flags, cxx_flags):
     inc = f'-I {cmd_path(RUNTIME)} -I {cmd_path(gen)}'
     lines = [
         '# Written by tools/build_game.py; do not edit.',
         'ninja_required_version = 1.10',
         f'builddir = {ninja_path(out)}',
         f'cc = {cmd_path(cc)}',
-        f'genflags = {" ".join(cmd_path(f) for f in GEN_FLAGS)} {inc}',
-        f'rtflags = {" ".join(cmd_path(f) for f in RT_FLAGS)} {inc}',
+        f'genflags = {" ".join(cmd_path(f) for f in gen_flags)} {inc}',
+        f'rtflags = {" ".join(cmd_path(f) for f in rt_flags)} {inc}',
         f'cxx = {cmd_path(cxx)}',
-        f'cxxflags = {" ".join(cmd_path(f) for f in CXX_FLAGS)} {inc} {FFX_INC}',
+        f'cxxflags = {" ".join(cmd_path(f) for f in cxx_flags)} {inc} {FFX_INC}',
         f'ldflags = {" ".join(cmd_path(f) for f in LINK_FLAGS)}',
         f'libs = {" ".join(LINK_LIBS)}',
         '', 'pool gen', f'  depth = {depth}', '',
@@ -326,12 +326,19 @@ def main():
     ap.add_argument('--exefs', type=Path, help='default ExeFS directory baked into the exe')
     ap.add_argument('--romfs', type=Path, help='default RomFS directory baked into the exe')
     ap.add_argument('--jobs', type=int, help='parallel generated-code compiles (default: by free memory)')
+    ap.add_argument('--cpu', choices=CPU_TARGETS, default='v2',
+                    help='x86-64 CPU baseline (default: v2, no AVX; v3 requires AVX2, FMA and BMI2)')
     ap.add_argument('--runtime-only', action='store_true', help='compile runtime/ only, no generated code, no link')
     ap.add_argument('--keep-going', action='store_true', help='build what does not depend on a failed step')
     ap.add_argument('--no-bundle', action='store_true',
                     help='Linux: do not copy SDL3, libvpx and Opus beside the binary (it then uses the system\'s)')
     ap.add_argument('--target',help='ninja target to build instead of the default (generated, runtime)')
     args = ap.parse_args()
+    cpu_arch, cpu_level = CPU_TARGETS[args.cpu]
+    march = f'-march={cpu_arch}'
+    gen_flags = [*GEN_FLAGS, march]
+    rt_flags = [*RT_FLAGS, march, f'-DRT_CPU_LEVEL={cpu_level}']
+    cxx_flags = [*CXX_FLAGS, march]
 
     if args.out and (name := retired(args.exefs)):
         keep_built(name, args.out.resolve() / EXE)
@@ -350,13 +357,14 @@ def main():
     stale = stale_shaders(RUNTIME)
     if stale:
         sys.exit(f'{stale[0]}: its SPIR-V header no longer matches; run python tools/build_shaders.py')
-    write_if_changed(out / 'build.ninja', ninja_file(gen, out, mods, jobs, cc, cxx, args.runtime_only))
+    write_if_changed(out / 'build.ninja', ninja_file(gen, out, mods, jobs, cc, cxx, args.runtime_only,
+                                                     gen_flags, rt_flags, cxx_flags))
     cmd = [tool('ninja'), '-C', str(out), '-j', str(max(jobs, cpus))]
     if args.keep_going:
         cmd += ['-k', '0']
     if args.target:
         cmd.append(args.target)
-    print(f'build: {gen.name} -> {out} ({jobs} generated-code jobs, {cc})', flush=True)
+    print(f'build: {gen.name} -> {out} (x86-64-{args.cpu}, {jobs} generated-code jobs, {cc})', flush=True)
     rc = subprocess.call(cmd)
     if rc == 0 and not args.runtime_only:
         for dll in RUNTIME_DLLS:   # loaded from the exe's folder; copied when missing or changed

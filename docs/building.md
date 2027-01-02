@@ -59,7 +59,9 @@ Edit `config.local.toml` to point at your own game dump and keys.
 
 3. `python tools/build_game.py` - compile the generated C and `runtime/` into
    `build/<title id>-v<version>/pluckomp.exe` with clang and Ninja (MSYS2 UCRT64 when installed, else from PATH, such as
-   llvm-mingw). The first build compiles about 2 GB of C and takes a while; later builds recompile what changed.
+   llvm-mingw). The default `--cpu v2` target needs SSE4.2 and POPCNT but not AVX or AVX2; `--cpu v3` requires the
+   x86-64-v3 feature set (AVX2, FMA and BMI2). The first build compiles about 2 GB of C and takes a while; later builds
+   recompile what changed.
    `--jobs` sets the parallel compiles of generated code (default: by free memory).
 
 4. `python tools/build_xlate.py` - build the shader translator `build/xlate/pluckomp_xlate.exe` from
@@ -558,7 +560,7 @@ calls are in `installer/src/plat_win.c` and `installer/src/plat_linux.c`.
 - `python installer/build_launcher.py` - `build/launcher/bin/Pluckomp.exe` with `SDL3.dll` and `libiconv-2.dll`, or
   on Linux `build/launcher/bin/Pluckomp` with `libSDL3.so.0` and `licenses/SDL3.txt` (system clang and SDL3 as
   `tools/setup_linux.sh` installs them; an RPATH of `$ORIGIN`). `--version` (default `VERSION`) and `--repo` (default
-  `TheDemandingNinja/Pluckomp`, the repository whose releases it updates from) are built in; `--console` makes a
+  `hydradosantos-code/Pluckomp-no-AVX2`, the repository whose releases it updates from) are built in; `--console` makes a
   console program for debugging (Windows). The window draws everything itself, anti-aliased at the screen's pixel
   density (`installer/src/draw.c`): text in Baloo 2 (`installer/fonts/`, SIL Open Font License) through stb_truetype
   (`installer/src/third_party/`), and the garden art and icons painted at start from shapes in
@@ -636,7 +638,7 @@ keys = 'D:\Switch\prod.keys'                    # passed to tools/extract.py by 
 
 [update]
 api = 'https://api.github.com'                  # GitHub API root; plain http is accepted only for 127.0.0.1
-repo = 'TheDemandingNinja/Pluckomp'             # whose releases to install and update from
+repo = 'hydradosantos-code/Pluckomp-no-AVX2'    # whose releases to install and update from
 
 [upscaler]
 dlss = 'yes'                                    # set when the player downloads DLSS in Settings
